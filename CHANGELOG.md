@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Checksum trailer** (default, `--checksum trailer`). The output ends with
+  the SHA-256 of all its preceding bytes and their number
+  (`raw:checksumByteCount`), in the run graph. For `.gz` output it is a
+  final gzip member, so the checksum covers the compressed data exactly as
+  stored and `zcat` shows it as ordinary N-Quads. Verify with
+  `head -c N file | sha256sum`. `--checksum none` turns it off.
+- **The output file is a `dcat:Distribution`** of every dataset the run
+  produced, with its media type, compression format and download URL.
+
 ## 0.2.1 (2026-11-28)
 
 ### Features

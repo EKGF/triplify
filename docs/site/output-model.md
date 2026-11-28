@@ -94,6 +94,37 @@ SHA-256 digest and the Git blob id. The digest is an `spdx:Checksum` with
 `spdx:checksumValue`. The Git blob id is `raw:gitBlob`, also for files outside
 a Git repository.
 
+## Output checksum
+
+A file cannot contain the checksum of its own final bytes. By default
+(`--checksum trailer`) the writer therefore hashes every byte it writes and
+ends the output with a short trailer in the run graph:
+
+```turtle
+<output> spdx:checksum <checksum> .
+<checksum> a spdx:Checksum ;
+    spdx:algorithm spdx:checksumAlgorithm_sha256 ;
+    spdx:checksumValue "…"^^xsd:hexBinary ;
+    raw:checksumByteCount 234639707 .
+```
+
+The checksum covers the first `raw:checksumByteCount` bytes of the file:
+everything before the trailer. For `.gz` output the trailer is a separate,
+final gzip member, so the checksum covers the compressed data member exactly
+as stored. Readers that decompress every member, such as `zcat`, Python,
+Java and `oxigraph load`, see the trailer as ordinary quads. A reader that
+stops after the first member still gets all of the data. For plain output
+the trailer is the last lines, in the output's syntax.
+
+Verify a file with:
+
+```sh
+head -c <checksumByteCount> raw.nq.gz | sha256sum
+```
+
+`--checksum none` writes the data only. With `--canonical`, the trailer
+follows the sorted canonical lines.
+
 ## Git origin
 
 For a file inside a Git work tree, the source also records:
@@ -133,6 +164,12 @@ The run graph holds a `prov:Activity` with its start and end times, associated
 with a `prov:SoftwareAgent` for this triplify version. The activity
 `prov:used` every source. Each source graph is a `dcat:Dataset` that
 `prov:wasDerivedFrom` its source and `prov:wasGeneratedBy` the run.
+
+The output file is a `dcat:Distribution` of every one of those datasets
+(`dcat:distribution`). It records its `dcat:mediaType`, `dcat:compressFormat`
+for `.gz`, its `dcat:downloadURL` (a `file:` or `s3:` IRI, absent for stdout)
+and `prov:wasGeneratedBy` the run. Its checksum is in the
+[trailer](#output-checksum).
 
 ## Column profiles
 
@@ -212,4 +249,6 @@ Integers are decimal with no leading zeros.
 | software agent | `agent/triplify/<version>` |
 
 A run is an event, not content. It gets a time-ordered UUIDv7, and its graph is
-`uuidv8_sha256(<run uuid>, "graph")`.
+`uuidv8_sha256(<run uuid>, "graph")`. Its output file is
+`uuidv8_sha256(<run uuid>, "output")`, and that file's checksum is
+`uuidv8_sha256(<run uuid>, "output-checksum")`.

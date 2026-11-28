@@ -24,14 +24,15 @@ Arguments:
   [PATHS]...  Files, directories (walked, honouring .gitignore), S3 objects (s3://bucket/key) or S3 prefixes (s3://bucket/prefix/) [default: .]
 
 Options:
-  -o, --output <OUTPUT>  Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout
-      --canonical        Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in memory)
-      --profile          Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
-      --no-header        CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet always uses its schema
-  -v, --verbose...       Increase logging verbosity
-  -q, --quiet...         Decrease logging verbosity
-  -h, --help             Print help
-  -V, --version          Print version
+  -o, --output <OUTPUT>      Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout
+      --canonical            Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in memory)
+      --profile              Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
+      --no-header            CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet always uses its schema
+      --checksum <CHECKSUM>  End the output with the SHA-256 of all its preceding bytes, in the run's provenance graph: a final gzip member for .gz output, final lines otherwise. Verify with `head -c <checksumByteCount> FILE | sha256sum` [default: trailer] [possible values: trailer, none]
+  -v, --verbose...           Increase logging verbosity
+  -q, --quiet...             Decrease logging verbosity
+  -h, --help                 Print help
+  -V, --version              Print version
 ```
 
 ## Inputs

@@ -7,6 +7,13 @@
 
 use {
     crate::{
+        checksum::{
+            ChecksumMode,
+            Digesting,
+            SharedDigesting,
+            TrailerIris,
+            TrailerSpec,
+        },
         emit::QuadBatch,
         encode::Encoding,
         location::Location,
@@ -16,6 +23,7 @@ use {
     async_compression::tokio::write::GzipEncoder,
     oxrdf::{
         Dataset,
+        NamedNode,
         graph::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm},
     },
     oxrdfio::{RdfFormat, RdfSerializer},
@@ -68,6 +76,7 @@ pub struct Output {
     syntax:    Syntax,
     gzip:      bool,
     canonical: bool,
+    checksum:  ChecksumMode,
 }
 
 fn self_target(t: &Target) -> String {
@@ -85,6 +94,7 @@ impl Output {
             syntax: Syntax::NQuads,
             gzip: false,
             canonical,
+            checksum: ChecksumMode::default(),
         }
     }
 
@@ -122,8 +132,46 @@ impl Output {
             Location::Local(path) => Target::File(path),
             Location::S3(url) => Target::S3(url),
         };
-        Ok(Self { target, syntax, gzip, canonical })
+        Ok(Self {
+            target,
+            syntax,
+            gzip,
+            canonical,
+            checksum: ChecksumMode::default(),
+        })
     }
+
+    /// Whether to end the output with a checksum of its own leading bytes.
+    pub fn with_checksum(mut self, checksum: ChecksumMode) -> Self {
+        self.checksum = checksum;
+        self
+    }
+
+    /// Where the output can be fetched: a `file:` or `s3:` IRI, or nothing
+    /// for stdout.
+    pub fn download_url(&self) -> Option<NamedNode> {
+        let url = match &self.target {
+            Target::Stdout => return None,
+            Target::File(p) => {
+                url::Url::from_file_path(std::path::absolute(p).ok()?)
+                    .ok()
+                    .map(String::from)?
+            },
+            Target::S3(u) => u.to_string(),
+        };
+        NamedNode::new(url).ok()
+    }
+
+    /// The IANA media type of the RDF syntax, before any compression.
+    pub fn media_type(&self) -> &'static str {
+        match self.syntax {
+            Syntax::NQuads => "application/n-quads",
+            Syntax::NTriples => "application/n-triples",
+            Syntax::TriG => "application/trig",
+        }
+    }
+
+    pub fn is_gzip(&self) -> bool { self.gzip }
 
     /// The Content-Type of the output object.
     fn content_type(&self) -> &'static str {
@@ -159,11 +207,7 @@ impl Output {
                 ))
             },
         };
-        Ok(if self.gzip {
-            Box::pin(GzipEncoder::new(raw))
-        } else {
-            raw
-        })
+        Ok(raw)
     }
 
     /// The encoding producers apply themselves: line-based syntaxes stream
@@ -185,6 +229,7 @@ impl Output {
         rx: flume::Receiver<QuadBatch>,
         store: Arc<S3Store>,
         verdict: tokio::sync::oneshot::Receiver<bool>,
+        trailer: TrailerIris,
     ) -> anyhow::Result<u64> {
         let mut upload = match &self.target {
             Target::S3(url) => {
@@ -194,7 +239,7 @@ impl Output {
         };
         let pipe = upload.as_mut().map(S3Upload::writer);
         let target = self.target.clone();
-        let result = self.write(rx, pipe).await;
+        let result = self.write(rx, pipe, trailer).await;
         match (upload, result) {
             (Some(upload), Ok(count)) => {
                 if verdict.await.unwrap_or(false) {
@@ -216,30 +261,70 @@ impl Output {
         }
     }
 
+    /// The trailer, if this output gets one.
+    fn trailer_spec(&self, iris: TrailerIris) -> Option<TrailerSpec> {
+        self.checksum.is_trailer().then(|| {
+            TrailerSpec {
+                iris,
+                format: self.syntax.format(),
+                keep_graphs: self.syntax.keeps_graphs(),
+                gzip: self.gzip,
+            }
+        })
+    }
+
     async fn write(
         self,
         rx: flume::Receiver<QuadBatch>,
         pipe: Option<tokio::io::DuplexStream>,
+        trailer: TrailerIris,
     ) -> anyhow::Result<u64> {
+        let spec = self.trailer_spec(trailer);
         if self.gzip && self.encoding().is_some() {
             return tokio::task::spawn_blocking(move || {
-                self.write_encoded_parallel_gzip(&rx, pipe)
+                self.write_encoded_parallel_gzip(&rx, pipe, spec)
             })
             .await?;
         }
-        let mut sink = self.sink(pipe).await?;
-        let count = if self.canonical {
-            self.write_canonical(&mut sink, rx).await?
+        let mut sink = Digesting::new(self.sink(pipe).await?, spec.is_some());
+        let mut count = if self.gzip {
+            // The encoder's shutdown ends the gzip member; Digesting keeps
+            // the sink itself open for the trailer member.
+            let mut gz = GzipEncoder::new(sink);
+            let count = self.write_body(&mut gz, rx).await?;
+            gz.shutdown().await?;
+            sink = gz.into_inner();
+            count
         } else {
-            self.write_streaming(&mut sink, rx).await?
+            let count = self.write_body(&mut sink, rx).await?;
+            sink.flush().await?;
+            count
         };
-        sink.shutdown().await?;
+        let (mut raw, digest) = sink.into_parts();
+        if let (Some(spec), Some(digest)) = (spec, digest) {
+            let (bytes, quads) = spec.render(digest)?;
+            raw.write_all(&bytes).await?;
+            count += quads;
+        }
+        raw.shutdown().await?;
         Ok(count)
     }
 
-    async fn write_streaming(
+    async fn write_body<W: AsyncWrite + Unpin + Send>(
         &self,
-        sink: &mut Sink,
+        sink: &mut W,
+        rx: flume::Receiver<QuadBatch>,
+    ) -> anyhow::Result<u64> {
+        if self.canonical {
+            self.write_canonical(sink, rx).await
+        } else {
+            self.write_streaming(sink, rx).await
+        }
+    }
+
+    async fn write_streaming<W: AsyncWrite + Unpin + Send>(
+        &self,
+        sink: &mut W,
         rx: flume::Receiver<QuadBatch>,
     ) -> anyhow::Result<u64> {
         if self.encoding().is_some() {
@@ -251,8 +336,8 @@ impl Output {
 
     /// Line-based output: producers already encoded every batch, so the
     /// writer only moves bytes.
-    async fn write_encoded(
-        sink: &mut Sink,
+    async fn write_encoded<W: AsyncWrite + Unpin + Send>(
+        sink: &mut W,
         rx: flume::Receiver<QuadBatch>,
     ) -> anyhow::Result<u64> {
         let mut count = 0u64;
@@ -273,6 +358,7 @@ impl Output {
         &self,
         rx: &flume::Receiver<QuadBatch>,
         pipe: Option<tokio::io::DuplexStream>,
+        spec: Option<TrailerSpec>,
     ) -> anyhow::Result<u64> {
         use {
             gzp::{
@@ -295,6 +381,7 @@ impl Output {
                 })?)
             },
         };
+        let (out, kept) = SharedDigesting::new(out, spec.is_some());
         let threads =
             std::thread::available_parallelism().map_or(4, |n| n.get());
         // Level 6, as gzip and the single-threaded encoder default to. With
@@ -313,13 +400,20 @@ impl Output {
             count += quads;
         }
         gz.finish().map_err(|e| anyhow::anyhow!("gzip: {e}"))?;
+        let (mut out, digest) = kept.into_parts()?;
+        if let (Some(spec), Some(digest)) = (spec, digest) {
+            let (bytes, quads) = spec.render(digest)?;
+            out.write_all(&bytes)?;
+            count += quads;
+        }
+        out.flush()?;
         Ok(count)
     }
 
     /// TriG: serialized here, where prefixes and graph blocks are known.
-    async fn write_serialized(
+    async fn write_serialized<W: AsyncWrite + Unpin + Send>(
         &self,
-        sink: &mut Sink,
+        sink: &mut W,
         rx: flume::Receiver<QuadBatch>,
     ) -> anyhow::Result<u64> {
         let mut ser = RdfSerializer::from_format(self.syntax.format());
@@ -343,9 +437,9 @@ impl Output {
         Ok(count)
     }
 
-    async fn write_canonical(
+    async fn write_canonical<W: AsyncWrite + Unpin + Send>(
         &self,
-        sink: &mut Sink,
+        sink: &mut W,
         rx: flume::Receiver<QuadBatch>,
     ) -> anyhow::Result<u64> {
         let mut dataset = Dataset::new();

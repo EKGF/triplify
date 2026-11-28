@@ -2,6 +2,7 @@
 
 use {
     crate::{
+        checksum::TrailerIris,
         emit::{GraphEmitter, Header, QuadSender, SourceEmitter},
         iri::{ContentDigest, RunIri, SourceIris},
         location::Location,
@@ -91,6 +92,11 @@ impl Triplify {
             rx,
             Arc::clone(&self.store),
             verdict_rx,
+            TrailerIris::new(
+                run.output().clone(),
+                run.checksum().clone(),
+                run.graph().clone(),
+            ),
         ));
         let (tx, encoders) = match self.output.encoding() {
             Some(encoding) => {
@@ -240,7 +246,41 @@ impl Triplify {
             rdf::TYPE,
             prov::SOFTWARE_AGENT.into_owned(),
         );
+        // The output file: a distribution of every dataset produced here.
+        // Its checksum can only follow the data, in the writer's trailer.
+        let output = run.output().clone();
+        out.quad(
+            output.clone(),
+            rdf::TYPE,
+            dcat::DISTRIBUTION.into_owned(),
+        );
+        out.quad(output.clone(), prov::WAS_GENERATED_BY, a.clone());
+        let media = |t: &str| {
+            NamedNode::new_unchecked(format!(
+                "https://www.iana.org/assignments/media-types/{t}"
+            ))
+        };
+        out.quad(
+            output.clone(),
+            dcat::MEDIA_TYPE,
+            media(self.output.media_type()),
+        );
+        if self.output.is_gzip() {
+            out.quad(
+                output.clone(),
+                dcat::COMPRESS_FORMAT,
+                media("application/gzip"),
+            );
+        }
+        if let Some(url) = self.output.download_url() {
+            out.quad(output.clone(), dcat::DOWNLOAD_URL, url);
+        }
         for (source, graph) in produced {
+            out.quad(
+                graph.clone(),
+                dcat::DISTRIBUTION_P,
+                output.clone(),
+            );
             out.quad(a.clone(), prov::USED, source.clone());
             out.quad(
                 graph.clone(),

@@ -27,6 +27,7 @@ pub mod raw {
         GIT_REPOSITORY = "gitRepository", GIT_COMMIT = "gitCommit",
         GIT_PATH = "gitPath", GIT_BLOB = "gitBlob",
         GIT_MODIFIED = "gitModified",
+        CHECKSUM_BYTE_COUNT = "checksumByteCount",
         FORMULA = "formula", FORMULA_R1C1 = "formulaR1C1",
         COUNT = "count", NULL_COUNT = "nullCount", UNIQUE = "unique",
         TOP = "top", FREQ = "freq", INFERRED_DATATYPE = "inferredDatatype",
@@ -88,6 +89,7 @@ pub mod dcat {
         DATASET = "Dataset", DISTRIBUTION = "Distribution",
         DISTRIBUTION_P = "distribution", MEDIA_TYPE = "mediaType",
         BYTE_SIZE = "byteSize", DOWNLOAD_URL = "downloadURL",
+        COMPRESS_FORMAT = "compressFormat",
     }
 }
 

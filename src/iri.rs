@@ -214,18 +214,28 @@ impl ViewIris {
 /// One run of triplify (a `prov:Activity`), identified by a UUIDv7.
 #[derive(Debug, Clone)]
 pub struct RunIri {
-    node:  NamedNode,
-    graph: NamedNode,
+    node:     NamedNode,
+    graph:    NamedNode,
+    output:   NamedNode,
+    checksum: NamedNode,
 }
 
 impl RunIri {
     pub fn new() -> Self {
         let id = Uuid::now_v7();
         Self {
-            node:  urn(id),
-            graph: urn(uuid_v8_sha256(id, "graph")),
+            node:     urn(id),
+            graph:    urn(uuid_v8_sha256(id, "graph")),
+            output:   urn(uuid_v8_sha256(id, "output")),
+            checksum: urn(uuid_v8_sha256(id, "output-checksum")),
         }
     }
+
+    /// The output file of the run, as a `dcat:Distribution`.
+    pub fn output(&self) -> &NamedNode { &self.output }
+
+    /// The checksum in the output's trailer.
+    pub fn checksum(&self) -> &NamedNode { &self.checksum }
 
     pub fn node(&self) -> &NamedNode { &self.node }
 
