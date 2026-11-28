@@ -6,7 +6,8 @@ use {
     std::{io::Read, path::Path},
     triplify::{
         Triplify,
-        vocab::{dcat, raw, rdf, rdfs, xsd},
+        checksum::ChecksumMode,
+        vocab::{dcat, raw, rdf, rdfs, spdx, xsd},
         writer::Output,
     },
 };
@@ -75,7 +76,7 @@ async fn csv_and_xlsx_to_gzipped_nquads() {
     assert_eq!((summary.sources, summary.failed), (2, 0));
 
     let mut nq = Vec::new();
-    flate2::read::GzDecoder::new(std::fs::File::open(&out).unwrap())
+    flate2::read::MultiGzDecoder::new(std::fs::File::open(&out).unwrap())
         .read_to_end(&mut nq)
         .unwrap();
     let ds = load(&nq, RdfFormat::NQuads);
@@ -147,17 +148,47 @@ async fn canonical_ntriples_is_sorted_and_deterministic() {
     let b = out_dir.path().join("b.nt");
     run(input.path(), &a, true).await;
     run(input.path(), &b, true).await;
-    // Everything except the run (a UUIDv7 event) must be identical.
+    // Everything except the run (a UUIDv7 event), its output file and the
+    // output's checksum must be identical. The checksum trailer follows
+    // the canonical data, so it is not part of the sorted lines.
     let strip_run = |p: &Path| -> Vec<String> {
         let text = std::fs::read_to_string(p).unwrap();
-        let run = text
+        let subject_of = |suffix: &str| {
+            text.lines()
+                .find(|l| l.ends_with(suffix))
+                .and_then(|l| l.split_whitespace().next())
+                .unwrap()
+                .to_owned()
+        };
+        let run = subject_of("<http://www.w3.org/ns/prov#Activity> .");
+        let output = subject_of("<http://www.w3.org/ns/dcat#Distribution> .");
+        let output = if text.contains(&format!(
+            "{output} <http://www.w3.org/ns/prov#wasGeneratedBy> {run}"
+        )) {
+            output
+        } else {
+            text.lines()
+                .find(|l| l.contains("<http://www.w3.org/ns/dcat#mediaType> <https://www.iana.org/assignments/media-types/application/n-triples>"))
+                .and_then(|l| l.split_whitespace().next())
+                .unwrap()
+                .to_owned()
+        };
+        let checksum = text
             .lines()
-            .find(|l| l.ends_with("<http://www.w3.org/ns/prov#Activity> ."))
-            .and_then(|l| l.split_whitespace().next())
+            .find(|l| {
+                l.starts_with(&format!(
+                    "{output} <http://spdx.org/rdf/terms#checksum> "
+                ))
+            })
+            .and_then(|l| l.split_whitespace().nth(2))
             .unwrap()
             .to_owned();
         text.lines()
-            .filter(|l| !l.contains(&run))
+            .filter(|l| {
+                ![&run, &output, &checksum]
+                    .iter()
+                    .any(|id| l.contains(id.as_str()))
+            })
             .map(str::to_owned)
             .collect()
     };
@@ -277,4 +308,129 @@ async fn no_header_makes_the_first_row_data() {
     let first_row = run(Header::FirstRow).await;
     assert_eq!(count(&first_row, rdf::TYPE, raw::ROW), 2);
     assert_eq!(count(&first_row, rdf::TYPE, raw::VALUE), 3);
+}
+
+/// The value of `raw:checksumByteCount` and `spdx:checksumValue` in the
+/// output's trailer.
+fn trailer(ds: &Dataset) -> (usize, String) {
+    let literal = |t: oxrdf::TermRef<'_>| {
+        match t {
+            oxrdf::TermRef::Literal(l) => l.value().to_owned(),
+            other => panic!("{other} is not a literal"),
+        }
+    };
+    let covered = ds
+        .iter()
+        .find(|q| q.predicate == raw::CHECKSUM_BYTE_COUNT)
+        .expect("a checksum with a byte count");
+    let hash = ds
+        .iter()
+        .find(|q| {
+            q.subject == covered.subject && q.predicate == spdx::CHECKSUM_VALUE
+        })
+        .expect("the same checksum's value");
+    (
+        literal(covered.object).parse().unwrap(),
+        literal(hash.object),
+    )
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+#[tokio::test]
+async fn gzip_trailer_member_checksums_the_data_member() {
+    let input = tempfile::tempdir().unwrap();
+    fixtures(input.path());
+    let out_dir = tempfile::tempdir().unwrap();
+    let out = out_dir.path().join("raw.nq.gz");
+    run(input.path(), &out, false).await;
+    let file = std::fs::read(&out).unwrap();
+
+    let mut first = Vec::new();
+    flate2::read::GzDecoder::new(&file[..])
+        .read_to_end(&mut first)
+        .unwrap();
+    let mut all = Vec::new();
+    flate2::read::MultiGzDecoder::new(&file[..])
+        .read_to_end(&mut all)
+        .unwrap();
+    assert!(
+        all.len() > first.len(),
+        "a second gzip member follows the data"
+    );
+
+    let (covered, hash) = trailer(&load(&all, RdfFormat::NQuads));
+    assert!(covered < file.len());
+    assert_eq!(
+        sha256_hex(&file[..covered]),
+        hash,
+        "head -c N | sha256sum"
+    );
+    // The covered bytes are exactly the first member: the data alone.
+    let mut data = Vec::new();
+    flate2::read::MultiGzDecoder::new(&file[..covered])
+        .read_to_end(&mut data)
+        .unwrap();
+    assert_eq!(data, first);
+}
+
+#[tokio::test]
+async fn plain_trailer_checksums_the_preceding_lines_and_none_omits_it() {
+    let input = tempfile::tempdir().unwrap();
+    fixtures(input.path());
+    let out_dir = tempfile::tempdir().unwrap();
+    let out = out_dir.path().join("raw.trig");
+    run(input.path(), &out, false).await;
+    let file = std::fs::read(&out).unwrap();
+    let ds = load(&file, RdfFormat::TriG);
+    let (covered, hash) = trailer(&ds);
+    assert_eq!(sha256_hex(&file[..covered]), hash);
+    assert_eq!(
+        count(&ds, rdf::TYPE, spdx::CHECKSUM_CLASS),
+        3,
+        "2 sources + the output"
+    );
+
+    let bare = out_dir.path().join("bare.nq");
+    Triplify::new(
+        vec![input.path().to_owned()],
+        Output::file(bare.clone(), false)
+            .unwrap()
+            .with_checksum(ChecksumMode::None),
+    )
+    .run()
+    .await
+    .unwrap();
+    let ds = load(&std::fs::read(&bare).unwrap(), RdfFormat::NQuads);
+    assert!(ds.iter().all(|q| q.predicate != raw::CHECKSUM_BYTE_COUNT));
+}
+
+#[tokio::test]
+async fn output_is_a_distribution_of_every_dataset() {
+    let input = tempfile::tempdir().unwrap();
+    fixtures(input.path());
+    let out_dir = tempfile::tempdir().unwrap();
+    let out = out_dir.path().join("raw.nq");
+    run(input.path(), &out, false).await;
+    let ds = load(&std::fs::read(&out).unwrap(), RdfFormat::NQuads);
+    let url = url::Url::from_file_path(&out).unwrap().to_string();
+    let output = ds
+        .iter()
+        .find(|q| {
+            q.predicate == dcat::DOWNLOAD_URL &&
+                q.object.to_string() == format!("<{url}>")
+        })
+        .map(|q| q.subject.into_owned())
+        .expect("the output file is described with its download URL");
+    let linked = ds
+        .iter()
+        .filter(|q| {
+            q.predicate == dcat::DISTRIBUTION_P &&
+                q.object == output.as_ref().into()
+        })
+        .count();
+    assert_eq!(linked, count(&ds, rdf::TYPE, dcat::DATASET));
 }

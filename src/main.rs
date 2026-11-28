@@ -1,6 +1,12 @@
 use {
     clap::Parser,
-    triplify::{Triplify, emit::Header, location::Location, writer::Output},
+    triplify::{
+        Triplify,
+        checksum::ChecksumMode,
+        emit::Header,
+        location::Location,
+        writer::Output,
+    },
 };
 
 /// Turn every CSV/TSV/XLSX/XLS/ODS/Parquet file under the given paths or S3
@@ -34,6 +40,13 @@ struct Cli {
     #[arg(long)]
     no_header: bool,
 
+    /// End the output with the SHA-256 of all its preceding bytes, in the
+    /// run's provenance graph: a final gzip member for .gz output, final
+    /// lines otherwise. Verify with `head -c <checksumByteCount> FILE |
+    /// sha256sum`.
+    #[arg(long, value_enum, default_value_t = ChecksumMode::Trailer)]
+    checksum: ChecksumMode,
+
     #[command(flatten)]
     verbose: clap_verbosity_flag::Verbosity<clap_verbosity_flag::WarnLevel>,
 }
@@ -59,7 +72,8 @@ async fn main() -> anyhow::Result<()> {
     let output = match cli.output {
         Some(location) => Output::to(location, cli.canonical)?,
         None => Output::stdout(cli.canonical),
-    };
+    }
+    .with_checksum(cli.checksum);
     let summary = Triplify::new(cli.paths, output)
         .with_profile(cli.profile)
         .with_header(
