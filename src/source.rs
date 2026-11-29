@@ -106,19 +106,24 @@ pub struct Source {
 }
 
 /// SHA-256 and git blob SHA-1 over one pass of the content.
-struct Fingerprint {
+pub(crate) struct Fingerprint {
     sha256: sha2::Sha256,
     blob:   sha1::Sha1,
 }
 
 impl Fingerprint {
-    fn new(size: u64) -> Self {
+    pub(crate) fn new(size: u64) -> Self {
         let mut blob = sha1::Sha1::new();
         blob.update(format!("blob {size}\0").as_bytes());
         Self { sha256: sha2::Sha256::new(), blob }
     }
 
-    async fn read(
+    pub(crate) fn observe(&mut self, bytes: &[u8]) {
+        self.sha256.update(bytes);
+        self.blob.update(bytes);
+    }
+
+    pub(crate) async fn read(
         mut self,
         mut input: impl AsyncRead + Unpin,
     ) -> anyhow::Result<(ContentDigest, String)> {
@@ -128,8 +133,7 @@ impl Fingerprint {
             if n == 0 {
                 break;
             }
-            self.sha256.update(&buf[..n]);
-            self.blob.update(&buf[..n]);
+            self.observe(&buf[..n]);
         }
         Ok((
             ContentDigest::new(self.sha256.finalize().into()),
@@ -218,12 +222,6 @@ impl Source {
 
     /// Emit the `raw:File` / `dcat:Distribution` description of this source.
     pub fn describe(&self, iris: &SourceIris, out: &mut GraphEmitter) {
-        let s: Node = Arc::new(iris.source());
-        out.quad(s.clone(), rdf::TYPE, self.kind.class());
-        for class in [raw::FILE, raw::SOURCE, prov::ENTITY, dcat::DISTRIBUTION]
-        {
-            out.quad(s.clone(), rdf::TYPE, class);
-        }
         let (name, location, modified) = match &self.origin {
             Origin::Local { path, modified, .. } => {
                 (
@@ -240,20 +238,67 @@ impl Source {
                 )
             },
         };
-        if let Some(name) = name {
+        let location = location.and_then(|iri| NamedNode::new(iri).ok());
+        let s: Node = Arc::new(iris.source());
+        FileDescription {
+            kind: self.kind,
+            size: self.size,
+            digest: self.digest,
+            location: location.as_ref(),
+            name: name.as_deref(),
+            modified,
+            git_blob: self.git_blob.as_deref(),
+        }
+        .emit(&s, iris, out);
+        match &self.origin {
+            Origin::Local { git: Some(git), .. } => {
+                if let Some(blob) = &self.git_blob {
+                    git.describe(&s, blob, out);
+                }
+            },
+            Origin::Local { git: None, .. } => {},
+            Origin::S3 { url, meta } => describe_s3(&s, url, meta, iris, out),
+        }
+    }
+}
+
+/// Core physical file metadata shared by standalone and embedded captures.
+pub(crate) struct FileDescription<'a> {
+    pub(crate) kind:     SourceKind,
+    pub(crate) size:     u64,
+    pub(crate) digest:   ContentDigest,
+    pub(crate) location: Option<&'a NamedNode>,
+    pub(crate) name:     Option<&'a str>,
+    pub(crate) modified: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) git_blob: Option<&'a str>,
+}
+
+impl FileDescription<'_> {
+    pub(crate) fn emit(
+        &self,
+        s: &Node,
+        iris: &SourceIris,
+        out: &mut GraphEmitter,
+    ) {
+        out.quad(s.clone(), rdf::TYPE, self.kind.class());
+        for class in [raw::FILE, raw::SOURCE, prov::ENTITY, dcat::DISTRIBUTION]
+        {
+            out.quad(s.clone(), rdf::TYPE, class);
+        }
+        if let Some(name) = self.name {
             out.quad(
                 s.clone(),
                 raw::FILE_NAME,
-                Literal::new_simple_literal(&name),
+                Literal::new_simple_literal(name),
             );
             out.quad(
                 s.clone(),
                 dcterms::TITLE,
-                Literal::new_simple_literal(&name),
+                Literal::new_simple_literal(name),
             );
         }
-        if let Some(iri) = location.and_then(|l| NamedNode::new(l).ok()) {
-            let iri = Arc::new(iri);
+        if let Some(iri) = self.location {
+            let iri = Arc::new(iri.clone());
             out.quad(s.clone(), dcat::DOWNLOAD_URL, &iri);
             out.quad(s.clone(), prov::AT_LOCATION, iri);
         }
@@ -273,7 +318,7 @@ impl Source {
                 xsd::NON_NEGATIVE_INTEGER,
             ),
         );
-        if let Some(m) = modified {
+        if let Some(m) = self.modified {
             out.quad(
                 s.clone(),
                 dcterms::MODIFIED,
@@ -289,21 +334,12 @@ impl Source {
             spdx::CHECKSUM_VALUE,
             Literal::new_typed_literal(self.digest.hex(), xsd::HEX_BINARY),
         );
-        if let Some(blob) = &self.git_blob {
+        if let Some(blob) = self.git_blob {
             out.quad(
                 s.clone(),
                 raw::GIT_BLOB,
                 Literal::new_simple_literal(blob),
             );
-        }
-        match &self.origin {
-            Origin::Local { git: Some(git), .. } => {
-                if let Some(blob) = &self.git_blob {
-                    git.describe(&s, blob, out);
-                }
-            },
-            Origin::Local { git: None, .. } => {},
-            Origin::S3 { url, meta } => describe_s3(&s, url, meta, iris, out),
         }
     }
 }
