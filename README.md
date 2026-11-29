@@ -45,6 +45,13 @@ virtual environment with `python -m pip install triplify`.
 See [Install](https://ekgf.github.io/triplify/install/) for pipx, Homebrew, standalone downloads, Cargo,
 npm, supported platforms and version pinning.
 
+## Embedded metadata
+
+Rust applications that only capture CSV or TSV metadata can disable the
+dependency's default features and use `triplify::metadata::DelimitedSource`.
+It yields structured quads without requiring the standalone pipeline's
+spreadsheet, Parquet, Git, or S3 dependencies.
+
 ## License
 
 MIT
