@@ -1,19 +1,30 @@
 //! Triplify: capture any tabular data as raw RDF first, map later.
 
+#[cfg(feature = "standalone")]
 pub mod checksum;
 pub mod emit;
+#[cfg(feature = "standalone")]
 pub mod encode;
 pub mod formula;
+#[cfg(feature = "standalone")]
 pub mod git;
 pub mod iri;
+#[cfg(feature = "standalone")]
 pub mod location;
+pub mod metadata;
 pub mod profile;
+#[cfg(feature = "standalone")]
 pub mod reader;
+#[cfg(feature = "standalone")]
 pub mod s3;
 pub mod source;
+#[cfg(feature = "standalone")]
 pub mod triplify;
 pub mod vocab;
+#[cfg(feature = "standalone")]
 pub mod walk;
+#[cfg(feature = "standalone")]
 pub mod writer;
 
+#[cfg(feature = "standalone")]
 pub use triplify::{Summary, Triplify};

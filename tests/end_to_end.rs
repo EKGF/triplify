@@ -1,5 +1,7 @@
 //! Triplify a small directory and check the raw shape of the output.
 
+#![cfg(feature = "standalone")]
+
 use {
     oxrdf::{Dataset, NamedNodeRef, QuadRef},
     oxrdfio::{RdfFormat, RdfParser},
