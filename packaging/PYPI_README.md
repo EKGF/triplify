@@ -16,6 +16,12 @@ Or run it once in an isolated environment:
 uvx triplify ./dumps -o raw.nt.gz
 ```
 
+Or install in an activated Python virtual environment:
+
+```sh
+python -m pip install triplify
+```
+
 The wheel contains the native executable, so it needs no Python dependencies
 and downloads nothing at runtime. Wheels are built for Linux (glibc 2.28+) and
 Windows on x86-64 and ARM64, and for macOS 11+ on Apple silicon. On an Intel

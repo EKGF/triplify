@@ -1,6 +1,6 @@
 ---
 title: "Install"
-description: "Install the triplify command with Homebrew, uv, pipx, pip or Cargo on Linux, macOS or Windows."
+description: "Install Triplify with uv, pip, pipx, Homebrew, npm, Cargo or a standalone download."
 permalink: /install/
 nav_order: 2
 grapharch:
@@ -9,74 +9,134 @@ grapharch:
 
 # Install
 
-Triplify is a single native executable, `triplify`, written in Rust. The
-package is named `triplify` on both PyPI and crates.io.
+Triplify is a native command-line executable. Choose one installation method
+below; uv is the recommended option. Python packages include the executable
+and need no Python dependencies or Rust compiler.
 
-## Install with Homebrew
+## Install with uv
 
-On macOS (Apple silicon) and Linux, install from the [EKGF tap](https://github.com/EKGF/homebrew-tap):
-
-```sh
-brew install ekgf/tap/triplify
-```
-
-The formula is available from release 0.2.1 on.
-
-## Install from PyPI
-
-Install the native executable in an isolated tool environment with uv:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
 
 ```sh
 uv tool install triplify
 ```
 
-You can also use pipx or pip:
+Run once in an isolated environment without a persistent tool installation:
+
+```sh
+uvx triplify --help
+```
+
+For a uv-managed project, add it to the project's development dependencies:
+
+```sh
+uv add --dev triplify
+uv run triplify --help
+```
+
+Commit `uv.lock` to keep the project's tool version reproducible.
+
+Upgrade an installed tool with `uv tool upgrade triplify`. If the command is
+not on your `PATH`, run `uv tool update-shell` and restart your terminal.
+
+## Install with pip
+
+In an activated Python virtual environment:
+
+```sh
+python -m pip install triplify
+```
+
+Upgrade with `python -m pip install --upgrade triplify`. On Windows you can
+use `py -m pip` instead of `python -m pip`.
+
+## Install with pipx
+
+For an isolated installation using pipx:
 
 ```sh
 pipx install triplify
-pip install triplify
 ```
 
-The wheels contain the native executable, need no Python dependencies and
-download nothing at runtime. They cover:
+Upgrade with `pipx upgrade triplify`.
 
-- Linux (glibc 2.28 or later) on x86-64 and ARM64;
-- macOS 11 or later on Apple silicon;
-- Windows on x86-64 and ARM64.
+## Install with Homebrew
 
-There is no wheel for Intel Macs. On one, install with Cargo instead.
+On macOS (Apple silicon) or Linux, use the
+[EKGF tap](https://github.com/EKGF/homebrew-tap):
+
+```sh
+brew install ekgf/tap/triplify
+```
+
+Upgrade with `brew upgrade triplify`.
+
+## Download a standalone executable
+
+Download the ZIP for your system from
+[GitHub Releases](https://github.com/EKGF/triplify/releases). Check its
+SHA-256 checksum against the adjacent `.sha256` file, extract the archive,
+and put `triplify` (or `triplify.exe` on Windows) in a directory on your
+`PATH`. No Python, Node.js or Rust installation is needed.
+
+Choose the archive ending in the target from the platform table below.
+To upgrade, replace the executable with the one from the desired release.
 
 ## Install with Cargo
 
-With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), Cargo
-downloads the prebuilt executable from the GitHub release instead of
-compiling it:
+With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) installed,
+download the prebuilt executable:
 
 ```sh
 cargo binstall triplify
 ```
 
-The prebuilt executables cover the same platforms as the wheels. On any other
-platform, and for releases before 0.2.1 (which have no prebuilt executables),
-cargo-binstall compiles from source, as this does:
+To compile and install the published Rust crate instead:
 
 ```sh
 cargo install triplify --locked
 ```
 
-Both install from [crates.io](https://crates.io/crates/triplify) into
-`~/.cargo/bin` and work with stable Rust.
+Cargo installs into `~/.cargo/bin`; ensure that directory is on your `PATH`.
+Compiling requires a Rust toolchain and the tool's build prerequisites;
+see the contributor guide linked below.
 
-## Build from source
+## Install with npm
+
+For a Node.js project:
 
 ```sh
-git clone https://github.com/EKGF/triplify
-cd triplify
-cargo install --path . --locked
+npm install --save-dev @ekgf/triplify
+npx triplify --help
 ```
 
-Run this inside the checkout: rustup then installs the pinned nightly
-toolchain from `rust-toolchain.toml` automatically.
+For a global installation:
+
+```sh
+npm install --global @ekgf/triplify
+```
+
+The npm package requires Node.js 20 or newer and installs the native
+executable through an exact-version platform package. Keep optional
+dependencies enabled. It does not download a replacement or compile at runtime.
+Upgrade a project with `npm install --save-dev @ekgf/triplify@latest`, or a
+global installation with `npm install --global @ekgf/triplify@latest`.
+
+## Supported platforms
+
+Prebuilt executables, Python wheels and npm platform packages share this matrix:
+
+| System | CPU | Archive target | Requirement |
+| --- | --- | --- | --- |
+| Linux | x64 | `x86_64-unknown-linux-gnu` | glibc 2.28 or newer |
+| Linux | ARM64 | `aarch64-unknown-linux-gnu` | glibc 2.28 or newer |
+| macOS | Apple silicon | `aarch64-apple-darwin` | macOS 11 or newer |
+| Windows | x64 | `x86_64-pc-windows-msvc` | Native Windows executable |
+| Windows | ARM64 | `aarch64-pc-windows-msvc` | Native Windows executable |
+
+Intel Macs, musl-based Linux distributions and 32-bit systems have no prebuilt
+package. Python installation requires Python 3.10 or newer. Unsupported platforms
+and missing native packages are installation errors.
 
 ## Check the installation
 
@@ -85,6 +145,16 @@ triplify --version
 triplify --help
 ```
 
+If the command is not found, check that its installation directory is on your
+`PATH`. For an npm project installation, use `npx triplify`.
+
+For repeatable builds, pin the same released version in every environment:
+`uv tool install triplify==X.Y.Z`, `uvx triplify==X.Y.Z --help`,
+`python -m pip install triplify==X.Y.Z`, `pipx install triplify==X.Y.Z`,
+`cargo binstall triplify --version X.Y.Z`,
+`cargo install triplify --version X.Y.Z --locked`, or
+`npm install --save-dev --save-exact @ekgf/triplify@X.Y.Z`.
+
 ## Run Triplify
 
 ```sh
@@ -92,4 +162,5 @@ triplify ./data -o raw.nq.gz
 ```
 
 See [Usage](usage.md) for input formats and command-line options.
-For source builds and local wheel packaging, see [Contributing](contributing.md#build-from-source).
+For source builds and wheel packaging, see
+[Contributing](contributing.md#build-from-source).

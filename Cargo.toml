@@ -13,6 +13,7 @@ include = ["/src/**", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.{ archive-format }"
 bin-dir = "{ bin }{ binary-ext }"
 pkg-fmt = "zip"
+disabled-strategies = ["quick-install", "compile"]
 
 [dependencies]
 anyhow = "1"

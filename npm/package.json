@@ -1,0 +1,37 @@
+{
+  "name": "@ekgf/triplify",
+  "version": "0.2.2",
+  "description": "Capture CSV, spreadsheets and Parquet as raw RDF without mapping",
+  "license": "MIT",
+  "homepage": "https://ekgf.github.io/triplify/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EKGF/triplify.git",
+    "directory": "npm"
+  },
+  "bin": {
+    "triplify": "bin/triplify.cjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.cjs"
+  },
+  "optionalDependencies": {
+    "@ekgf/triplify-linux-x64": "0.2.2",
+    "@ekgf/triplify-linux-arm64": "0.2.2",
+    "@ekgf/triplify-darwin-arm64": "0.2.2",
+    "@ekgf/triplify-win32-x64": "0.2.2",
+    "@ekgf/triplify-win32-arm64": "0.2.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
