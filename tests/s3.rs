@@ -10,6 +10,8 @@
 //!   cargo test --test s3
 //! ```
 
+#![cfg(feature = "standalone")]
+
 use {
     arrow_array::{Int64Array, RecordBatch, StringArray},
     aws_sdk_s3::{

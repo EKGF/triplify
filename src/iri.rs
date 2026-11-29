@@ -118,7 +118,7 @@ fn urn(uuid: Uuid) -> NamedNode {
     NamedNode::new_unchecked(iri)
 }
 
-/// SHA-256 of a source's bytes; the identity of a [`crate::source::Source`].
+/// SHA-256 identity of a source's bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ContentDigest([u8; 32]);
 

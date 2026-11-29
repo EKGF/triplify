@@ -1,5 +1,7 @@
 //! Parquet sources keep their schema types; nulls are explicit NullValues.
 
+#![cfg(feature = "standalone")]
+
 use {
     arrow_array::{
         ArrayRef,

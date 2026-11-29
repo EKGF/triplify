@@ -1,22 +1,26 @@
-//! A triplifiable input file and its metadata (DCAT, SPDX checksum, git).
+//! Tabular file formats and provenance (DCAT, SPDX checksum, git).
 
 use {
     crate::{
         emit::{GraphEmitter, Node},
-        git::GitOrigin,
         iri::{ContentDigest, SourceIris},
-        location::Location,
-        s3::{S3ObjectMeta, S3Store, S3Url},
         vocab::{dcat, dcterms, prov, raw, rdf, spdx, xsd},
     },
-    anyhow::Context,
-    oxrdf::{Literal, NamedNode, NamedNodeRef},
+    oxrdf::{Literal, NamedNode},
     sha1::Digest as _,
-    std::{
-        path::{Path, PathBuf},
-        sync::Arc,
-    },
+    std::{path::Path, sync::Arc},
     tokio::io::{AsyncRead, AsyncReadExt},
+};
+#[cfg(feature = "standalone")]
+use {
+    crate::{
+        git::GitOrigin,
+        location::Location,
+        s3::{S3ObjectMeta, S3Store, S3Url},
+    },
+    anyhow::Context,
+    oxrdf::NamedNodeRef,
+    std::path::PathBuf,
 };
 
 /// Formats triplify can read. Add a variant to support a new format.
@@ -79,6 +83,7 @@ impl SourceKind {
     }
 }
 
+#[cfg(feature = "standalone")]
 /// Where a source's bytes come from.
 #[derive(Debug, Clone)]
 pub enum Origin {
@@ -93,6 +98,7 @@ pub enum Origin {
     },
 }
 
+#[cfg(feature = "standalone")]
 /// A source, fingerprinted and ready to be read.
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -142,6 +148,7 @@ impl Fingerprint {
     }
 }
 
+#[cfg(feature = "standalone")]
 impl Source {
     /// Fingerprint a source. Local files are read once; S3 objects use the
     /// full-object SHA-256 S3 stores when there is one, and are otherwise
@@ -344,6 +351,7 @@ impl FileDescription<'_> {
     }
 }
 
+#[cfg(feature = "standalone")]
 /// The S3 object's own metadata, as S3 reported it.
 fn describe_s3(
     s: &Node,
