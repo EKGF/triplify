@@ -39,13 +39,11 @@ Install the native executable with uv:
 uv tool install triplify
 ```
 
-On macOS and Linux you can also use `brew install ekgf/tap/triplify`.
+Run once with `uvx triplify --help`, or install in an activated Python
+virtual environment with `python -m pip install triplify`.
 
-Alternatively, use `pipx install triplify` or `pip install triplify`, or
-`cargo binstall triplify` for the prebuilt executable through Cargo. Wheels
-and prebuilt executables cover Linux and Windows (x86-64, ARM64) and macOS on
-Apple silicon. On an Intel Mac, use `cargo install triplify --locked`. See [Install](https://ekgf.github.io/triplify/install/)
-for platform support and source builds.
+See [Install](https://ekgf.github.io/triplify/install/) for pipx, Homebrew, standalone downloads, Cargo,
+npm, supported platforms and version pinning.
 
 ## License
 

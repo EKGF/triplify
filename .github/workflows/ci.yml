@@ -25,6 +25,36 @@ jobs:
       - run: cargo test --locked --lib
       - run: cargo test --locked --tests
 
+  packaging:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - run: python -m unittest discover -s packaging/tests -v
+      - run: node --test npm/tests/launcher.test.cjs
+
+  npm-main:
+    runs-on: ubuntu-latest
+    needs: packaging
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - run: python packaging/native_packages.py --output npm-main
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-main
+          path: npm-main/*.tgz
+
   s3:
     name: test s3 (LocalStack)
     runs-on: ubuntu-latest
@@ -54,9 +84,8 @@ jobs:
 
   wheels:
     name: wheel ${{ matrix.target }}
-    # Pull requests only run the tests; main, tags and manual runs build wheels.
-    if: github.event_name != 'pull_request'
-    needs: test
+    # Test each native package on its target runner, including pull requests.
+    needs: [test, packaging, npm-main]
     strategy:
       fail-fast: false
       matrix:
@@ -97,18 +126,30 @@ jobs:
         with:
           name: wheel-${{ matrix.target }}
           path: dist/*.whl
-      - name: Package the binary for cargo-binstall
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-main
+          path: npm-main
+      - name: Package the binary for standalone download, cargo-binstall and npm
         shell: bash
         run: |
           if [[ -x .smoke/bin/triplify ]]; then exe=.smoke/bin/triplify; else exe=.smoke/Scripts/triplify.exe; fi
-          mkdir -p bin && cp "$exe" bin/ || exit $?
-          cd bin || exit $?
-          if [[ "$exe" == *.exe ]]; then 7z a -bd "../triplify-${{ matrix.target }}.zip" triplify.exe >/dev/null || exit $?
-          else zip -q "../triplify-${{ matrix.target }}.zip" triplify || exit $?; fi
+          python packaging/native_packages.py --binary "$exe" --target "${{ matrix.target }}" --output native || exit $?
+      - name: Verify offline ZIP and npm installation
+        run: python packaging/smoke_native.py --output native --target "${{ matrix.target }}" --main npm-main
       - uses: actions/upload-artifact@v7
         with:
           name: binary-${{ matrix.target }}
-          path: triplify-${{ matrix.target }}.zip
+          path: |
+            native/*.zip
+            native/*.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-${{ matrix.target }}
+          path: native/*.tgz
 
   sdist:
     if: github.event_name != 'pull_request'
@@ -206,8 +247,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" assets/*.zip assets/triplify.rb \
+          gh release create "$GITHUB_REF_NAME" assets/*.zip assets/*.sha256 assets/triplify.rb \
             --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes || exit $?
+
+  publish-npm:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [wheels, npm-main]
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - run: npm install --global npm@11
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: npm-*
+          path: npm-release
+          merge-multiple: true
+      - run: python packaging/publish_npm.py --output npm-release
 
   publish-crates:
     # crates.io trusted publisher: EKGF/triplify, workflow ci.yml, environment crates-io.
