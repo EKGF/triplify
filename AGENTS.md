@@ -32,6 +32,8 @@ A new input format is a new `SourceKind` variant plus a reader that feeds a
   `release`.
 - Fail fast, with no silent fallbacks. Write a regression test first for bugs.
 - Never `set -e` in shell scripts.
+- Every release is a patch bump (`x.y.z` → `x.y.z+1`), including breaking
+  changes and new APIs. Never bump the minor or major version.
 
 ## Verification
 
