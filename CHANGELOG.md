@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0 (2026-11-30)
+
+### Features
+
+- **CSV and TSV metadata for Rust callers** (#28). Capture source provenance,
+  checksums, and column names without emitting row or cell values. Disable
+  default features to embed metadata capture without the standalone CLI,
+  workbook and Parquet readers, or S3 support.
+
+### Distribution
+
+- **npm:** releases include an npm launcher and native packages for the five
+  supported targets (#27). The same builds supply Python wheels and
+  standalone ZIPs.
+
 ## 0.2.2 (2026-11-28)
 
 ### Features
