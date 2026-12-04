@@ -6,6 +6,7 @@ use {
         emit::{GraphEmitter, Header, QuadSender, SourceEmitter},
         iri::{ContentDigest, RunIri, SourceIris},
         location::Location,
+        null::NullMarkers,
         s3::S3Store,
         source::Source,
         vocab::{dcat, prov, rdf, xsd},
@@ -43,6 +44,7 @@ pub struct Triplify {
     concurrency: usize,
     profile:     bool,
     header:      Header,
+    nulls:       NullMarkers,
 }
 
 enum Outcome {
@@ -66,6 +68,7 @@ impl Triplify {
             concurrency,
             profile: false,
             header: Header::FirstRow,
+            nulls: NullMarkers::default(),
         }
     }
 
@@ -77,6 +80,12 @@ impl Triplify {
     }
 
     /// Compute column profiles (counts, inferred datatype, statistics).
+    /// Text that means no value (`--null-markers`); empty text always does.
+    pub fn with_null_markers(mut self, nulls: NullMarkers) -> Self {
+        self.nulls = nulls;
+        self
+    }
+
     pub fn with_profile(mut self, profile: bool) -> Self {
         self.profile = profile;
         self
@@ -207,7 +216,8 @@ impl Triplify {
             &source,
             SourceEmitter::new(iris.clone(), out)
                 .with_profile(self.profile)
-                .with_header(self.header),
+                .with_header(self.header)
+                .with_null_markers(self.nulls.clone()),
             &self.store,
         )
         .await?;

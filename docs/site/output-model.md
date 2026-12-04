@@ -27,7 +27,8 @@ graphs; N-Triples writes their union.
 | a worksheet or the CSV body | `raw:View` (`raw:viewNumber`, sheet name as `rdfs:label`) |
 | a column | `raw:Column` (`raw:columnNumber`, header text as `rdfs:label`) |
 | a data row | `raw:Row` (`raw:viewRowNumber`, 0-based) |
-| a non-empty cell | `raw:Value` (`raw:valueOf`, `raw:forColumn`, `raw:literalValue`) |
+| a cell with a value | `raw:Value` (`raw:valueOf`, `raw:forColumn`, `raw:literalValue`) |
+| an empty cell, empty or whitespace-only text, or a [null marker](#empty-text-and-null-markers) | nothing |
 | an error cell (`#N/A`) | `raw:NullValue` with `raw:sourceText` |
 | a formula cell | the cached result as above, plus `raw:formula` (A1) and `raw:formulaR1C1` |
 | a column filled with one formula | `raw:formulaR1C1` on the `raw:Column` |
@@ -38,7 +39,7 @@ its header, and the rows after it are data.
 ## Capture rules
 
 - **No guessing.** CSV fields are always `xsd:string`, so `"00123"` stays
-  `"00123"`. Empty fields produce no value. Spreadsheet cells keep the type
+  `"00123"`. Spreadsheet cells keep the type
   the workbook stored them with: string, integer, double, boolean, date-time or
   duration.
 - **Parquet keeps its schema.** A Parquet file is one `raw:ParquetFile` with one
@@ -53,6 +54,8 @@ its header, and the rows after it are data.
   - a Parquet null is an explicit source null, so it becomes a `raw:NullValue`;
   - nested lists, structs and maps are captured as their display text
     (`[x, y]`) until the raw model supports nesting.
+- **Empty text and null markers are no value.** See
+  [below](#empty-text-and-null-markers).
 - **Header rows are labels.** The first row of a CSV/TSV file or worksheet
   names the columns (`rdfs:label`) unless `--no-header` is given. In that
   case every row is data.
@@ -85,6 +88,37 @@ Each source is a `dcat:Distribution` with:
 - `dcat:downloadURL` and `prov:atLocation`: its `file:` URL;
 - `dcat:mediaType`: its IANA media type;
 - `dcat:byteSize` and `dcterms:modified`.
+
+## Empty text and null markers
+
+In tabular dumps an empty field almost always means NULL, whether it was
+written as `,,` or `,"",`. Triplify therefore captures these as **no value**,
+with no `raw:Value` and no quads:
+
+- an empty cell or field;
+- text that is empty or only whitespace, from any reader (CSV, worksheets,
+  Parquet strings);
+- text that exactly equals a null marker, as the whole cell and case-sensitive.
+
+The built-in markers are `NULL`, `null`, `Null`, `\N` (MySQL and PostgreSQL
+dumps), `N/A`, `n/a`, `#N/A`, `#NULL!` and `NaN`. `NA`, `-` and `None` are
+left out on purpose: they are often real values, and `NA` is Namibia's
+ISO 3166 code.
+
+`--null-markers FILE` replaces the built-in list with the lines of a text
+file, one marker per line. A line's trailing `\r` is ignored, and so are
+blank lines. There is no comment syntax, so `#N/A` is a marker. An empty file
+leaves only empty text as no value.
+
+```sh
+printf 'NA\nNone\n-\n' > nulls.txt
+triplify --null-markers nulls.txt ./exports -o raw.nq.gz
+```
+
+A null that the format itself states, such as a Parquet null or a spreadsheet
+error, is not text: it stays a `raw:NullValue`. A formula cell is always
+captured, even when its cached result is empty. Header cells are never null
+markers.
 
 ## Checksums
 

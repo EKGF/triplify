@@ -217,6 +217,10 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
                 RowNumber(row - first)
             },
         };
+        // Empty text and null markers are no value; a formula still is one.
+        if formula.is_none() && self.view.is_absent(&cell) {
+            return;
+        }
         if self.current_row != Some(row.0) {
             self.current_row = Some(row.0);
             self.view.row(row);
