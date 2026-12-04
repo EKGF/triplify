@@ -6,6 +6,7 @@
 use {
     crate::{
         iri::{ColumnNumber, RowNumber, SourceIris, ViewIris, ViewNumber},
+        null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
         vocab::{raw, rdf, rdfs, xsd},
     },
@@ -280,6 +281,7 @@ pub struct SourceEmitter {
     out:     GraphEmitter,
     profile: bool,
     header:  Header,
+    nulls:   NullMarkers,
 }
 
 impl SourceEmitter {
@@ -289,6 +291,7 @@ impl SourceEmitter {
             out,
             profile: false,
             header: Header::FirstRow,
+            nulls: NullMarkers::default(),
         }
     }
 
@@ -301,6 +304,12 @@ impl SourceEmitter {
     /// How readers of header-optional formats treat the first row.
     pub fn with_header(mut self, header: Header) -> Self {
         self.header = header;
+        self
+    }
+
+    /// Which text cells are captured as no value.
+    pub fn with_null_markers(mut self, nulls: NullMarkers) -> Self {
+        self.nulls = nulls;
         self
     }
 
@@ -340,6 +349,7 @@ impl SourceEmitter {
             iris,
             view,
             header: self.header,
+            nulls: self.nulls.clone(),
             out,
             columns: Vec::new(),
             row: None,
@@ -354,6 +364,7 @@ pub struct ViewEmitter<'a> {
     iris:     ViewIris,
     view:     Node,
     header:   Header,
+    nulls:    NullMarkers,
     out:      &'a mut GraphEmitter,
     /// Declared columns; index `c - 1` holds column `c`.
     columns:  Vec<Node>,
@@ -365,6 +376,11 @@ pub struct ViewEmitter<'a> {
 impl ViewEmitter<'_> {
     /// The configured header mode, for formats where it is optional.
     pub fn header(&self) -> Header { self.header }
+
+    /// Whether `cell` is text that means no value, so it is not captured.
+    pub fn is_absent(&self, cell: &CellValue) -> bool {
+        matches!(cell, CellValue::Text(t) if self.nulls.is_absent(t))
+    }
 
     pub fn out(&mut self) -> &mut GraphEmitter { self.out }
 

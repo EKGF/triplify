@@ -12,6 +12,7 @@ pub mod iri;
 #[cfg(feature = "standalone")]
 pub mod location;
 pub mod metadata;
+pub mod null;
 pub mod profile;
 #[cfg(feature = "standalone")]
 pub mod reader;

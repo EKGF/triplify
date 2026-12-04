@@ -28,6 +28,7 @@ Options:
       --canonical            Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in memory)
       --profile              Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
       --no-header            CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet always uses its schema
+      --null-markers <FILE>  Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a, #N/A, #NULL!, NaN) with the lines of this text file, matched exactly against whole cells. Matching cells, and empty or whitespace-only ones, are captured as no value. An empty file keeps only empty cells as no value
       --checksum <CHECKSUM>  End the output with the SHA-256 of all its preceding bytes, in the run's provenance graph: a final gzip member for .gz output, final lines otherwise. Verify with `head -c <checksumByteCount> FILE | sha256sum` [default: trailer] [possible values: trailer, none]
   -v, --verbose...           Increase logging verbosity
   -q, --quiet...             Decrease logging verbosity

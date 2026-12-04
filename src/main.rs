@@ -5,6 +5,7 @@ use {
         checksum::ChecksumMode,
         emit::Header,
         location::Location,
+        null::NullMarkers,
         writer::Output,
     },
 };
@@ -40,6 +41,14 @@ struct Cli {
     #[arg(long)]
     no_header: bool,
 
+    /// Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a,
+    /// #N/A, #NULL!, NaN) with the lines of this text file, matched
+    /// exactly against whole cells. Matching cells, and empty or
+    /// whitespace-only ones, are captured as no value. An empty file keeps
+    /// only empty cells as no value.
+    #[arg(long, value_name = "FILE")]
+    null_markers: Option<std::path::PathBuf>,
+
     /// End the output with the SHA-256 of all its preceding bytes, in the
     /// run's provenance graph: a final gzip member for .gz output, final
     /// lines otherwise. Verify with `head -c <checksumByteCount> FILE |
@@ -74,8 +83,13 @@ async fn main() -> anyhow::Result<()> {
         None => Output::stdout(cli.canonical),
     }
     .with_checksum(cli.checksum);
+    let nulls = match &cli.null_markers {
+        Some(path) => NullMarkers::from_file(path)?,
+        None => NullMarkers::default(),
+    };
     let summary = Triplify::new(cli.paths, output)
         .with_profile(cli.profile)
+        .with_null_markers(nulls)
         .with_header(
             if cli.no_header {
                 Header::Absent

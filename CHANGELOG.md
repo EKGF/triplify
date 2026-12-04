@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Empty text and null markers are no value.** Empty and whitespace-only
+  text, from every reader, and cells equal to a null marker produce no
+  `raw:Value`, like empty CSV fields already did. The built-in markers are
+  `NULL`, `null`, `Null`, `\N`, `N/A`, `n/a`, `#N/A`, `#NULL!` and `NaN`.
+  `--null-markers FILE` replaces them with one marker per line. Explicit
+  format nulls (Parquet nulls, spreadsheet errors) stay `raw:NullValue`.
+
 ## 0.3.0 (2026-11-30)
 
 ### Features
