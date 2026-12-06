@@ -6,26 +6,27 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '41 4 * * 3'
 permissions:
   contents: read
-concurrency:
-  group: website-${{ github.ref }}
-  # Queue, never cancel: a newer event must not abort an in-flight Pages
-  # deployment (EKGF/dprod#308). GitHub keeps only the newest pending run.
-  cancel-in-progress: false
 jobs:
   build:
+    concurrency:
+      group: website-build-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # The engine pin lives in this step so that Dependabot can bump it.
-      - name: Install the GraphArch release of the pinned action
+      - name: Install the latest verified GraphArch release
         id: grapharch
-        uses: EKGF/grapharch@dd7846a574db81ca4cd63e293a8c6c9f81f60d1d # v0.2.57
+        uses: EKGF/grapharch/.github/actions/grapharch@latest
         with:
           mode: install
+      - name: Verify the GraphArch workflow
+        run: python3 -B scripts/test_grapharch_workflow.py
       - name: Build the website
         env:
           GRAPHARCH: ${{ steps.grapharch.outputs.binary-path }}
@@ -51,6 +52,9 @@ jobs:
         with:
           path: _site/pages/static
   deploy:
+    concurrency:
+      group: website-deploy
+      cancel-in-progress: false
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
