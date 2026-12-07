@@ -20,7 +20,59 @@ site:website a ga:Target ;
     ga:destination "site" .
 
 site:profile a ga:Profile ;
-    ga:theme ga:EkgfProjectTheme ;
-    ga:headerLink site:github .
-site:github dct:title "GitHub" ;
-    ga:url "https://github.com/EKGF/triplify" ; ga:order 1 .
+    ga:theme ga:EkgfTheme ;
+    ga:layout "documentation" ;
+    ga:navigation site:sections, site:sidebar .
+
+site:sections a ga:Navigation ;
+    dct:title "Main sections" ;
+    ga:navigationRegion "primary" ;
+    ga:navigationEntry site:documentation, site:usage,
+        site:output-model, site:why, site:performance, site:planned,
+        site:contributing .
+
+site:sidebar a ga:Navigation ;
+    dct:title "Documentation" ;
+    ga:navigationRegion "sidebar" ;
+    ga:navigationEntry site:guide-install, site:guide-usage, site:guide-output-model,
+        site:guide-why, site:guide-performance, site:guide-planned,
+        site:guide-contributing .
+
+site:documentation a ga:NavigationEntry ;
+    dct:title "Documentation" ;
+    ga:sourcePath "install.md" ;
+    ga:order 1 .
+
+site:usage a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "usage.md" ; ga:order 2 .
+site:output-model a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "output-model.md" ; ga:order 3 .
+site:why a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "why.md" ; ga:order 4 .
+site:performance a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "performance.md" ; ga:order 5 .
+site:planned a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "planned.md" ; ga:order 6 .
+site:contributing a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "contributing.md" ; ga:order 7 .
+
+site:guide-install a ga:NavigationEntry ;
+    ga:sourcePath "install.md" ; ga:order 1 .
+
+site:guide-usage a ga:NavigationEntry ;
+    ga:sourcePath "usage.md" ; ga:order 2 .
+
+site:guide-output-model a ga:NavigationEntry ;
+    ga:sourcePath "output-model.md" ; ga:order 3 .
+
+site:guide-why a ga:NavigationEntry ;
+    ga:sourcePath "why.md" ; ga:order 4 .
+
+site:guide-performance a ga:NavigationEntry ;
+    ga:sourcePath "performance.md" ; ga:order 5 .
+
+site:guide-planned a ga:NavigationEntry ;
+    ga:sourcePath "planned.md" ; ga:order 6 .
+
+site:guide-contributing a ga:NavigationEntry ;
+    ga:sourcePath "contributing.md" ; ga:order 7 .
