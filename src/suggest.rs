@@ -12,7 +12,39 @@
 //! candidate column keeps one `u64` per value until its view ends, up to
 //! [`MAX_VALUES`].
 
+mod typed;
+
+pub use typed::{MAX_TEXT_BYTES, TypedColumn, TypedSuggestion};
+
 use crate::{emit::CellValue, iri::RowNumber};
+
+/// Watches one column for every kind of suggestion.
+#[derive(Debug, Default)]
+pub struct ColumnSuggester {
+    boolean: BooleanColumn,
+    typed:   TypedColumn,
+}
+
+/// What a column turned out to be.
+pub enum Suggestion {
+    Boolean(BooleanSuggestion),
+    Typed(TypedSuggestion),
+}
+
+impl ColumnSuggester {
+    pub fn observe(&mut self, row: RowNumber, cell: &CellValue) {
+        self.boolean.observe(row, cell);
+        self.typed.observe(row, cell);
+    }
+
+    /// A boolean pair first, otherwise the most specific shared datatype.
+    pub fn finish(self) -> Option<Suggestion> {
+        match self.boolean.finish() {
+            Some(b) => Some(Suggestion::Boolean(b)),
+            None => self.typed.finish().map(Suggestion::Typed),
+        }
+    }
+}
 
 /// Boolean text pairs, true first, compared case-insensitively. `1`/`0` is
 /// left out: it is as likely a count, and is already an integer.
@@ -57,15 +89,22 @@ pub struct BooleanSuggestion {
 }
 
 impl BooleanSuggestion {
+    pub fn len(&self) -> usize { self.values.len() }
+
+    pub fn is_empty(&self) -> bool { self.values.is_empty() }
+
+    /// The `i`th value's row and suggested boolean.
+    pub fn value(&self, i: usize) -> (RowNumber, bool) {
+        let v = self.values[i];
+        (
+            RowNumber(v & !SECOND),
+            (v & SECOND == 0) == self.first_is_true,
+        )
+    }
+
     /// Every value's row and suggested boolean.
     pub fn values(&self) -> impl Iterator<Item = (RowNumber, bool)> + '_ {
-        self.values.iter().map(|&v| {
-            let first = v & SECOND == 0;
-            (
-                RowNumber(v & !SECOND),
-                first == self.first_is_true,
-            )
-        })
+        (0..self.len()).map(|i| self.value(i))
     }
 }
 

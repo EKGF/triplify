@@ -9,6 +9,7 @@ pub mod formula;
 #[cfg(feature = "standalone")]
 pub mod git;
 pub mod iri;
+pub mod lexical;
 #[cfg(feature = "standalone")]
 pub mod location;
 pub mod metadata;

@@ -153,10 +153,41 @@ as `xsd:integer`.
          raw:suggestedValue true .
 ```
 
-A view is only known to be boolean once it has been read completely, so the
-suggestions follow the view's values in the output. Until then, a candidate
-column keeps 8 bytes per value in memory. A column with more than 16,777,216
-values gets no suggestion.
+Otherwise a text column gets the **most specific datatype that every one of
+its values has**, tried in this order. Surrounding whitespace is ignored:
+
+| Datatype | Values | Suggested value |
+| --- | --- | --- |
+| `xsd:integer` | `42`, `-7`, `+3` | `+` removed |
+| `xsd:decimal` | `10.50`, `.5`, mixed with integers | `+` removed |
+| `xsd:double` | `1.5E3`, mixed with decimals | `+` removed |
+| `xsd:date` | `2026-12-07` | as written |
+| `xsd:time` | `09:30:00`, `09:30:00.25Z`, `23:59:59+01:00` | as written |
+| `xsd:dateTime` | `2026-12-07T09:30:00`, `2026-12-07 09:30:00`, with an optional zone | a space separator becomes `T`; the zone stays as written |
+
+Only strict, unambiguous forms count:
+
+- integers with leading zeros, such as `00123`, are identifiers, not numbers;
+- `INF` and `NaN` are not numbers;
+- dates must be ISO 8601, because `07/12/2026` could be July or December;
+- a column that mixes dates and times, or any other text, gets no suggestion.
+
+Spreadsheet and Parquet cells that already have a type keep it and get no
+suggestion.
+
+```turtle
+<column> raw:suggestedDatatype xsd:dateTime .
+<value>  raw:literalValue "2026-12-07 09:30:00" ;
+         raw:suggestedValue "2026-12-07T09:30:00"^^xsd:dateTime .
+```
+
+A column only qualifies once its view has been read completely, so the
+suggestions follow the view's values in the output, written in batches.
+Until then, a candidate column keeps its values in memory: 8 bytes each for a
+boolean column, up to 16,777,216 values, and the value's text plus 16 bytes
+for other datatypes, up to 64 MiB of text. Beyond those limits, a boolean
+column gets no suggestion, and another column still gets its
+`raw:suggestedDatatype` but no `raw:suggestedValue`s.
 
 ## Checksums
 

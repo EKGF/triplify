@@ -102,6 +102,10 @@ fn read_blocking<T: ChunkReader + 'static>(
             }
         }
         table.finish();
+        let mut pending = view.take_suggestions();
+        while view.emit_suggestions(&mut pending) {
+            view.out().flush_if_full_blocking()?;
+        }
     }
     emitter.out().flush_blocking()?;
     Ok(emitter)

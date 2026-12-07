@@ -18,7 +18,11 @@
 //!   conforms to `xsd:date` as well as `xsd:dateTime`.
 
 use {
-    crate::{emit::CellValue, vocab::xsd},
+    crate::{
+        emit::CellValue,
+        lexical::{decimal_lexical, double_lexical, parse_date_time},
+        vocab::xsd,
+    },
     chrono::{NaiveDate, NaiveDateTime, NaiveTime},
     oxrdf::{Literal, NamedNodeRef},
     std::collections::HashMap,
@@ -161,63 +165,6 @@ impl Reading {
             Candidate::DateTime => self.date_time.is_some(),
         }
     }
-}
-
-struct DecimalLexical {
-    integer_only: bool,
-}
-
-/// `[+-]? digits ('.' digits?)? | [+-]? '.' digits`, rejecting leading zeros
-/// in the integer part (other than a single `0`).
-fn decimal_lexical(s: &str) -> Option<DecimalLexical> {
-    let body = s.strip_prefix(['+', '-']).unwrap_or(s);
-    let (int, frac) = match body.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
-        None => (body, None),
-    };
-    let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
-    if !digits(int) || !frac.is_none_or(digits) {
-        return None;
-    }
-    if int.is_empty() && frac.is_none_or(str::is_empty) {
-        return None;
-    }
-    if int.len() > 1 && int.starts_with('0') {
-        return None;
-    }
-    Some(DecimalLexical { integer_only: frac.is_none() })
-}
-
-/// A decimal mantissa with an exponent, e.g. `1.5E3`.
-fn double_lexical(s: &str) -> bool {
-    match s.split_once(['e', 'E']) {
-        Some((mantissa, exp)) => {
-            let exp = exp.strip_prefix(['+', '-']).unwrap_or(exp);
-            decimal_lexical(mantissa).is_some() &&
-                !exp.is_empty() &&
-                exp.bytes().all(|b| b.is_ascii_digit())
-        },
-        None => false,
-    }
-}
-
-/// `YYYY-MM-DDThh:mm:ss[.f]` with optional `Z`/offset (normalised to UTC);
-/// a space separator, as in SQL dumps, is accepted too.
-fn parse_date_time(s: &str) -> Option<NaiveDateTime> {
-    if s.len() < 19 {
-        return None;
-    }
-    let normalised = if s.as_bytes()[10] == b' ' {
-        let mut t = s.to_owned();
-        t.replace_range(10..11, "T");
-        t
-    } else {
-        s.to_owned()
-    };
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&normalised) {
-        return Some(dt.naive_utc());
-    }
-    NaiveDateTime::parse_from_str(&normalised, "%Y-%m-%dT%H:%M:%S%.f").ok()
 }
 
 /// Streaming statistics over one numeric candidate.
