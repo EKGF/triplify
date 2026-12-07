@@ -120,6 +120,44 @@ error, is not text: it stays a `raw:NullValue`. A formula cell is always
 captured, even when its cached result is empty. Header cells are never null
 markers.
 
+## Suggested values
+
+Raw output is [working material](why.md#raw-output-is-working-material), so
+when a column-level rule is unambiguous, triplify adds a typed suggestion
+beside the captured text. That saves transform stories a conversion. The
+captured `raw:literalValue` never changes.
+
+A text column is a **boolean** column when every value in it is one of the two
+texts of a single pair, compared case-insensitively, and both texts occur:
+
+| True | False |
+| --- | --- |
+| `Y` | `N` |
+| `yes` | `no` |
+| `T` | `F` |
+| `true` | `false` |
+| `J` | `N` |
+| `ja` | `nee` |
+
+Empty cells and [null markers](#empty-text-and-null-markers) are no value,
+so they don't count against a column. One other text, a second spelling
+such as `y` next to `Y`, or a typed cell disqualifies the column. `1`/`0` is
+not a pair: it is as likely a count, and [profiles](#column-profiles) infer it
+as `xsd:integer`.
+
+```turtle
+<column> raw:suggestedDatatype xsd:boolean ;
+         raw:suggestedTrueText  "Y" ;
+         raw:suggestedFalseText "N" .
+<value>  raw:literalValue "Y" ;
+         raw:suggestedValue true .
+```
+
+A view is only known to be boolean once it has been read completely, so the
+suggestions follow the view's values in the output. Until then, a candidate
+column keeps 8 bytes per value in memory. A column with more than 16,777,216
+values gets no suggestion.
+
 ## Checksums
 
 The source bytes are read once, in a single streaming pass, for both the

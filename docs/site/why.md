@@ -68,6 +68,22 @@ Starting from raw RDF is far more efficient:
   staging store, so every mapped triple can be traced back to it and remapped
   when understanding improves.
 
+## Raw output is working material
+
+Triplify's output is not meant to be copied into a target dataset. It is
+meant to be loaded into a temporary, usually short-lived store. There,
+transform stories (SPARQL `INSERT`/`DELETE` updates) read the raw graphs,
+pick out the information they need and write proper RDF, in the target
+ontologies, into one or more new named graphs. That new data is then
+exported to the target, together with the PROV and DCAT metadata that shows
+which sources, checksums and runs it came from. The working store can then
+be discarded.
+
+That is why triplify records more than any target will keep: every row and
+cell, column profiles, and suggested values. Anything that saves the
+transform stories work is welcome, as long as the captured source values
+stay intact beside it. See [Suggested values](output-model.md#suggested-values).
+
 ## Formulas as rules
 
 Spreadsheet formulas are captured too, including one relative form per

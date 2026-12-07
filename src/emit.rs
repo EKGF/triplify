@@ -8,6 +8,7 @@ use {
         iri::{ColumnNumber, RowNumber, SourceIris, ViewIris, ViewNumber},
         null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
+        suggest::BooleanColumn,
         vocab::{raw, rdf, rdfs, xsd},
     },
     oxrdf::{
@@ -354,6 +355,7 @@ impl SourceEmitter {
             columns: Vec::new(),
             row: None,
             profiles,
+            booleans: BTreeMap::new(),
         }
     }
 }
@@ -371,6 +373,8 @@ pub struct ViewEmitter<'a> {
     /// The row currently being emitted.
     row:      Option<(RowNumber, Node)>,
     profiles: Option<BTreeMap<u32, ColumnProfiler>>,
+    /// Columns that may turn out to hold one boolean pair.
+    booleans: BTreeMap<u32, BooleanColumn>,
 }
 
 impl ViewEmitter<'_> {
@@ -471,6 +475,33 @@ impl ViewEmitter<'_> {
         }
     }
 
+    /// Emit the suggested datatype and values of every column found to hold
+    /// one boolean pair, now that each has been read completely.
+    pub fn finish_suggestions(&mut self) {
+        for (c, column) in std::mem::take(&mut self.booleans) {
+            let Some(s) = column.finish() else { continue };
+            let column = ColumnNumber(c);
+            let col = self.column_node(column);
+            let out = &mut *self.out;
+            out.quad(col.clone(), raw::SUGGESTED_DATATYPE, xsd::BOOLEAN);
+            out.quad(
+                col.clone(),
+                raw::SUGGESTED_TRUE_TEXT,
+                Literal::new_simple_literal(&s.true_text),
+            );
+            out.quad(
+                col,
+                raw::SUGGESTED_FALSE_TEXT,
+                Literal::new_simple_literal(&s.false_text),
+            );
+            for (row, value) in s.values() {
+                let node: Node = Arc::new(self.iris.value(row, column));
+                self.out
+                    .quad(node, raw::SUGGESTED_VALUE, Literal::from(value));
+            }
+        }
+    }
+
     fn emit_profile(&mut self, column: ColumnNumber, p: ColumnProfile) {
         let col = self.column_node(column);
         let out = &mut *self.out;
@@ -543,6 +574,10 @@ impl ViewEmitter<'_> {
         out.quad(value.clone(), raw::VALUE_OF, row_node);
         out.quad(value.clone(), raw::FOR_COLUMN, column_node);
         let literal = cell.literal();
+        self.booleans
+            .entry(column.0)
+            .or_default()
+            .observe(row, cell);
         if let Some(profiles) = &mut self.profiles {
             profiles
                 .entry(column.0)

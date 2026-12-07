@@ -4,6 +4,14 @@
 
 ### Features
 
+- **Suggested booleans.** A text column whose values are all one pair (`Y`/`N`,
+  `yes`/`no`, `T`/`F`, `true`/`false`, `J`/`N` or `ja`/`nee`, matched
+  ignoring case but one spelling each, both present) gets `raw:suggestedDatatype xsd:boolean` with its true and false
+  texts, and every value gets a `raw:suggestedValue` beside its unchanged
+  `raw:literalValue`.
+- **Docs: raw output is working material**, loaded into a temporary store
+  where transform stories pick what the target needs.
+
 - **Empty text and null markers are no value.** Empty and whitespace-only
   text, from every reader, and cells equal to a null marker produce no
   `raw:Value`, like empty CSV fields already did. The built-in markers are

@@ -19,6 +19,7 @@ pub mod reader;
 #[cfg(feature = "standalone")]
 pub mod s3;
 pub mod source;
+pub mod suggest;
 #[cfg(feature = "standalone")]
 pub mod triplify;
 pub mod vocab;
