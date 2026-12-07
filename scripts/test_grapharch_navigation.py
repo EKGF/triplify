@@ -9,6 +9,7 @@ class Navigation(HTMLParser):
     def __init__(self, path):
         super().__init__()
         self.sections = {}
+        self.current = {}
         self.active = None
         self.feed(path.read_text())
 
@@ -19,6 +20,9 @@ class Navigation(HTMLParser):
             self.sections[self.active] = []
         elif tag == "a" and self.active is not None and "href" in attrs:
             self.sections[self.active].append(attrs["href"])
+            current = attrs.get("aria-current")
+            if current or "active-section" in attrs.get("class", "").split():
+                self.current.setdefault(self.active, []).append((attrs["href"], current))
 
     def handle_endtag(self, tag):
         if tag == "nav":
@@ -27,7 +31,14 @@ class Navigation(HTMLParser):
 
 def verify(site):
     for route in ("index.html", "install/index.html", "usage/index.html"):
-        sections = Navigation(site / route).sections
+        navigation = Navigation(site / route)
+        sections = navigation.sections
+        current = navigation.current.get("primary-navigation", [])
+        if route == "index.html":
+            assert not current, f"Homepage belongs outside the Documentation chapter: {current}"
+        else:
+            expected = "page" if route == "install/index.html" else "location"
+            assert current == [("../install/", expected)], f"{route}: {current}"
         assert "umbrella-links" in sections, route
         assert any(link.endswith("install/") for link in sections["primary-navigation"]), (
             f"{route}: Documentation should open Install"
@@ -36,6 +47,7 @@ def verify(site):
         assert not sections.get("project-links"), f"{route}: duplicate project header links"
 
     homepage = (site / "index.html").read_text()
+    assert 'class="project-layout"' in homepage, "Project landing frame is missing"
     assert "project-hero" in homepage, "Project landing hero is missing"
 
     guide = Navigation(site / "usage/index.html").sections
