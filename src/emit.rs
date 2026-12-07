@@ -8,7 +8,7 @@ use {
         iri::{ColumnNumber, RowNumber, SourceIris, ViewIris, ViewNumber},
         null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
-        suggest::BooleanColumn,
+        suggest::{ColumnSuggester, Suggestion},
         vocab::{raw, rdf, rdfs, xsd},
     },
     oxrdf::{
@@ -355,26 +355,34 @@ impl SourceEmitter {
             columns: Vec::new(),
             row: None,
             profiles,
-            booleans: BTreeMap::new(),
+            suggesters: BTreeMap::new(),
         }
     }
+}
+
+/// Suggestions taken from a finished view, emitted in batches.
+pub struct PendingSuggestions {
+    items: Vec<(ColumnNumber, Suggestion)>,
+    item:  usize,
+    /// The next value of the current item; `None` before its column quads.
+    value: Option<usize>,
 }
 
 /// Emits columns, rows and values of one view.
 #[derive(Debug)]
 pub struct ViewEmitter<'a> {
-    iris:     ViewIris,
-    view:     Node,
-    header:   Header,
-    nulls:    NullMarkers,
-    out:      &'a mut GraphEmitter,
+    iris:       ViewIris,
+    view:       Node,
+    header:     Header,
+    nulls:      NullMarkers,
+    out:        &'a mut GraphEmitter,
     /// Declared columns; index `c - 1` holds column `c`.
-    columns:  Vec<Node>,
+    columns:    Vec<Node>,
     /// The row currently being emitted.
-    row:      Option<(RowNumber, Node)>,
-    profiles: Option<BTreeMap<u32, ColumnProfiler>>,
+    row:        Option<(RowNumber, Node)>,
+    profiles:   Option<BTreeMap<u32, ColumnProfiler>>,
     /// Columns that may turn out to hold one boolean pair.
-    booleans: BTreeMap<u32, BooleanColumn>,
+    suggesters: BTreeMap<u32, ColumnSuggester>,
 }
 
 impl ViewEmitter<'_> {
@@ -475,30 +483,74 @@ impl ViewEmitter<'_> {
         }
     }
 
-    /// Emit the suggested datatype and values of every column found to hold
-    /// one boolean pair, now that each has been read completely.
-    pub fn finish_suggestions(&mut self) {
-        for (c, column) in std::mem::take(&mut self.booleans) {
-            let Some(s) = column.finish() else { continue };
-            let column = ColumnNumber(c);
-            let col = self.column_node(column);
-            let out = &mut *self.out;
-            out.quad(col.clone(), raw::SUGGESTED_DATATYPE, xsd::BOOLEAN);
-            out.quad(
-                col.clone(),
-                raw::SUGGESTED_TRUE_TEXT,
-                Literal::new_simple_literal(&s.true_text),
-            );
-            out.quad(
-                col,
-                raw::SUGGESTED_FALSE_TEXT,
-                Literal::new_simple_literal(&s.false_text),
-            );
-            for (row, value) in s.values() {
-                let node: Node = Arc::new(self.iris.value(row, column));
-                self.out
-                    .quad(node, raw::SUGGESTED_VALUE, Literal::from(value));
+    /// The suggestions of every column that turned out to have one, now
+    /// that each has been read completely. Emit them with
+    /// [`Self::emit_suggestions`].
+    pub fn take_suggestions(&mut self) -> PendingSuggestions {
+        let items = std::mem::take(&mut self.suggesters)
+            .into_iter()
+            .filter_map(|(c, s)| Some((ColumnNumber(c), s.finish()?)))
+            .collect();
+        PendingSuggestions { items, item: 0, value: None }
+    }
+
+    /// Emit pending suggestions until the batch is full. Returns whether
+    /// any remain, so the caller can flush between batches: a column's
+    /// suggestions can be as many quads as it has values.
+    pub fn emit_suggestions(&mut self, p: &mut PendingSuggestions) -> bool {
+        while let Some((column, suggestion)) = p.items.get(p.item) {
+            let column = *column;
+            let Some(i) = p.value else {
+                self.emit_suggested_column(column, suggestion);
+                p.value = Some(0);
+                continue;
+            };
+            let len = match suggestion {
+                Suggestion::Boolean(s) => s.len(),
+                Suggestion::Typed(s) => s.len(),
+            };
+            if i >= len {
+                p.item += 1;
+                p.value = None;
+                continue;
             }
+            if self.out.is_full() {
+                return true;
+            }
+            let (row, literal) = match suggestion {
+                Suggestion::Boolean(s) => {
+                    let (row, b) = s.value(i);
+                    (row, Literal::from(b))
+                },
+                Suggestion::Typed(s) => s.value(i),
+            };
+            let node: Node = Arc::new(self.iris.value(row, column));
+            self.out.quad(node, raw::SUGGESTED_VALUE, literal);
+            p.value = Some(i + 1);
+        }
+        false
+    }
+
+    fn emit_suggested_column(&mut self, column: ColumnNumber, s: &Suggestion) {
+        let col = self.column_node(column);
+        let out = &mut *self.out;
+        match s {
+            Suggestion::Boolean(s) => {
+                out.quad(col.clone(), raw::SUGGESTED_DATATYPE, xsd::BOOLEAN);
+                out.quad(
+                    col.clone(),
+                    raw::SUGGESTED_TRUE_TEXT,
+                    Literal::new_simple_literal(&s.true_text),
+                );
+                out.quad(
+                    col,
+                    raw::SUGGESTED_FALSE_TEXT,
+                    Literal::new_simple_literal(&s.false_text),
+                );
+            },
+            Suggestion::Typed(s) => {
+                out.quad(col, raw::SUGGESTED_DATATYPE, s.datatype());
+            },
         }
     }
 
@@ -574,7 +626,7 @@ impl ViewEmitter<'_> {
         out.quad(value.clone(), raw::VALUE_OF, row_node);
         out.quad(value.clone(), raw::FOR_COLUMN, column_node);
         let literal = cell.literal();
-        self.booleans
+        self.suggesters
             .entry(column.0)
             .or_default()
             .observe(row, cell);

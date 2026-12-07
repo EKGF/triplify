@@ -44,6 +44,10 @@ pub async fn read(
             table.view().out().flush_if_full().await?;
         }
         table.finish();
+        let mut pending = view.take_suggestions();
+        while view.emit_suggestions(&mut pending) {
+            view.out().flush_if_full().await?;
+        }
     }
     emitter.out().flush().await?;
     Ok(emitter)

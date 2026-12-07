@@ -4,6 +4,13 @@
 
 ### Features
 
+- **Suggested integers, decimals, doubles, dates, times and date-times.** A
+  text column whose values all have one strict XSD lexical form gets the most
+  specific such `raw:suggestedDatatype`, and every value a typed
+  `raw:suggestedValue` (`2026-12-07 09:30:00` becomes
+  `"2026-12-07T09:30:00"^^xsd:dateTime`). Leading-zero integers, `INF`/`NaN`
+  and non-ISO dates never qualify. Suggestions use the same strict lexical
+  rules as `--profile`, now in a shared module.
 - **Suggested booleans.** A text column whose values are all one pair (`Y`/`N`,
   `yes`/`no`, `T`/`F`, `true`/`false`, `J`/`N` or `ja`/`nee`, matched
   ignoring case but one spelling each, both present) gets `raw:suggestedDatatype xsd:boolean` with its true and false

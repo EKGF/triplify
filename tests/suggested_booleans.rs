@@ -40,7 +40,9 @@ fn column(ds: &Dataset, label: &str) -> NamedNode {
         })
         .and_then(|q| {
             match q.subject {
-                oxrdf::NamedOrBlankNodeRef::NamedNode(n) => Some(n.into_owned()),
+                oxrdf::NamedOrBlankNodeRef::NamedNode(n) => {
+                    Some(n.into_owned())
+                },
                 _ => None,
             }
         })
