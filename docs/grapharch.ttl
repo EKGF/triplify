@@ -20,7 +20,33 @@ site:website a ga:Target ;
     ga:destination "site" .
 
 site:profile a ga:Profile ;
-    ga:theme ga:EkgfProjectTheme ;
-    ga:headerLink site:github .
-site:github dct:title "GitHub" ;
-    ga:url "https://github.com/EKGF/triplify" ; ga:order 1 .
+    ga:theme ga:EkgfTheme ;
+    ga:layout "sectioned" ;
+    ga:navigation site:sections .
+
+site:sections a ga:Navigation ;
+    dct:title "Main sections" ;
+    ga:navigationRegion "primary" ;
+    ga:navigationEntry site:documentation, site:home, site:usage,
+        site:output-model, site:why, site:performance, site:planned,
+        site:contributing .
+
+site:documentation a ga:NavigationEntry ;
+    dct:title "Documentation" ;
+    ga:sourcePath "install.md" ;
+    ga:order 1 .
+
+site:home a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "index.md" ; ga:order 1 .
+site:usage a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "usage.md" ; ga:order 2 .
+site:output-model a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "output-model.md" ; ga:order 3 .
+site:why a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "why.md" ; ga:order 4 .
+site:performance a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "performance.md" ; ga:order 5 .
+site:planned a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "planned.md" ; ga:order 6 .
+site:contributing a ga:NavigationEntry ;
+    ga:parentEntry site:documentation ; ga:sourcePath "contributing.md" ; ga:order 7 .

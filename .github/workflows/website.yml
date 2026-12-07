@@ -40,6 +40,8 @@ jobs:
           --target urn:triplify:website:website
           --edition "$EDITION"
           --output-root _site
+      - name: Verify the generated navigation
+        run: python3 -B scripts/test_grapharch_navigation.py _site/site
       - name: Package the website for GitHub Pages
         env:
           GRAPHARCH: ${{ steps.grapharch.outputs.binary-path }}
