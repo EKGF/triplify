@@ -53,8 +53,11 @@ Files are selected by extension, ignoring case:
 | `.xls` | Excel 97-2003 workbook |
 | `.ods` | OpenDocument spreadsheet |
 | `.parquet` | Apache Parquet |
+| `.sql` | PostgreSQL plain dump (`pg_dump`), recognised by its header |
 
-Other files are ignored, and so are Excel lock files such as `~$Book.xlsx`.
+`.sql` files that are not `pg_dump` output, such as migrations, are skipped.
+Convert a custom-format dump (`pg_dump -Fc`) first with
+`pg_restore -f dump.sql dump.pgdump`. Other files are ignored, and so are Excel lock files such as `~$Book.xlsx`.
 XLSX worksheets are read cell by cell, as a stream. Parquet files are read in
 batches of record rows, and every compression codec is supported (Snappy, Zstd,
 LZ4, Gzip, Brotli).

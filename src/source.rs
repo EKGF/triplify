@@ -32,11 +32,14 @@ pub enum SourceKind {
     Xls,
     Ods,
     Parquet,
+    /// A plain SQL `pg_dump` file.
+    PgDump,
 }
 
 impl SourceKind {
     pub const EXTENSIONS: &[&str] = &[
         "csv", "tsv", "tab", "xlsx", "xlsm", "xlsb", "xls", "ods", "parquet",
+        "sql",
     ];
 
     pub fn from_path(path: &Path) -> Option<Self> {
@@ -54,6 +57,7 @@ impl SourceKind {
             "xls" => Self::Xls,
             "ods" => Self::Ods,
             "parquet" => Self::Parquet,
+            "sql" => Self::PgDump,
             _ => return None,
         })
     }
@@ -69,6 +73,7 @@ impl SourceKind {
             Self::Xls => "application/vnd.ms-excel",
             Self::Ods => "application/vnd.oasis.opendocument.spreadsheet",
             Self::Parquet => "application/vnd.apache.parquet",
+            Self::PgDump => "application/sql",
         }
     }
 
@@ -78,6 +83,7 @@ impl SourceKind {
             Self::Tsv => raw::TSV_FILE,
             Self::Xlsx => raw::XLSX_FILE,
             Self::Parquet => raw::PARQUET_FILE,
+            Self::PgDump => raw::POSTGRES_DUMP_FILE,
             Self::Xls | Self::Ods => raw::FILE,
         }
     }

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **PostgreSQL `pg_dump` files.** A plain SQL dump (`.sql` with the `pg_dump`
+  header) is one `raw:PostgresDumpFile` with a view per `COPY` table. Values
+  are typed by the table's `CREATE TABLE` column types, each column records
+  its declared type as `raw:sourceType`, and `\N` is a `raw:NullValue`.
+  Other `.sql` files, such as migrations, are skipped.
+
 ## 0.3.1 (2026-12-07)
 
 ### Features

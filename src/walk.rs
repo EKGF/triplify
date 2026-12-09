@@ -130,6 +130,16 @@ impl Walker {
                 let Some(kind) = SourceKind::from_path(&path) else {
                     return Continue
                 };
+                // A `.sql` file is a source only when it is a pg_dump.
+                if kind == SourceKind::PgDump &&
+                    !crate::reader::pg_dump_looks_like(&path)
+                {
+                    tracing::debug!(
+                        "{}: not a pg_dump file, skipped",
+                        path.display()
+                    );
+                    return Continue;
+                }
                 if tx
                     .blocking_send(Candidate {
                         location: Location::Local(path),
