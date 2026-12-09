@@ -68,6 +68,28 @@ its header, and the rows after it are data.
   - a Parquet null is an explicit source null, so it becomes a `raw:NullValue`;
   - nested lists, structs and maps are captured as their display text
     (`[x, y]`) until the raw model supports nesting.
+- **Avro and ORC keep their schema too.** An Avro object container file is one
+  `raw:AvroFile`, an ORC file one `raw:OrcFile`, each with one view whose
+  columns are the schema's top-level fields. Values map as for Parquet:
+
+  | Avro | ORC | Literal |
+  | --- | --- | --- |
+  | `int`, `long` | `tinyint` … `bigint` | `xsd:integer` |
+  | `float`, `double` | `float`, `double` | `xsd:double` |
+  | `decimal` (bytes or fixed) | `decimal` | `xsd:decimal`, with its scale |
+  | `boolean` | `boolean` | `xsd:boolean` |
+  | `string`, `enum` symbol | `string`, `varchar`, `char` | `xsd:string` |
+  | `uuid` | | `xsd:string`, hyphenated |
+  | `bytes`, `fixed` | `binary` | `xsd:hexBinary` |
+  | `date` | `date` | `xsd:date` |
+  | `time-millis`, `time-micros` | | `xsd:time` |
+  | `timestamp-millis`, `-micros`, `-nanos` | `timestamp with local time zone` | UTC `xsd:dateTime` (`…Z`) |
+  | `local-timestamp-*` | `timestamp` | zone-less `xsd:dateTime` |
+  | `null` (a union's null branch) | null | `raw:NullValue` |
+  | other unions | `uniontype` | the selected branch's value, typed as above |
+  | `array`, `map`, `record` | `list`, `map`, `struct` | display text, until the raw model supports nesting |
+
+  Avro `duration` is captured as display text.
 - **Empty text and null markers are no value.** See
   [below](#empty-text-and-null-markers).
 - **Header rows are labels.** The first row of a CSV/TSV file or worksheet

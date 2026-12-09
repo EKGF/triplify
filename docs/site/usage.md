@@ -27,7 +27,7 @@ Options:
   -o, --output <OUTPUT>      Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout
       --canonical            Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in memory)
       --profile              Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
-      --no-header            CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet always uses its schema
+      --no-header            CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet, Avro and ORC always use their schema
       --null-markers <FILE>  Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a, #N/A, #NULL!, NaN) with the lines of this text file, matched exactly against whole cells. Matching cells, and empty or whitespace-only ones, are captured as no value. An empty file keeps only empty cells as no value
       --checksum <CHECKSUM>  End the output with the SHA-256 of all its preceding bytes, in the run's provenance graph: a final gzip member for .gz output, final lines otherwise. Verify with `head -c <checksumByteCount> FILE | sha256sum` [default: trailer] [possible values: trailer, none]
   -v, --verbose...           Increase logging verbosity
@@ -53,6 +53,8 @@ Files are selected by extension, ignoring case:
 | `.xls` | Excel 97-2003 workbook |
 | `.ods` | OpenDocument spreadsheet |
 | `.parquet` | Apache Parquet |
+| `.avro` | Apache Avro object container file |
+| `.orc` | Apache ORC |
 | `.sql` | PostgreSQL plain dump (`pg_dump`), recognised by its header |
 
 `.sql` files that are not `pg_dump` output, such as migrations, are skipped.
@@ -60,7 +62,9 @@ Convert a custom-format dump (`pg_dump -Fc`) first with
 `pg_restore -f dump.sql dump.pgdump`. Other files are ignored, and so are Excel lock files such as `~$Book.xlsx`.
 XLSX worksheets are read cell by cell, as a stream. Parquet files are read in
 batches of record rows, and every compression codec is supported (Snappy, Zstd,
-LZ4, Gzip, Brotli).
+LZ4, Gzip, Brotli). Avro and ORC files are read in the same Arrow batches.
+Avro supports the null, deflate, Snappy, Zstandard and bzip2 codecs (not xz);
+ORC supports every codec (Zlib, Snappy, LZO, LZ4, Zstd).
 
 ### Header rows
 
@@ -74,7 +78,8 @@ identified only by their position.
 triplify --no-header ./exports -o raw.nq.gz
 ```
 
-Parquet ignores `--no-header`: its column names come from the file's schema.
+Parquet, Avro and ORC ignore `--no-header`: their column names come from
+the file's schema.
 
 ## Output
 
@@ -109,8 +114,10 @@ triplify s3://dumps/erp/orders.parquet ./local/rates.xlsx -o raw.nq
   path-style.
 - **Streaming:**
   - CSV and TSV objects stream straight from S3;
-  - Parquet is read with ranged GETs, which fetch the footer and then only
-    the column chunks it needs;
+  - Parquet and ORC are read with ranged GETs, which fetch the footer and
+    then only the column chunks or stripes it points at;
+  - Avro streams from S3 in one GET, because a container file is read front
+    to back;
   - workbooks (XLSX, XLS, ODS) are buffered in memory, because a workbook is a
     zip archive with its index at the end.
 

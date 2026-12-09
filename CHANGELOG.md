@@ -9,6 +9,14 @@
   are typed by the table's `CREATE TABLE` column types, each column records
   its declared type as `raw:sourceType`, and `\N` is a `raw:NullValue`.
   Other `.sql` files, such as migrations, are skipped.
+- **Apache Avro and ORC files.** An Avro object container file (`.avro`) is
+  one `raw:AvroFile` and an ORC file (`.orc`) one `raw:OrcFile`, each a single
+  view whose columns are the schema's top-level fields. Values keep the
+  schema's types, including decimal, date, time and timestamp logical types
+  (instants as UTC); Avro union nulls and ORC nulls are `raw:NullValue`;
+  nested records, arrays and maps are display text for now. ORC objects in S3
+  are read with ranged GETs, Avro objects stream. Parquet, Avro and ORC share
+  one Arrow-to-cell conversion.
 
 ## 0.3.1 (2026-12-07)
 

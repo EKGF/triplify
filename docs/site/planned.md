@@ -16,7 +16,6 @@ These are plans, not current features.
 - **MySQL `mysqldump`** `INSERT` statements.
 - **JSON Lines**, for NoSQL and API dumps. This first needs a raw model for
   nested records.
-- **Avro and ORC.**
 - **Direct JDBC/ODBC table dumps.** Full table scans only, no views.
 - **Partitioned datasets.** A directory of Parquet or CSV parts captured as one
   view.
