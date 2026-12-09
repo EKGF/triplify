@@ -3,6 +3,7 @@
 
 mod csv;
 mod parquet;
+mod pg_dump;
 mod spreadsheet;
 
 use {
@@ -20,6 +21,11 @@ use {
     },
     tokio::io::AsyncRead,
 };
+
+/// Whether a local `.sql` file is a plain `pg_dump` file.
+pub fn pg_dump_looks_like(path: &std::path::Path) -> bool {
+    pg_dump::looks_like(path)
+}
 
 /// Read `source` completely, emitting into `emitter`.
 pub async fn read(
@@ -40,6 +46,15 @@ pub async fn read(
             let body = store.get(url, meta, None).await?.into_async_read();
             let body = Verified::new(body, source.digest());
             csv::read(body, delimiter, emitter).await
+        },
+        (SourceKind::PgDump, Origin::Local { path, .. }) => {
+            let file = tokio::fs::File::open(path).await?;
+            pg_dump::read(file, emitter).await
+        },
+        (SourceKind::PgDump, Origin::S3 { url, meta }) => {
+            let body = store.get(url, meta, None).await?.into_async_read();
+            let body = Verified::new(body, source.digest());
+            pg_dump::read(body, emitter).await
         },
         (SourceKind::Parquet, Origin::Local { path, .. }) => {
             let file = std::fs::File::open(path)

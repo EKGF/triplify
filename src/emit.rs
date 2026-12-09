@@ -417,6 +417,19 @@ impl ViewEmitter<'_> {
 
     /// Declare a column, optionally with its header text as `rdfs:label`.
     /// Columns are declared in order, so `number` is the next one.
+    /// The column's type as the source declares it (`raw:sourceType`).
+    pub fn column_source_type(&mut self, column: ColumnNumber, declared: &str) {
+        if column.0 > self.column_count() {
+            return;
+        }
+        let col = self.column_node(column);
+        self.out.quad(
+            col,
+            raw::SOURCE_TYPE,
+            Literal::new_simple_literal(declared),
+        );
+    }
+
     pub fn column(&mut self, number: ColumnNumber, header: Option<&str>) {
         debug_assert_eq!(number.0, self.column_count() + 1);
         let col: Node = Arc::new(self.iris.column(number));

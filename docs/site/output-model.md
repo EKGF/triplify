@@ -42,6 +42,20 @@ its header, and the rows after it are data.
   `"00123"`. Spreadsheet cells keep the type
   the workbook stored them with: string, integer, double, boolean, date-time or
   duration.
+- **A `pg_dump` file keeps its tables' types.** A plain PostgreSQL dump is one
+  `raw:PostgresDumpFile` with one view per `COPY` block, labelled with its
+  table name (`public.items`). The `COPY` column list gives the columns, and
+  each column records its `CREATE TABLE` type verbatim as `raw:sourceType`.
+  Values are typed by that declaration:
+  - integer types become `xsd:integer`, `numeric` `xsd:decimal`, `real` and
+    `double precision` `xsd:double`, and `boolean` (`t`/`f`) `xsd:boolean`;
+  - `date`, `time` and `timestamp` become `xsd:date`, `xsd:time` and a
+    zone-less `xsd:dateTime`; `timestamp with time zone` becomes a UTC
+    `xsd:dateTime` (`…Z`);
+  - `bytea` becomes `xsd:hexBinary`;
+  - other types, such as text, `varchar`, arrays, JSON and enums, stay text, and
+    so does a value its type cannot represent, such as `infinity`;
+  - `\N` is the format's own null, so it becomes a `raw:NullValue`.
 - **Parquet keeps its schema.** A Parquet file is one `raw:ParquetFile` with one
   view. Its columns are the schema's top-level fields, which also serve as the
   header labels. The types map as follows:

@@ -13,9 +13,6 @@ These are plans, not current features.
 
 ## Source formats
 
-- **PostgreSQL `pg_dump`.** Plain SQL dumps, with `COPY … FROM stdin` data and
-  column types taken from `CREATE TABLE`. One file then captures a whole
-  database.
 - **MySQL `mysqldump`** `INSERT` statements.
 - **JSON Lines**, for NoSQL and API dumps. This first needs a raw model for
   nested records.
@@ -29,5 +26,3 @@ These are plans, not current features.
 - **Nested values** (lists, structs, maps) as raw structure instead of text.
 - **Formula translation.** Compile column formulas into SHACL rules and
   constraints.
-- **Typed value copies.** Optionally, a typed copy of each value that conforms
-  to its column's inferred datatype, next to the source literal.
