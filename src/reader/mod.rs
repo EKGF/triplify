@@ -1,9 +1,13 @@
 //! Format readers. Each reader walks its input once, in physical order, and
 //! feeds cells into a [`TableBuilder`]; nothing is mapped or interpreted.
 
+mod arrow;
+mod avro;
 mod csv;
+mod orc;
 mod parquet;
 mod pg_dump;
+mod ranged;
 mod spreadsheet;
 
 use {
@@ -62,12 +66,36 @@ pub async fn read(
             parquet::read(file, emitter).await
         },
         (SourceKind::Parquet, Origin::S3 { url, meta }) => {
-            let chunks = parquet::S3Chunks::new(
+            let ranges = ranged::S3Ranges::new(
                 Arc::clone(store),
                 url.clone(),
                 (**meta).clone(),
             );
-            parquet::read(chunks, emitter).await
+            parquet::read(ranges, emitter).await
+        },
+        (SourceKind::Orc, Origin::Local { path, .. }) => {
+            let file = std::fs::File::open(path)
+                .with_context(|| format!("cannot open {}", path.display()))?;
+            orc::read(file, emitter).await
+        },
+        (SourceKind::Orc, Origin::S3 { url, meta }) => {
+            let ranges = ranged::S3Ranges::new(
+                Arc::clone(store),
+                url.clone(),
+                (**meta).clone(),
+            );
+            orc::read(ranges, emitter).await
+        },
+        (SourceKind::Avro, Origin::Local { path, .. }) => {
+            let file = std::fs::File::open(path)
+                .with_context(|| format!("cannot open {}", path.display()))?;
+            avro::read(std::io::BufReader::new(file), emitter).await
+        },
+        (SourceKind::Avro, Origin::S3 { url, meta }) => {
+            let body = store.get(url, meta, None).await?.into_async_read();
+            let body = Verified::new(body, source.digest());
+            let body = tokio_util::io::SyncIoBridge::new(body);
+            avro::read(std::io::BufReader::new(body), emitter).await
         },
         (
             SourceKind::Xlsx | SourceKind::Xls | SourceKind::Ods,
