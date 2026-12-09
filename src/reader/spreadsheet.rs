@@ -49,18 +49,26 @@ fn formulas<RS: Read + Seek>(
         .collect()
 }
 
-/// Emit a cell, with its formula when it has one.
+/// Emit a cell, with its formula when it has one. Formula cells the value
+/// stream skips (no cached value) are emitted in their place, before it, so
+/// that cells stay in row-major order.
 fn put(
     table: &mut TableBuilder<'_, '_>,
     formulas: &mut Formulas,
     row: u64,
     col: u32,
     value: Option<CellValue>,
-) {
+) -> anyhow::Result<()> {
+    while let Some(entry) = formulas.first_entry() &&
+        *entry.key() < (row, col)
+    {
+        let ((r, c), f) = entry.remove_entry();
+        table.formula_cell(r, c, None, f)?;
+    }
     match (formulas.remove(&(row, col)), value) {
         (Some(f), cached) => table.formula_cell(row, col, cached, f),
         (None, Some(v)) => table.cell(row, col, v),
-        (None, None) => {},
+        (None, None) => Ok(()),
     }
 }
 
@@ -101,7 +109,7 @@ fn read_blocking<RS: Read + Seek>(
     let names = workbook.sheet_names();
     for (index, name) in names.iter().enumerate() {
         let number = ViewNumber(u32::try_from(index + 1)?);
-        let mut view = emitter.view(number, Some(name));
+        let mut view = emitter.view(number, Some(name))?;
         let mut formulas = formulas(&mut workbook, name);
         let header = view.header();
         let mut table = TableBuilder::new(&mut view, header);
@@ -118,7 +126,7 @@ fn read_blocking<RS: Read + Seek>(
                         u64::from(row),
                         col,
                         value,
-                    );
+                    )?;
                     table.view().out().flush_if_full_blocking()?;
                 }
             },
@@ -133,7 +141,7 @@ fn read_blocking<RS: Read + Seek>(
                             u64::from(row0) + r as u64,
                             col0 + u32::try_from(c)?,
                             CellValue::from_data(data),
-                        );
+                        )?;
                     }
                     table.view().out().flush_if_full_blocking()?;
                 }
@@ -141,9 +149,9 @@ fn read_blocking<RS: Read + Seek>(
         }
         // Formula cells the value stream never reported (no cached value).
         for ((row, col), f) in std::mem::take(&mut formulas) {
-            table.formula_cell(row, col, None, f);
+            table.formula_cell(row, col, None, f)?;
         }
-        table.finish();
+        table.finish()?;
         let mut pending = view.take_suggestions();
         while view.emit_suggestions(&mut pending) {
             view.out().flush_if_full_blocking()?;

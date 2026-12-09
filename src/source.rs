@@ -225,6 +225,16 @@ impl Source {
 
     pub fn size(&self) -> u64 { self.size }
 
+    /// The file name: the last path segment or S3 key segment.
+    pub fn file_name(&self) -> Option<String> {
+        match &self.origin {
+            Origin::Local { path, .. } => {
+                path.file_name().map(|n| n.to_string_lossy().into_owned())
+            },
+            Origin::S3 { url, .. } => Some(url.file_name().to_owned()),
+        }
+    }
+
     /// For logs.
     pub fn display(&self) -> String {
         match &self.origin {

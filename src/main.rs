@@ -5,6 +5,7 @@ use {
         checksum::ChecksumMode,
         emit::Header,
         location::Location,
+        mapping::Mapping,
         null::NullMarkers,
         writer::Output,
     },
@@ -49,6 +50,14 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     null_markers: Option<std::path::PathBuf>,
 
+    /// Opt-in mapping file (TOML): mint row IRIs from key columns, strip
+    /// configured prefixes from text values (as raw:normalizedValue), and
+    /// map selected columns to predicates and linked resources in a
+    /// separate mapped graph. Raw capture stays complete. See
+    /// https://ekgf.github.io/triplify/mapping/.
+    #[arg(long, value_name = "FILE")]
+    mapping: Option<std::path::PathBuf>,
+
     /// End the output with the SHA-256 of all its preceding bytes, in the
     /// run's provenance graph: a final gzip member for .gz output, final
     /// lines otherwise. Verify with `head -c <checksumByteCount> FILE |
@@ -87,8 +96,10 @@ async fn main() -> anyhow::Result<()> {
         Some(path) => NullMarkers::from_file(path)?,
         None => NullMarkers::default(),
     };
+    let mapping = cli.mapping.as_deref().map(Mapping::from_file).transpose()?;
     let summary = Triplify::new(cli.paths, output)
         .with_profile(cli.profile)
+        .with_mapping(mapping)
         .with_null_markers(nulls)
         .with_header(
             if cli.no_header {

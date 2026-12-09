@@ -76,14 +76,14 @@ fn read_blocking<T: ChunkReader + 'static>(
         .build()?;
     let schema = reader.schema();
     {
-        let mut view = emitter.view(ViewNumber(1), None);
+        let mut view = emitter.view(ViewNumber(1), None)?;
         let mut table = TableBuilder::new(&mut view, Header::FirstRow);
         for (c, field) in schema.fields().iter().enumerate() {
             table.cell(
                 0,
                 u32::try_from(c)?,
                 CellValue::Text(field.name().clone()),
-            );
+            )?;
         }
         let mut row: u64 = 1;
         for batch in reader {
@@ -95,13 +95,13 @@ fn read_blocking<T: ChunkReader + 'static>(
                 .collect::<anyhow::Result<Vec<_>>>()?;
             for i in 0..batch.num_rows() {
                 for (c, column) in columns.iter().enumerate() {
-                    table.cell(row, u32::try_from(c)?, column.cell(i)?);
+                    table.cell(row, u32::try_from(c)?, column.cell(i)?)?;
                 }
                 row += 1;
                 table.view().out().flush_if_full_blocking()?;
             }
         }
-        table.finish();
+        table.finish()?;
         let mut pending = view.take_suggestions();
         while view.emit_suggestions(&mut pending) {
             view.out().flush_if_full_blocking()?;

@@ -66,7 +66,7 @@ impl Encoding {
 fn line(buf: &mut Vec<u8>, t: &Triple, graph: Option<&NamedNode>) {
     iri(buf, t.subject.as_ref().as_ref());
     buf.push(b' ');
-    iri(buf, t.predicate);
+    iri(buf, t.predicate.as_ref());
     buf.push(b' ');
     match &t.object {
         Object::Static(n) => iri(buf, *n),
@@ -179,7 +179,7 @@ mod tests {
         for object in objects {
             let t = Triple {
                 subject: s.clone(),
-                predicate: raw::LITERAL_VALUE,
+                predicate: raw::LITERAL_VALUE.into(),
                 object,
             };
             for g in [Some(&graph), None] {
@@ -189,7 +189,7 @@ mod tests {
                     "{} .\n",
                     QuadRef::new(
                         t.subject.as_ref().as_ref(),
-                        t.predicate,
+                        t.predicate.as_ref(),
                         match &t.object {
                             Object::Static(n) => oxrdf::TermRef::from(*n),
                             Object::Node(n) =>
