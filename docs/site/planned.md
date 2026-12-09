@@ -13,7 +13,6 @@ These are plans, not current features.
 
 ## Source formats
 
-- **MySQL `mysqldump`** `INSERT` statements.
 - **JSON Lines**, for NoSQL and API dumps. This first needs a raw model for
   nested records.
 - **Avro and ORC.**
