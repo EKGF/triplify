@@ -3,6 +3,7 @@
 use {
     crate::{
         location::Location,
+        partition::DatasetCandidate,
         s3::{S3Store, S3Url},
         source::SourceKind,
     },
@@ -19,9 +20,21 @@ use {
 
 /// A source worth triplifying.
 #[derive(Debug, Clone)]
-pub struct Candidate {
-    pub location: Location,
-    pub kind:     SourceKind,
+pub enum Candidate {
+    /// One file of a known format.
+    File { location: Location, kind: SourceKind },
+    /// A directory of part files, captured as one view; see
+    /// [`crate::partition`].
+    Dataset(DatasetCandidate),
+}
+
+impl std::fmt::Display for Candidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::File { location, .. } => write!(f, "{location}"),
+            Self::Dataset(d) => write!(f, "{}", d.root),
+        }
+    }
 }
 
 /// Walks local roots on a blocking thread and lists S3 prefixes, streaming
@@ -61,6 +74,18 @@ impl Walker {
             tokio::spawn(async move {
                 match store.list(&url).await {
                     Ok(objects) => {
+                        let (datasets, objects) =
+                            DatasetCandidate::split_s3(&url, objects);
+                        let mut candidates = Vec::new();
+                        for d in datasets {
+                            match d {
+                                Ok(d) => candidates.push(Candidate::Dataset(d)),
+                                Err(e) => {
+                                    error!("{e:#}");
+                                    failed.fetch_add(1, Ordering::Relaxed);
+                                },
+                            }
+                        }
                         for object in objects {
                             let Some(kind) =
                                 SourceKind::from_name(object.file_name())
@@ -68,11 +93,10 @@ impl Walker {
                                 continue;
                             };
                             let location = Location::S3(object);
-                            if tx
-                                .send(Candidate { location, kind })
-                                .await
-                                .is_err()
-                            {
+                            candidates.push(Candidate::File { location, kind });
+                        }
+                        for c in candidates {
+                            if tx.send(c).await.is_err() {
                                 return;
                             }
                         }
@@ -85,12 +109,12 @@ impl Walker {
             });
         }
         if !self.roots.is_empty() {
-            tokio::task::spawn_blocking(move || self.walk(&tx));
+            tokio::task::spawn_blocking(move || self.walk(&tx, &failed));
         }
         rx
     }
 
-    fn walk(self, tx: &mpsc::Sender<Candidate>) {
+    fn walk(self, tx: &mpsc::Sender<Candidate>, failed: &AtomicU64) {
         let Some((first, rest)) = self.roots.split_first() else {
             return
         };
@@ -107,7 +131,7 @@ impl Walker {
         builder.build_parallel().run(|| {
             let tx = tx.clone();
             Box::new(move |entry| {
-                use ignore::WalkState::{Continue, Quit};
+                use ignore::WalkState::{Continue, Quit, Skip};
                 let entry = match entry {
                     Ok(e) => e,
                     Err(e) => {
@@ -115,6 +139,25 @@ impl Walker {
                         return Continue;
                     },
                 };
+                if entry.file_type().is_some_and(|t| t.is_dir()) {
+                    return match DatasetCandidate::detect_local(entry.path()) {
+                        Ok(None) => Continue,
+                        Ok(Some(d)) => {
+                            if tx.blocking_send(Candidate::Dataset(d)).is_err()
+                            {
+                                Quit
+                            } else {
+                                Skip
+                            }
+                        },
+                        // Neither merged nor captured part by part.
+                        Err(e) => {
+                            error!("{e:#}");
+                            failed.fetch_add(1, Ordering::Relaxed);
+                            Skip
+                        },
+                    };
+                }
                 if !entry.file_type().is_some_and(|t| t.is_file()) {
                     return Continue;
                 }
@@ -141,7 +184,7 @@ impl Walker {
                     return Continue;
                 }
                 if tx
-                    .blocking_send(Candidate {
+                    .blocking_send(Candidate::File {
                         location: Location::Local(path),
                         kind,
                     })

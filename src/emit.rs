@@ -356,6 +356,7 @@ impl SourceEmitter {
             row: None,
             profiles,
             suggesters: BTreeMap::new(),
+            part: None,
         }
     }
 }
@@ -383,6 +384,8 @@ pub struct ViewEmitter<'a> {
     profiles:   Option<BTreeMap<u32, ColumnProfiler>>,
     /// Columns that may turn out to hold one boolean pair.
     suggesters: BTreeMap<u32, ColumnSuggester>,
+    /// The part file of a partitioned dataset now being read.
+    part:       Option<Node>,
 }
 
 impl ViewEmitter<'_> {
@@ -395,6 +398,9 @@ impl ViewEmitter<'_> {
     }
 
     pub fn out(&mut self) -> &mut GraphEmitter { self.out }
+
+    /// The part file the following rows are read from (`raw:fromPart`).
+    pub fn set_part(&mut self, part: Option<Node>) { self.part = part; }
 
     fn column_count(&self) -> u32 { self.columns.len() as u32 }
 
@@ -608,10 +614,13 @@ impl ViewEmitter<'_> {
         out.quad(row.clone(), rdf::TYPE, raw::ROW);
         out.quad(row.clone(), raw::IS_ROW_IN_VIEW, &self.view);
         out.quad(
-            row,
+            row.clone(),
             raw::VIEW_ROW_NUMBER,
             Literal::new_typed_literal(number.0.to_string(), xsd::INTEGER),
         );
+        if let Some(part) = &self.part {
+            out.quad(row, raw::FROM_PART, part);
+        }
     }
 
     /// Record one cell. Columns beyond the header are declared on the fly

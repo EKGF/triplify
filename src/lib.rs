@@ -14,6 +14,8 @@ pub mod lexical;
 pub mod location;
 pub mod metadata;
 pub mod null;
+#[cfg(feature = "standalone")]
+pub mod partition;
 pub mod profile;
 #[cfg(feature = "standalone")]
 pub mod reader;

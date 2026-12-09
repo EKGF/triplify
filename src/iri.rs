@@ -23,6 +23,11 @@
 //! source/<sha256>/view/<v>/column/<c>           c ≥ 1
 //! source/<sha256>/view/<v>/row/<r>              r ≥ 0
 //! source/<sha256>/view/<v>/row/<r>/column/<c>
+//! source/<sha256>/s3/<kind>/<percent-encoded key>
+//! source/<sha256>/part/<p>                      p ≥ 1
+//! source/<sha256>/part/<p>/checksum
+//! source/<sha256>/part/<p>/s3/<kind>/<percent-encoded key>
+//! source/<sha256>/part/<p>/partition/<l>        l ≥ 1
 //! agent/triplify/<semver>
 //! ```
 //!
@@ -138,6 +143,15 @@ impl fmt::Display for ContentDigest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ViewNumber(pub u32);
 
+/// 1-based position of a part file within a partitioned dataset, in part
+/// path order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PartNumber(pub u32);
+
+/// 1-based depth of a Hive `key=value` directory on a part's path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartitionLevel(pub u32);
+
 /// 1-based physical column index, as in `raw:columnNumber`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnNumber(pub u32);
@@ -162,19 +176,54 @@ impl SourceIris {
     /// Named graph holding everything triplified from this source.
     pub fn graph(&self) -> NamedNode { self.name.child("graph").iri() }
 
-    pub fn checksum(&self) -> NamedNode { self.name.child("checksum").iri() }
-
-    /// An S3 tag (`kind` = `tag`) or user metadata entry (`metadata`),
-    /// named by its key: `source/<sha256>/s3/<kind>/<percent-encoded key>`.
-    pub fn s3_entry(&self, kind: &str, key: &str) -> NamedNode {
-        let key: String =
-            url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
-        self.name.child("s3").child(kind).child(key).iri()
+    /// The part file `p` of a partitioned dataset.
+    pub fn part(&self, p: PartNumber) -> PartIris {
+        PartIris { name: self.name.child("part").child(p.0) }
     }
 
     pub fn view(&self, v: ViewNumber) -> ViewIris {
         ViewIris::new(self.name.child("view").child(v.0))
     }
+}
+
+/// The IRIs describing one physical file: the whole source, or one part
+/// of a partitioned dataset.
+pub trait FileIris {
+    /// The canonical name of the file's node.
+    fn file_name(&self) -> &ResourceName;
+
+    fn file(&self) -> NamedNode { self.file_name().iri() }
+
+    fn checksum(&self) -> NamedNode { self.file_name().child("checksum").iri() }
+
+    /// An S3 tag (`kind` = `tag`) or user metadata entry (`metadata`),
+    /// named by its key: `<file>/s3/<kind>/<percent-encoded key>`.
+    fn s3_entry(&self, kind: &str, key: &str) -> NamedNode {
+        let key: String =
+            url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
+        self.file_name().child("s3").child(kind).child(key).iri()
+    }
+}
+
+impl FileIris for SourceIris {
+    fn file_name(&self) -> &ResourceName { &self.name }
+}
+
+/// Mints the IRIs of one part file of a partitioned dataset.
+#[derive(Debug, Clone)]
+pub struct PartIris {
+    name: ResourceName,
+}
+
+impl PartIris {
+    /// A Hive `key=value` directory on the part's path.
+    pub fn partition(&self, level: PartitionLevel) -> NamedNode {
+        self.name.child("partition").child(level.0).iri()
+    }
+}
+
+impl FileIris for PartIris {
+    fn file_name(&self) -> &ResourceName { &self.name }
 }
 
 /// Mints the IRIs inside one view. Row, column and value names share the
@@ -290,6 +339,20 @@ mod tests {
             v.row_name(RowNumber(0)).child("column").child(1).iri()
         );
         assert!(name.iri().as_str().starts_with("urn:uuid:"));
+        let part = s.part(PartNumber(2));
+        assert_eq!(
+            part.file_name().as_str(),
+            format!("source/{}/part/2", "ab".repeat(32))
+        );
+        assert_eq!(
+            part.checksum(),
+            part.file_name().child("checksum").iri()
+        );
+        assert_eq!(
+            part.partition(PartitionLevel(1)),
+            part.file_name().child("partition").child(1).iri()
+        );
+        assert_ne!(part.checksum(), s.checksum());
         assert_eq!(name.uuid().get_version_num(), 8);
     }
 }

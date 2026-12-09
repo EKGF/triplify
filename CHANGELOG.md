@@ -4,6 +4,16 @@
 
 ### Features
 
+- **Partitioned datasets.** A directory of Parquet, CSV or TSV part files
+  written by Spark or Hive (`part-*` files, `key=value` partition
+  directories, `_SUCCESS` and `.crc` files ignored), locally or under an S3
+  prefix, is one `raw:PartitionedDataset` with one view. Each part keeps
+  its own file description, checksum and git or S3 metadata, with
+  `raw:partNumber`, `raw:partPath` and its Hive partitions as
+  `raw:HivePartition`s; every row names its part with `raw:fromPart`. Parts
+  are read in path order. Mixed formats, differing partition keys, Parquet
+  schemas or CSV headers fail the dataset, naming the part.
+
 - **PostgreSQL `pg_dump` files.** A plain SQL dump (`.sql` with the `pg_dump`
   header) is one `raw:PostgresDumpFile` with a view per `COPY` table. Values
   are typed by the table's `CREATE TABLE` column types, each column records

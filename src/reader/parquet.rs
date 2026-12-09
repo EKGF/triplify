@@ -1,16 +1,18 @@
-//! Apache Parquet: one view per file; the schema's top-level field names are
-//! the header; values keep the datatype Parquet's types define. A Parquet
-//! null is an explicit source null and becomes a `raw:NullValue`.
+//! Apache Parquet: one view per file or partitioned dataset; the schema's
+//! top-level field names are the header; values keep the datatype Parquet's
+//! types define. A Parquet null is an explicit source null and becomes a
+//! `raw:NullValue`.
 //!
 //! Nested types (lists, structs, maps), intervals and durations are captured
 //! as their Arrow display text until the raw model supports nesting.
 
 use {
-    super::TableBuilder,
+    super::{PartInput, TableBuilder},
     crate::{
         emit::{CellValue, Header, SourceEmitter},
         iri::ViewNumber,
         s3::{S3ObjectMeta, S3Store, S3Url},
+        source::Origin,
     },
     anyhow::Context,
     arrow_array::{
@@ -47,7 +49,7 @@ use {
         },
     },
     arrow_cast::display::{ArrayFormatter, FormatOptions},
-    arrow_schema::{DataType, TimeUnit},
+    arrow_schema::{DataType, SchemaRef, TimeUnit},
     bytes::{Buf, Bytes},
     chrono::{NaiveDateTime, TimeZone, Utc},
     parquet::{
@@ -60,47 +62,48 @@ use {
 
 const BATCH_ROWS: usize = 8 * 1024;
 
-pub async fn read<T: ChunkReader + 'static>(
-    input: T,
+/// Read Parquet parts, in order, into one view. A single file is one
+/// part; the parts of a partitioned dataset must share the first part's
+/// field names and types.
+pub async fn read(
+    parts: Vec<PartInput>,
+    store: Arc<S3Store>,
     emitter: SourceEmitter,
 ) -> anyhow::Result<SourceEmitter> {
-    tokio::task::spawn_blocking(move || read_blocking(input, emitter)).await?
+    tokio::task::spawn_blocking(move || read_blocking(&parts, &store, emitter))
+        .await?
 }
 
-fn read_blocking<T: ChunkReader + 'static>(
-    input: T,
+fn read_blocking(
+    parts: &[PartInput],
+    store: &Arc<S3Store>,
     mut emitter: SourceEmitter,
 ) -> anyhow::Result<SourceEmitter> {
-    let reader = ParquetRecordBatchReaderBuilder::try_new(input)?
-        .with_batch_size(BATCH_ROWS)
-        .build()?;
-    let schema = reader.schema();
     {
         let mut view = emitter.view(ViewNumber(1), None);
         let mut table = TableBuilder::new(&mut view, Header::FirstRow);
-        for (c, field) in schema.fields().iter().enumerate() {
-            table.cell(
-                0,
-                u32::try_from(c)?,
-                CellValue::Text(field.name().clone()),
-            );
-        }
-        let mut row: u64 = 1;
-        for batch in reader {
-            let batch = batch?;
-            let columns = batch
-                .columns()
-                .iter()
-                .map(Column::new)
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            for i in 0..batch.num_rows() {
-                for (c, column) in columns.iter().enumerate() {
-                    table.cell(row, u32::try_from(c)?, column.cell(i)?);
-                }
-                row += 1;
-                table.view().out().flush_if_full_blocking()?;
+        let mut cursor = Cursor { next_row: 0, schema: None };
+        for part in parts {
+            table.view().set_part(part.node());
+            match part.source().origin() {
+                Origin::Local { path, .. } => {
+                    let file =
+                        std::fs::File::open(path).with_context(|| {
+                            format!("cannot open {}", path.display())
+                        })?;
+                    cursor.feed(file, part, &mut table)?;
+                },
+                Origin::S3 { url, meta } => {
+                    let chunks = S3Chunks::new(
+                        Arc::clone(store),
+                        url.clone(),
+                        (**meta).clone(),
+                    );
+                    cursor.feed(chunks, part, &mut table)?;
+                },
             }
         }
+        table.view().set_part(None);
         table.finish();
         let mut pending = view.take_suggestions();
         while view.emit_suggestions(&mut pending) {
@@ -109,6 +112,76 @@ fn read_blocking<T: ChunkReader + 'static>(
     }
     emitter.out().flush_blocking()?;
     Ok(emitter)
+}
+
+/// Where the next part's rows go in the view.
+struct Cursor {
+    /// The physical row of the next record; row 0 is the header.
+    next_row: u64,
+    /// The schema of the first part.
+    schema:   Option<SchemaRef>,
+}
+
+impl Cursor {
+    fn feed<T: ChunkReader + 'static>(
+        &mut self,
+        input: T,
+        part: &PartInput,
+        table: &mut TableBuilder<'_, '_>,
+    ) -> anyhow::Result<()> {
+        let reader = ParquetRecordBatchReaderBuilder::try_new(input)
+            .with_context(|| part.label())?
+            .with_batch_size(BATCH_ROWS)
+            .build()?;
+        let schema = reader.schema();
+        match &self.schema {
+            None => {
+                for (c, field) in schema.fields().iter().enumerate() {
+                    table.cell(
+                        0,
+                        u32::try_from(c)?,
+                        CellValue::Text(field.name().clone()),
+                    );
+                }
+                self.next_row = 1;
+                self.schema = Some(schema);
+            },
+            Some(first) => {
+                let shape = |s: &SchemaRef| {
+                    s.fields()
+                        .iter()
+                        .map(|f| format!("{}: {}", f.name(), f.data_type()))
+                        .collect::<Vec<_>>()
+                };
+                let (want, got) = (shape(first), shape(&schema));
+                anyhow::ensure!(
+                    want == got,
+                    "{}: schema {got:?} differs from the first part's {want:?}",
+                    part.label()
+                );
+            },
+        }
+        for batch in reader {
+            let batch = batch.with_context(|| part.label())?;
+            let columns = batch
+                .columns()
+                .iter()
+                .map(Column::new)
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            for i in 0..batch.num_rows() {
+                for (c, column) in columns.iter().enumerate() {
+                    table.cell(
+                        self.next_row,
+                        u32::try_from(c)?,
+                        column.cell(i)?,
+                    );
+                }
+                self.next_row += 1;
+                table.view().out().flush_if_full_blocking()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One Arrow column, normalised (dictionaries decoded) for cell access.

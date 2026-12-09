@@ -36,6 +36,27 @@ graphs; N-Triples writes their union.
 XLS and ODS files are typed `raw:File`. The first physical row of each view is
 its header, and the rows after it are data.
 
+## Partitioned datasets
+
+A [partitioned dataset](../usage/#partitioned-datasets) is one source and one
+graph, with one view holding the rows of every part in part order:
+
+| Structure | Raw RDF |
+| --- | --- |
+| the dataset directory | `raw:PartitionedDataset`, `raw:Source`, `prov:Entity`, with `prov:atLocation` (a `file:` or `s3:` IRI) and `dcterms:title` (the directory name) |
+| a part file | linked with `raw:hasPart`, described like any [file](#distribution-metadata), with its own checksum, [git origin](#git-origin) or [S3 metadata](#s3-objects), plus `raw:partNumber` (1-based) and `raw:partPath` (relative to the dataset, `/`-separated) |
+| a `key=value` directory on its path | `raw:hivePartition` → `raw:HivePartition` with `raw:partitionKey` and `raw:partitionValue`, verbatim |
+| a row | also `raw:fromPart`, the part it was read from |
+
+Partition values are recorded on the part, not added as columns: they are
+directory names, not cells. Joining them to rows is a query over
+`raw:fromPart`.
+
+The dataset's IRIs are minted from a SHA-256 over its parts in order: for
+each part, its path, a NUL byte, its lowercase hex SHA-256 and a newline,
+after the line `triplify partitioned dataset`. Renaming, adding or changing
+a part therefore gives a new source.
+
 ## Capture rules
 
 - **No guessing.** CSV fields are always `xsd:string`, so `"00123"` stays
@@ -363,6 +384,9 @@ Integers are decimal with no leading zeros.
 | column (1-based) | `source/<sha256>/view/<v>/column/<c>` |
 | row (0-based) | `source/<sha256>/view/<v>/row/<r>` |
 | value | `source/<sha256>/view/<v>/row/<r>/column/<c>` |
+| part file (1-based) | `source/<sha256>/part/<p>` |
+| its checksum | `source/<sha256>/part/<p>/checksum` |
+| its Hive partition (1-based depth) | `source/<sha256>/part/<p>/partition/<l>` |
 | software agent | `agent/triplify/<version>` |
 
 A run is an event, not content. It gets a time-ordered UUIDv7, and its graph is

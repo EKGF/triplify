@@ -8,11 +8,11 @@ mod spreadsheet;
 
 use {
     crate::{
-        emit::{CellValue, Header, SourceEmitter, ViewEmitter},
+        emit::{CellValue, Header, Node, SourceEmitter, ViewEmitter},
         formula::{Formula, R1C1},
-        iri::{ColumnNumber, ContentDigest, RowNumber},
+        iri::{ColumnNumber, ContentDigest, FileIris as _, RowNumber},
         s3::{S3Store, S3Url},
-        source::{Origin, Source, SourceKind},
+        source::{Input, Origin, Source, SourceKind},
     },
     anyhow::Context as _,
     std::{
@@ -27,25 +27,54 @@ pub fn pg_dump_looks_like(path: &std::path::Path) -> bool {
     pg_dump::looks_like(path)
 }
 
-/// Read `source` completely, emitting into `emitter`.
+/// Read `input` completely, emitting into `emitter`.
 pub async fn read(
+    input: &Input,
+    emitter: SourceEmitter,
+    store: &Arc<S3Store>,
+) -> anyhow::Result<SourceEmitter> {
+    match input {
+        Input::File(source) => read_file(source, emitter, store).await,
+        Input::Dataset(dataset) => {
+            let parts = dataset
+                .parts()
+                .iter()
+                .map(|p| {
+                    let node = Arc::new(emitter.iris().part(p.number()).file());
+                    PartInput::new(p.source().clone(), Some(node))
+                })
+                .collect::<Vec<_>>();
+            read_parts(dataset.kind(), parts, emitter, store).await
+        },
+    }
+}
+
+/// Read one or more parts of a tabular format into one view.
+async fn read_parts(
+    kind: SourceKind,
+    parts: Vec<PartInput>,
+    emitter: SourceEmitter,
+    store: &Arc<S3Store>,
+) -> anyhow::Result<SourceEmitter> {
+    match kind {
+        SourceKind::Csv => csv::read(&parts, b',', store, emitter).await,
+        SourceKind::Tsv => csv::read(&parts, b'\t', store, emitter).await,
+        SourceKind::Parquet => {
+            parquet::read(parts, Arc::clone(store), emitter).await
+        },
+        other => anyhow::bail!("{other:?} files cannot be partitioned"),
+    }
+}
+
+async fn read_file(
     source: &Source,
     emitter: SourceEmitter,
     store: &Arc<S3Store>,
 ) -> anyhow::Result<SourceEmitter> {
-    let delimiter = match source.kind() {
-        SourceKind::Tsv => b'\t',
-        _ => b',',
-    };
     match (source.kind(), source.origin()) {
-        (SourceKind::Csv | SourceKind::Tsv, Origin::Local { path, .. }) => {
-            let file = tokio::fs::File::open(path).await?;
-            csv::read(file, delimiter, emitter).await
-        },
-        (SourceKind::Csv | SourceKind::Tsv, Origin::S3 { url, meta }) => {
-            let body = store.get(url, meta, None).await?.into_async_read();
-            let body = Verified::new(body, source.digest());
-            csv::read(body, delimiter, emitter).await
+        (SourceKind::Csv | SourceKind::Tsv | SourceKind::Parquet, _) => {
+            let part = PartInput::new(source.clone(), None);
+            read_parts(source.kind(), vec![part], emitter, store).await
         },
         (SourceKind::PgDump, Origin::Local { path, .. }) => {
             let file = tokio::fs::File::open(path).await?;
@@ -55,19 +84,6 @@ pub async fn read(
             let body = store.get(url, meta, None).await?.into_async_read();
             let body = Verified::new(body, source.digest());
             pg_dump::read(body, emitter).await
-        },
-        (SourceKind::Parquet, Origin::Local { path, .. }) => {
-            let file = std::fs::File::open(path)
-                .with_context(|| format!("cannot open {}", path.display()))?;
-            parquet::read(file, emitter).await
-        },
-        (SourceKind::Parquet, Origin::S3 { url, meta }) => {
-            let chunks = parquet::S3Chunks::new(
-                Arc::clone(store),
-                url.clone(),
-                (**meta).clone(),
-            );
-            parquet::read(chunks, emitter).await
         },
         (
             SourceKind::Xlsx | SourceKind::Xls | SourceKind::Ods,
@@ -90,6 +106,44 @@ pub async fn read(
             verify(&bytes, source.digest(), url)?;
             spreadsheet::read(spreadsheet::Input::Bytes(bytes), emitter).await
         },
+    }
+}
+
+/// One file read into a view: a whole source, or a part of a partitioned
+/// dataset with the node its rows name in `raw:fromPart`.
+#[derive(Debug, Clone)]
+pub(crate) struct PartInput {
+    source: Source,
+    node:   Option<Node>,
+}
+
+impl PartInput {
+    fn new(source: Source, node: Option<Node>) -> Self { Self { source, node } }
+
+    fn source(&self) -> &Source { &self.source }
+
+    fn node(&self) -> Option<Node> { self.node.clone() }
+
+    /// For error messages.
+    fn label(&self) -> String { self.source.display() }
+
+    /// The file's bytes as a stream; S3 content is verified against the
+    /// digest its IRIs were minted from.
+    async fn open_text(
+        &self,
+        store: &S3Store,
+    ) -> anyhow::Result<Box<dyn AsyncRead + Unpin + Send>> {
+        Ok(match self.source.origin() {
+            Origin::Local { path, .. } => {
+                Box::new(tokio::fs::File::open(path).await.with_context(
+                    || format!("cannot open {}", path.display()),
+                )?)
+            },
+            Origin::S3 { url, meta } => {
+                let body = store.get(url, meta, None).await?.into_async_read();
+                Box::new(Verified::new(body, self.source.digest()))
+            },
+        })
     }
 }
 

@@ -18,8 +18,6 @@ These are plans, not current features.
   nested records.
 - **Avro and ORC.**
 - **Direct JDBC/ODBC table dumps.** Full table scans only, no views.
-- **Partitioned datasets.** A directory of Parquet or CSV parts captured as one
-  view.
 
 ## Modelling
 
