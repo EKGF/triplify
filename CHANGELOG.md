@@ -4,6 +4,26 @@
 
 ### Features
 
+- **Opt-in mapping file (`--mapping <FILE>`).** A TOML file with rules per
+  table (file glob, optional worksheet), columns selected by header text or
+  one-based position. Without it, capture is unchanged.
+  - **Keyed rows:** a key column mints row IRIs from a logical `source` id,
+    the table id, the sheet and the key text, not from the file's bytes or
+    the row's position. The rows keep `raw:viewRowNumber` and gain
+    `raw:rowKey`. Missing, blank, ambiguous or duplicate keys fail the source,
+    naming the file, sheet and row. Duplicates are detected in bounded memory,
+    spilling sorted key digests to disk beyond 900,000 keys per view.
+  - **Prefix stripping:** the longest configured literal prefix is stripped
+    once from text values, into `raw:normalizedValue`. `raw:literalValue`
+    stays the captured text, and typed cells are untouched. Keys use the
+    captured text unless `normalize = true`.
+  - **Mapped graph:** selected columns become predicates in a configured
+    namespace (lowerCamelCase of the header, or explicit), with typed
+    literals or linked resources that are reused per scope, labelled, and
+    `prov:wasDerivedFrom` their raw values. Colliding predicate names fail,
+    naming both headers. The graph is `prov:wasDerivedFrom` the raw graph.
+  Requires `raw:normalizedValue` and `raw:rowKey` from EKGF/ekg-ontologies#27.
+
 - **PostgreSQL `pg_dump` files.** A plain SQL dump (`.sql` with the `pg_dump`
   header) is one `raw:PostgresDumpFile` with a view per `COPY` table. Values
   are typed by the table's `CREATE TABLE` column types, each column records

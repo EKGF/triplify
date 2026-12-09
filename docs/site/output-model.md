@@ -32,6 +32,7 @@ graphs; N-Triples writes their union.
 | an error cell (`#N/A`) | `raw:NullValue` with `raw:sourceText` |
 | a formula cell | the cached result as above, plus `raw:formula` (A1) and `raw:formulaR1C1` |
 | a column filled with one formula | `raw:formulaR1C1` on the `raw:Column` |
+| with `--mapping` | keyed rows add `raw:rowKey`, stripped text adds `raw:normalizedValue`, and mapped triples go to a separate graph; see [Mapping file](../mapping/) |
 
 XLS and ODS files are typed `raw:File`. The first physical row of each view is
 its header, and the rows after it are data.
@@ -364,6 +365,13 @@ Integers are decimal with no leading zeros.
 | row (0-based) | `source/<sha256>/view/<v>/row/<r>` |
 | value | `source/<sha256>/view/<v>/row/<r>/column/<c>` |
 | software agent | `agent/triplify/<version>` |
+| mapped graph (`--mapping`) | `source/<sha256>/mapped` |
+| keyed row (`--mapping`) | `mapping/<source>/table/<id>/sheet/<name>/key/<key>`, or `…/view/<v>/key/<key>` for a view without a name |
+| linked resource (`--mapping`) | `mapping/<source>/resource/<scope>/<text>` |
+
+In `mapping/` names, every configured or captured text segment is
+form-urlencoded. These names do not include the source's SHA-256, so they
+survive changes to the file. See [Mapping file](../mapping/).
 
 A run is an event, not content. It gets a time-ordered UUIDv7, and its graph is
 `uuidv8_sha256(<run uuid>, "graph")`. Its output file is
