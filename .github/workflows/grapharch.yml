@@ -1,4 +1,4 @@
-name: Website
+name: GraphArch
 # Builds the GraphArch project website from docs/site/ and docs/grapharch.ttl
 # on every pull request, and deploys it to GitHub Pages from main.
 on:

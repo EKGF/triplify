@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/website.yml"
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/grapharch.yml"
 
 
 class GraphArchWorkflowTests(unittest.TestCase):
