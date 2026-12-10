@@ -4,6 +4,7 @@ use {
     crate::{
         location::Location,
         partition::DatasetCandidate,
+        reader::SqlDialect,
         s3::{S3Store, S3Url},
         source::SourceKind,
     },
@@ -15,7 +16,7 @@ use {
         },
     },
     tokio::sync::mpsc,
-    tracing::{error, warn},
+    tracing::{debug, error, warn},
 };
 
 /// A source worth triplifying.
@@ -87,11 +88,29 @@ impl Walker {
                             }
                         }
                         for object in objects {
-                            let Some(kind) =
+                            let Some(mut kind) =
                                 SourceKind::from_name(object.file_name())
                             else {
                                 continue;
                             };
+                            if kind == SourceKind::Sql {
+                                match SqlDialect::of_object(&store, &object)
+                                    .await
+                                {
+                                    Ok(Some(dialect)) => kind = dialect.kind(),
+                                    Ok(None) => {
+                                        debug!(
+                                            "{object}: not a SQL dump, skipped"
+                                        );
+                                        continue;
+                                    },
+                                    Err(e) => {
+                                        error!("{object}: {e:#}");
+                                        failed.fetch_add(1, Ordering::Relaxed);
+                                        continue;
+                                    },
+                                }
+                            }
                             let location = Location::S3(object);
                             candidates.push(Candidate::File { location, kind });
                         }
@@ -170,18 +189,16 @@ impl Walker {
                 {
                     return Continue;
                 }
-                let Some(kind) = SourceKind::from_path(&path) else {
+                let Some(mut kind) = SourceKind::from_path(&path) else {
                     return Continue
                 };
-                // A `.sql` file is a source only when it is a pg_dump.
-                if kind == SourceKind::PgDump &&
-                    !crate::reader::pg_dump_looks_like(&path)
-                {
-                    tracing::debug!(
-                        "{}: not a pg_dump file, skipped",
-                        path.display()
-                    );
-                    return Continue;
+                // A `.sql` file is a source only when it is a SQL dump.
+                if kind == SourceKind::Sql {
+                    let Some(dialect) = SqlDialect::of_file(&path) else {
+                        debug!("{}: not a SQL dump, skipped", path.display());
+                        return Continue;
+                    };
+                    kind = dialect.kind();
                 }
                 if tx
                     .blocking_send(Candidate::File {

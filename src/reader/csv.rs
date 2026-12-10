@@ -24,16 +24,16 @@ pub async fn read(
     mut emitter: SourceEmitter,
 ) -> anyhow::Result<SourceEmitter> {
     {
-        let mut view = emitter.view(ViewNumber(1), None);
+        let mut view = emitter.view(ViewNumber(1), None)?;
         let header = view.header();
         let mut table = TableBuilder::new(&mut view, header);
         let mut cursor = Cursor { delimiter, header, next_row: 0, names: None };
         for part in parts {
-            table.view().set_part(part.node());
+            table.set_part(part.node())?;
             cursor.feed(part, store, &mut table).await?;
         }
-        table.view().set_part(None);
-        table.finish();
+        table.set_part(None)?;
+        table.finish()?;
         let mut pending = view.take_suggestions();
         while view.emit_suggestions(&mut pending) {
             view.out().flush_if_full().await?;
@@ -107,7 +107,7 @@ impl Cursor {
                     self.next_row,
                     u32::try_from(col)?,
                     CellValue::Text(text),
-                );
+                )?;
             }
             self.next_row += 1;
             table.view().out().flush_if_full().await?;

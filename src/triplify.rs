@@ -6,6 +6,7 @@ use {
         emit::{GraphEmitter, Header, QuadSender, SourceEmitter},
         iri::{ContentDigest, RunIri, SourceIris},
         location::Location,
+        mapping::Mapping,
         null::NullMarkers,
         s3::S3Store,
         source::Input,
@@ -45,10 +46,19 @@ pub struct Triplify {
     profile:     bool,
     header:      Header,
     nulls:       NullMarkers,
+    mapping:     Option<Mapping>,
+}
+
+/// The graphs triplified from one source.
+struct Produced {
+    source: NamedNode,
+    graph:  NamedNode,
+    /// The mapped graph, when a mapping produced triples for this source.
+    mapped: Option<NamedNode>,
 }
 
 enum Outcome {
-    Done(NamedNode, NamedNode),
+    Done(Produced),
     Duplicate,
     Failed,
 }
@@ -69,6 +79,7 @@ impl Triplify {
             profile: false,
             header: Header::FirstRow,
             nulls: NullMarkers::default(),
+            mapping: None,
         }
     }
 
@@ -83,6 +94,13 @@ impl Triplify {
     /// Text that means no value (`--null-markers`); empty text always does.
     pub fn with_null_markers(mut self, nulls: NullMarkers) -> Self {
         self.nulls = nulls;
+        self
+    }
+
+    /// Key rows, strip prefixes and map columns as a mapping file says
+    /// (`--mapping`).
+    pub fn with_mapping(mut self, mapping: Option<Mapping>) -> Self {
+        self.mapping = mapping;
         self
     }
 
@@ -139,9 +157,9 @@ impl Triplify {
         let mut produced = Vec::new();
         for o in outcomes {
             match o {
-                Outcome::Done(source, graph) => {
+                Outcome::Done(p) => {
                     summary.sources += 1;
-                    produced.push((source, graph));
+                    produced.push(p);
                 },
                 Outcome::Duplicate => summary.skipped += 1,
                 Outcome::Failed => summary.failed += 1,
@@ -178,7 +196,7 @@ impl Triplify {
         match self.triplify_inner(candidate, tx, seen).await {
             Ok(Some(done)) => {
                 info!("triplified {path}");
-                Outcome::Done(done.0, done.1)
+                Outcome::Done(done)
             },
             Ok(None) => Outcome::Duplicate,
             Err(e) => {
@@ -193,7 +211,7 @@ impl Triplify {
         candidate: Candidate,
         tx: QuadSender,
         seen: Arc<Mutex<HashSet<ContentDigest>>>,
-    ) -> anyhow::Result<Option<(NamedNode, NamedNode)>> {
+    ) -> anyhow::Result<Option<Produced>> {
         let source = Input::open(candidate, &self.store).await?;
         let fresh = seen
             .lock()
@@ -210,17 +228,25 @@ impl Triplify {
         let iris = SourceIris::new(source.digest());
         let mut out = GraphEmitter::new(iris.graph(), tx);
         source.describe(&iris, &mut out);
-        let emitter = crate::reader::read(
-            &source,
-            SourceEmitter::new(iris.clone(), out)
-                .with_profile(self.profile)
-                .with_header(self.header)
-                .with_null_markers(self.nulls.clone()),
-            &self.store,
-        )
-        .await?;
-        emitter.into_inner().flush().await?;
-        Ok(Some((iris.source(), iris.graph())))
+        let mut emitter = SourceEmitter::new(iris.clone(), out)
+            .with_profile(self.profile)
+            .with_header(self.header)
+            .with_null_markers(self.nulls.clone());
+        if let Some(mapping) = &self.mapping {
+            let name = source.file_name().unwrap_or_default();
+            emitter = emitter
+                .with_mapping(mapping.for_source(&name, source.display()));
+        }
+        let emitter =
+            crate::reader::read(&source, emitter, &self.store).await?;
+        emitter.finish_mapping()?;
+        let mut out = emitter.into_inner();
+        out.flush().await?;
+        Ok(Some(Produced {
+            source: iris.source(),
+            graph:  iris.graph(),
+            mapped: out.used_mapped_graph(),
+        }))
     }
 
     /// PROV/DCAT for the run itself, in its own named graph.
@@ -228,7 +254,7 @@ impl Triplify {
         &self,
         run: &RunIri,
         started: chrono::DateTime<chrono::Utc>,
-        produced: &[(NamedNode, NamedNode)],
+        produced: &[Produced],
         tx: QuadSender,
     ) -> anyhow::Result<()> {
         let mut out = GraphEmitter::new(run.graph().clone(), tx);
@@ -283,7 +309,7 @@ impl Triplify {
         if let Some(url) = self.output.download_url() {
             out.quad(output.clone(), dcat::DOWNLOAD_URL, url);
         }
-        for (source, graph) in produced {
+        for Produced { source, graph, mapped } in produced {
             out.quad(
                 graph.clone(),
                 dcat::DISTRIBUTION_P,
@@ -301,6 +327,25 @@ impl Triplify {
                 source.clone(),
             );
             out.quad(graph.clone(), prov::WAS_GENERATED_BY, a.clone());
+            // The mapped graph (`--mapping`) is derived from the raw one.
+            if let Some(mapped) = mapped {
+                out.quad(
+                    mapped.clone(),
+                    dcat::DISTRIBUTION_P,
+                    output.clone(),
+                );
+                out.quad(
+                    mapped.clone(),
+                    rdf::TYPE,
+                    dcat::DATASET.into_owned(),
+                );
+                out.quad(
+                    mapped.clone(),
+                    prov::WAS_DERIVED_FROM,
+                    graph.clone(),
+                );
+                out.quad(mapped.clone(), prov::WAS_GENERATED_BY, a.clone());
+            }
         }
         out.flush().await?;
         Ok(())

@@ -32,14 +32,23 @@ pub enum SourceKind {
     Xls,
     Ods,
     Parquet,
+    /// An Apache Avro object container file.
+    Avro,
+    /// An Apache ORC file.
+    Orc,
+    /// A `.sql` file whose dialect is not yet known; see
+    /// [`crate::reader::SqlDialect`]. Never read as such.
+    Sql,
     /// A plain SQL `pg_dump` file.
     PgDump,
+    /// A MySQL `mysqldump` or MariaDB `mariadb-dump` file.
+    MysqlDump,
 }
 
 impl SourceKind {
     pub const EXTENSIONS: &[&str] = &[
         "csv", "tsv", "tab", "xlsx", "xlsm", "xlsb", "xls", "ods", "parquet",
-        "sql",
+        "avro", "orc", "sql",
     ];
 
     pub fn from_path(path: &Path) -> Option<Self> {
@@ -57,7 +66,9 @@ impl SourceKind {
             "xls" => Self::Xls,
             "ods" => Self::Ods,
             "parquet" => Self::Parquet,
-            "sql" => Self::PgDump,
+            "avro" => Self::Avro,
+            "orc" => Self::Orc,
+            "sql" => Self::Sql,
             _ => return None,
         })
     }
@@ -78,7 +89,9 @@ impl SourceKind {
             Self::Xls => "application/vnd.ms-excel",
             Self::Ods => "application/vnd.oasis.opendocument.spreadsheet",
             Self::Parquet => "application/vnd.apache.parquet",
-            Self::PgDump => "application/sql",
+            Self::Avro => "application/avro",
+            Self::Orc => "application/vnd.apache.orc",
+            Self::Sql | Self::PgDump | Self::MysqlDump => "application/sql",
         }
     }
 
@@ -88,8 +101,11 @@ impl SourceKind {
             Self::Tsv => raw::TSV_FILE,
             Self::Xlsx => raw::XLSX_FILE,
             Self::Parquet => raw::PARQUET_FILE,
+            Self::Avro => raw::AVRO_FILE,
+            Self::Orc => raw::ORC_FILE,
             Self::PgDump => raw::POSTGRES_DUMP_FILE,
-            Self::Xls | Self::Ods => raw::FILE,
+            Self::MysqlDump => raw::MYSQL_DUMP_FILE,
+            Self::Xls | Self::Ods | Self::Sql => raw::FILE,
         }
     }
 }
@@ -162,6 +178,22 @@ impl Input {
         match self {
             Self::File(s) => s.display(),
             Self::Dataset(d) => d.display(),
+        }
+    }
+
+    /// The name `--mapping` file patterns match: a file's name, or a
+    /// partitioned dataset's directory name.
+    pub fn file_name(&self) -> Option<String> {
+        match self {
+            Self::File(s) => s.file_name(),
+            Self::Dataset(d) => {
+                d.display()
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+            },
         }
     }
 
@@ -285,6 +317,16 @@ impl Source {
     pub fn digest(&self) -> ContentDigest { self.digest }
 
     pub fn size(&self) -> u64 { self.size }
+
+    /// The file name: the last path segment or S3 key segment.
+    pub fn file_name(&self) -> Option<String> {
+        match &self.origin {
+            Origin::Local { path, .. } => {
+                path.file_name().map(|n| n.to_string_lossy().into_owned())
+            },
+            Origin::S3 { url, .. } => Some(url.file_name().to_owned()),
+        }
+    }
 
     /// For logs.
     pub fn display(&self) -> String {

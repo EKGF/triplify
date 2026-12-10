@@ -13,12 +13,46 @@
   `raw:HivePartition`s; every row names its part with `raw:fromPart`. Parts
   are read in path order. Mixed formats, differing partition keys, Parquet
   schemas or CSV headers fail the dataset, naming the part.
+- **Opt-in mapping file (`--mapping <FILE>`).** A TOML file with rules per
+  table (file glob, optional worksheet), columns selected by header text or
+  one-based position. Without it, capture is unchanged.
+  - **Keyed rows:** a key column mints row IRIs from a logical `source` id,
+    the table id, the sheet and the key text, not from the file's bytes or
+    the row's position. The rows keep `raw:viewRowNumber` and gain
+    `raw:rowKey`. Missing, blank, ambiguous or duplicate keys fail the source,
+    naming the file, sheet and row. Duplicates are detected in bounded memory,
+    spilling sorted key digests to disk beyond 900,000 keys per view.
+  - **Prefix stripping:** the longest configured literal prefix is stripped
+    once from text values, into `raw:normalizedValue`. `raw:literalValue`
+    stays the captured text, and typed cells are untouched. Keys use the
+    captured text unless `normalize = true`.
+  - **Mapped graph:** selected columns become predicates in a configured
+    namespace (lowerCamelCase of the header, or explicit), with typed
+    literals or linked resources that are reused per scope, labelled, and
+    `prov:wasDerivedFrom` their raw values. Colliding predicate names fail,
+    naming both headers. The graph is `prov:wasDerivedFrom` the raw graph.
+  Requires `raw:normalizedValue` and `raw:rowKey` from EKGF/ekg-ontologies#27.
 
 - **PostgreSQL `pg_dump` files.** A plain SQL dump (`.sql` with the `pg_dump`
   header) is one `raw:PostgresDumpFile` with a view per `COPY` table. Values
   are typed by the table's `CREATE TABLE` column types, each column records
   its declared type as `raw:sourceType`, and `\N` is a `raw:NullValue`.
   Other `.sql` files, such as migrations, are skipped.
+- **Apache Avro and ORC files.** An Avro object container file (`.avro`) is
+  one `raw:AvroFile` and an ORC file (`.orc`) one `raw:OrcFile`, each a single
+  view whose columns are the schema's top-level fields. Values keep the
+  schema's types, including decimal, date, time and timestamp logical types
+  (instants as UTC); Avro union nulls and ORC nulls are `raw:NullValue`;
+  nested records, arrays and maps are display text for now. ORC objects in S3
+  are read with ranged GETs, Avro objects stream. Parquet, Avro and ORC share
+  one Arrow-to-cell conversion.
+- **MySQL `mysqldump` and MariaDB `mariadb-dump` files.** A dump (`.sql` with
+  the `-- MySQL dump` or `-- MariaDB dump` header) is one
+  `raw:MysqlDumpFile` with a view per table's `INSERT` statements, parsed as
+  they stream. Values are typed by the table's `CREATE TABLE` column types,
+  each column records its declared type as `raw:sourceType`, `NULL` is a
+  `raw:NullValue`, and values such as zero dates stay text. `.sql` S3 objects
+  are recognised by a ranged read of their header.
 
 ## 0.3.1 (2026-12-07)
 

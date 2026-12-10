@@ -29,7 +29,17 @@
 //! source/<sha256>/part/<p>/s3/<kind>/<percent-encoded key>
 //! source/<sha256>/part/<p>/partition/<l>        l ≥ 1
 //! agent/triplify/<semver>
+//! source/<sha256>/mapped                        with --mapping
+//! mapping/<source>/table/<id>/sheet/<name>/key/<key>
+//! mapping/<source>/table/<id>/view/<v>/key/<key>  views without a name
+//! mapping/<source>/resource/<scope>/<text>
 //! ```
+//!
+//! In `mapping/` names, `<source>`, `<id>`, `<name>`, `<key>`, `<scope>`
+//! and `<text>` are the configured or captured text, form-urlencoded
+//! (`application/x-www-form-urlencoded` byte serialization). They do not
+//! depend on the source bytes, so a key keeps its IRI when rows move or
+//! the file changes.
 //!
 //! Anyone can recompute any IRI from the source bytes and a position. Runs
 //! are events, not content, so they get a time-ordered UUIDv7 instead.
@@ -153,11 +163,11 @@ pub struct PartNumber(pub u32);
 pub struct PartitionLevel(pub u32);
 
 /// 1-based physical column index, as in `raw:columnNumber`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ColumnNumber(pub u32);
 
 /// 0-based data-row sequence number, as in `raw:viewRowNumber`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RowNumber(pub u64);
 
 /// Mints the IRIs of one source and everything inside it.
@@ -176,10 +186,21 @@ impl SourceIris {
     /// Named graph holding everything triplified from this source.
     pub fn graph(&self) -> NamedNode { self.name.child("graph").iri() }
 
+    pub fn checksum(&self) -> NamedNode { self.name.child("checksum").iri() }
+
+    /// An S3 tag (`kind` = `tag`) or user metadata entry (`metadata`),
+    /// named by its key: `source/<sha256>/s3/<kind>/<percent-encoded key>`.
+    pub fn s3_entry(&self, kind: &str, key: &str) -> NamedNode {
+        self.name.child("s3").child(kind).child(encoded(key)).iri()
+    }
+
     /// The part file `p` of a partitioned dataset.
     pub fn part(&self, p: PartNumber) -> PartIris {
         PartIris { name: self.name.child("part").child(p.0) }
     }
+
+    /// Named graph of the mapped triples (`--mapping`).
+    pub fn mapped_graph(&self) -> NamedNode { self.name.child("mapped").iri() }
 
     pub fn view(&self, v: ViewNumber) -> ViewIris {
         ViewIris::new(self.name.child("view").child(v.0))
@@ -257,6 +278,52 @@ impl ViewIris {
 
     pub fn value(&self, r: RowNumber, c: ColumnNumber) -> NamedNode {
         self.rows.iri_with2(r.0, "/column/", u64::from(c.0))
+    }
+}
+
+fn encoded(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
+}
+
+/// Mints the source-independent IRIs of a mapping: keyed rows and linked
+/// resources, under a logical source identity.
+#[derive(Debug, Clone)]
+pub struct MappingIris {
+    name: ResourceName,
+}
+
+impl MappingIris {
+    pub fn new(source: &str) -> Self {
+        Self {
+            name: ResourceName(format!("mapping/{}", encoded(source))),
+        }
+    }
+
+    /// A row of table `table`, in the view named `view` (`("sheet", name)`
+    /// or `("view", number)`), by its key.
+    pub fn keyed_row(
+        &self,
+        table: &str,
+        view: (&str, String),
+        key: &str,
+    ) -> NamedNode {
+        self.name
+            .child("table")
+            .child(encoded(table))
+            .child(view.0)
+            .child(encoded(&view.1))
+            .child("key")
+            .child(encoded(key))
+            .iri()
+    }
+
+    /// The resource for `text` in `scope`.
+    pub fn resource(&self, scope: &str, text: &str) -> NamedNode {
+        self.name
+            .child("resource")
+            .child(encoded(scope))
+            .child(encoded(text))
+            .iri()
     }
 }
 
@@ -353,6 +420,21 @@ mod tests {
             part.file_name().child("partition").child(1).iri()
         );
         assert_ne!(part.checksum(), s.checksum());
+        assert_eq!(
+            MappingIris::new("crm").keyed_row(
+                "t 1",
+                ("sheet", "Sheet/1".into()),
+                "00123"
+            ),
+            ResourceName(
+                "mapping/crm/table/t+1/sheet/Sheet%2F1/key/00123".into()
+            )
+            .iri()
+        );
+        assert_eq!(
+            MappingIris::new("crm").resource("region", "Europe"),
+            ResourceName("mapping/crm/resource/region/Europe".into()).iri()
+        );
         assert_eq!(name.uuid().get_version_num(), 8);
     }
 }

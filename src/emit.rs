@@ -6,10 +6,11 @@
 use {
     crate::{
         iri::{ColumnNumber, RowNumber, SourceIris, ViewIris, ViewNumber},
+        mapping::{SourceMapping, ViewMapping},
         null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
         suggest::{ColumnSuggester, Suggestion},
-        vocab::{raw, rdf, rdfs, xsd},
+        vocab::{prov, raw, rdf, rdfs, xsd},
     },
     oxrdf::{
         GraphNameRef,
@@ -20,7 +21,10 @@ use {
         QuadRef,
         TermRef,
     },
-    std::{collections::BTreeMap, sync::Arc},
+    std::{
+        collections::{BTreeMap, HashSet},
+        sync::Arc,
+    },
 };
 
 /// A shared IRI: cloning it is a reference-count bump, not an allocation.
@@ -65,11 +69,37 @@ impl From<Literal> for Object {
     fn from(l: Literal) -> Self { Self::Literal(l) }
 }
 
+/// The predicate of an emitted triple.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Predicate {
+    /// A vocabulary term; costs nothing to emit.
+    Static(NamedNodeRef<'static>),
+    /// A configured predicate (`--mapping`).
+    Node(Node),
+}
+
+impl Predicate {
+    pub fn as_ref(&self) -> NamedNodeRef<'_> {
+        match self {
+            Self::Static(n) => *n,
+            Self::Node(n) => n.as_ref().as_ref(),
+        }
+    }
+}
+
+impl From<NamedNodeRef<'static>> for Predicate {
+    fn from(n: NamedNodeRef<'static>) -> Self { Self::Static(n) }
+}
+
+impl From<&Node> for Predicate {
+    fn from(n: &Node) -> Self { Self::Node(Arc::clone(n)) }
+}
+
 /// One emitted triple; its graph is the batch's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Triple {
     pub subject:   Node,
-    pub predicate: NamedNodeRef<'static>,
+    pub predicate: Predicate,
     pub object:    Object,
 }
 
@@ -107,7 +137,7 @@ impl QuadBatch {
 fn quad_ref<'a>(t: &'a Triple, graph: Option<&'a NamedNode>) -> QuadRef<'a> {
     QuadRef::new(
         t.subject.as_ref().as_ref(),
-        t.predicate,
+        t.predicate.as_ref(),
         t.object.as_ref(),
         graph.map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into()),
     )
@@ -193,12 +223,22 @@ impl CellValue {
     }
 }
 
-/// Buffers the triples of one named graph and ships them in batches.
+/// Buffers the triples of one named graph, and optionally of a second,
+/// mapped graph (`--mapping`), and ships them in batches.
 #[derive(Debug)]
 pub struct GraphEmitter {
     graph:  Node,
     buffer: Vec<Triple>,
+    mapped: Option<MappedBuffer>,
     sender: QuadSender,
+}
+
+/// The mapped graph's buffer, and whether anything was emitted into it.
+#[derive(Debug)]
+struct MappedBuffer {
+    graph:  Node,
+    buffer: Vec<Triple>,
+    used:   bool,
 }
 
 impl GraphEmitter {
@@ -206,8 +246,46 @@ impl GraphEmitter {
         Self {
             graph: Arc::new(graph),
             buffer: Vec::with_capacity(BATCH_SIZE),
+            mapped: None,
             sender,
         }
+    }
+
+    /// Accept quads for the mapped graph `graph` too.
+    pub fn with_mapped_graph(mut self, graph: NamedNode) -> Self {
+        self.mapped = Some(MappedBuffer {
+            graph:  Arc::new(graph),
+            buffer: Vec::new(),
+            used:   false,
+        });
+        self
+    }
+
+    /// The mapped graph, if any quad was emitted into it.
+    pub fn used_mapped_graph(&self) -> Option<NamedNode> {
+        self.mapped
+            .as_ref()
+            .filter(|m| m.used)
+            .map(|m| m.graph.as_ref().clone())
+    }
+
+    /// A quad in the mapped graph.
+    ///
+    /// # Panics
+    /// Without [`Self::with_mapped_graph`].
+    pub fn mapped_quad(
+        &mut self,
+        s: impl Into<Node>,
+        p: impl Into<Predicate>,
+        o: impl Into<Object>,
+    ) {
+        let m = self.mapped.as_mut().expect("no mapped graph");
+        m.used = true;
+        m.buffer.push(Triple {
+            subject:   s.into(),
+            predicate: p.into(),
+            object:    o.into(),
+        });
     }
 
     pub fn quad(
@@ -218,17 +296,31 @@ impl GraphEmitter {
     ) {
         self.buffer.push(Triple {
             subject:   s.into(),
-            predicate: p,
+            predicate: p.into(),
             object:    o.into(),
         });
     }
 
-    pub fn is_full(&self) -> bool { self.buffer.len() >= BATCH_SIZE }
+    pub fn is_full(&self) -> bool { self.len() >= BATCH_SIZE }
 
-    fn take(&mut self) -> QuadBatch {
-        let triples =
-            std::mem::replace(&mut self.buffer, Vec::with_capacity(BATCH_SIZE));
-        QuadBatch::Triples { graph: Arc::clone(&self.graph), triples }
+    fn len(&self) -> usize {
+        self.buffer.len() + self.mapped.as_ref().map_or(0, |m| m.buffer.len())
+    }
+
+    /// The buffered batches: this graph's, then the mapped graph's.
+    fn take(&mut self) -> impl Iterator<Item = QuadBatch> + use<> {
+        let triples = std::mem::take(&mut self.buffer);
+        let main = (!triples.is_empty()).then(|| {
+            QuadBatch::Triples { graph: Arc::clone(&self.graph), triples }
+        });
+        let mapped = self.mapped.as_mut().and_then(|m| {
+            let triples = std::mem::take(&mut m.buffer);
+            (!triples.is_empty()).then(|| {
+                QuadBatch::Triples { graph: Arc::clone(&m.graph), triples }
+            })
+        });
+        self.buffer.reserve(BATCH_SIZE);
+        main.into_iter().chain(mapped)
     }
 
     /// Flush from a blocking (non-runtime) thread if the batch is full.
@@ -241,11 +333,10 @@ impl GraphEmitter {
     }
 
     pub fn flush_blocking(&mut self) -> Result<(), WriterGone> {
-        if self.buffer.is_empty() {
-            return Ok(());
+        for batch in self.take() {
+            self.sender.send(batch).map_err(|_| WriterGone)?;
         }
-        let batch = self.take();
-        self.sender.send(batch).map_err(|_| WriterGone)
+        Ok(())
     }
 
     pub async fn flush_if_full(&mut self) -> Result<(), WriterGone> {
@@ -257,11 +348,13 @@ impl GraphEmitter {
     }
 
     pub async fn flush(&mut self) -> Result<(), WriterGone> {
-        if self.buffer.is_empty() {
-            return Ok(());
+        for batch in self.take() {
+            self.sender
+                .send_async(batch)
+                .await
+                .map_err(|_| WriterGone)?;
         }
-        let batch = self.take();
-        self.sender.send_async(batch).await.map_err(|_| WriterGone)
+        Ok(())
     }
 }
 
@@ -283,6 +376,7 @@ pub struct SourceEmitter {
     profile: bool,
     header:  Header,
     nulls:   NullMarkers,
+    mapping: Option<SourceMapping>,
 }
 
 impl SourceEmitter {
@@ -293,7 +387,25 @@ impl SourceEmitter {
             profile: false,
             header: Header::FirstRow,
             nulls: NullMarkers::default(),
+            mapping: None,
         }
+    }
+
+    /// Apply the rules of a mapping file that match this source; their
+    /// mapped triples go to the source's mapped graph.
+    pub fn with_mapping(mut self, mapping: SourceMapping) -> Self {
+        if mapping.is_empty() {
+            return self;
+        }
+        let graph = self.iris.mapped_graph();
+        self.out = self.out.with_mapped_graph(graph);
+        self.mapping = Some(mapping);
+        self
+    }
+
+    /// Fail if a mapping rule for a named sheet found no such sheet.
+    pub fn finish_mapping(&self) -> anyhow::Result<()> {
+        self.mapping.as_ref().map_or(Ok(()), SourceMapping::finish)
     }
 
     /// Profile every column (`--profile`).
@@ -320,12 +432,17 @@ impl SourceEmitter {
 
     pub fn into_inner(self) -> GraphEmitter { self.out }
 
-    /// Start a view (worksheet, CSV body, table ...).
+    /// Start a view (worksheet, CSV body, table ...). Fails when mapping
+    /// rules for it are ambiguous.
     pub fn view(
         &mut self,
         number: ViewNumber,
         label: Option<&str>,
-    ) -> ViewEmitter<'_> {
+    ) -> anyhow::Result<ViewEmitter<'_>> {
+        let mapping = match &mut self.mapping {
+            Some(m) => m.view(number, label)?,
+            None => None,
+        };
         let iris = self.iris.view(number);
         let view: Node = Arc::new(iris.view());
         let source: Node = Arc::new(self.iris.source());
@@ -346,7 +463,7 @@ impl SourceEmitter {
             );
         }
         let profiles = self.profile.then(BTreeMap::new);
-        ViewEmitter {
+        Ok(ViewEmitter {
             iris,
             view,
             header: self.header,
@@ -357,7 +474,9 @@ impl SourceEmitter {
             profiles,
             suggesters: BTreeMap::new(),
             part: None,
-        }
+            mapping,
+            derived: HashSet::new(),
+        })
     }
 }
 
@@ -386,6 +505,10 @@ pub struct ViewEmitter<'a> {
     suggesters: BTreeMap<u32, ColumnSuggester>,
     /// The part file of a partitioned dataset now being read.
     part:       Option<Node>,
+    /// The mapping rule of this view (`--mapping`).
+    mapping:    Option<ViewMapping>,
+    /// Mapped columns whose predicate already links to its raw column.
+    derived:    HashSet<ColumnNumber>,
 }
 
 impl ViewEmitter<'_> {
@@ -608,8 +731,47 @@ impl ViewEmitter<'_> {
         }
     }
 
-    pub fn row(&mut self, number: RowNumber) {
-        let row = self.row_node(number);
+    /// Whether a mapping rule waits for [`Self::resolve_mapping`].
+    pub fn needs_mapping_resolved(&self) -> bool {
+        self.mapping.as_ref().is_some_and(|m| !m.is_resolved())
+    }
+
+    /// Resolve the view's mapping rule against its header text.
+    pub fn resolve_mapping(
+        &mut self,
+        headers: &BTreeMap<ColumnNumber, String>,
+    ) -> anyhow::Result<()> {
+        match &mut self.mapping {
+            Some(m) => m.resolve(headers),
+            None => Ok(()),
+        }
+    }
+
+    /// Check keys across spilled runs (`--mapping`), at the end of a view.
+    pub fn finish_mapping(&mut self) -> anyhow::Result<()> {
+        self.mapping.as_mut().map_or(Ok(()), ViewMapping::finish)
+    }
+
+    /// Start data row `number` (`physical`: its 1-based row in the
+    /// source), whose cells are `cells`. With a key rule the row's IRI is
+    /// minted from its key, which must be present, non-blank and unique.
+    pub fn row(
+        &mut self,
+        number: RowNumber,
+        physical: u64,
+        cells: &[(ColumnNumber, &CellValue)],
+    ) -> anyhow::Result<()> {
+        let keyed = match &mut self.mapping {
+            Some(m) => m.row_key(number, physical, cells)?,
+            None => None,
+        };
+        let row = match &keyed {
+            Some((_, node)) => {
+                self.row = Some((number, Arc::clone(node)));
+                Arc::clone(node)
+            },
+            None => self.row_node(number),
+        };
         let out = &mut *self.out;
         out.quad(row.clone(), rdf::TYPE, raw::ROW);
         out.quad(row.clone(), raw::IS_ROW_IN_VIEW, &self.view);
@@ -619,8 +781,16 @@ impl ViewEmitter<'_> {
             Literal::new_typed_literal(number.0.to_string(), xsd::INTEGER),
         );
         if let Some(part) = &self.part {
-            out.quad(row, raw::FROM_PART, part);
+            out.quad(row.clone(), raw::FROM_PART, part);
         }
+        if let Some((key, _)) = keyed {
+            out.quad(
+                row,
+                raw::ROW_KEY,
+                Literal::new_simple_literal(key.as_str()),
+            );
+        }
+        Ok(())
     }
 
     /// Record one cell. Columns beyond the header are declared on the fly
@@ -645,8 +815,8 @@ impl ViewEmitter<'_> {
             _ => raw::VALUE,
         };
         out.quad(value.clone(), rdf::TYPE, class);
-        out.quad(value.clone(), raw::VALUE_OF, row_node);
-        out.quad(value.clone(), raw::FOR_COLUMN, column_node);
+        out.quad(value.clone(), raw::VALUE_OF, &row_node);
+        out.quad(value.clone(), raw::FOR_COLUMN, &column_node);
         let literal = cell.literal();
         self.suggesters
             .entry(column.0)
@@ -663,10 +833,79 @@ impl ViewEmitter<'_> {
         }
         if let CellValue::Null { source_text: Some(t) } = cell {
             out.quad(
-                value,
+                value.clone(),
                 raw::SOURCE_TEXT,
                 Literal::new_simple_literal(t),
             );
+        }
+        if self.mapping.is_some() {
+            self.map_value(row_node, column, column_node, value, cell);
+        }
+    }
+
+    /// The configured extras of a value: its normalized text, and its
+    /// triple in the mapped graph.
+    fn map_value(
+        &mut self,
+        row: Node,
+        column: ColumnNumber,
+        column_node: Node,
+        value: Node,
+        cell: &CellValue,
+    ) {
+        let Some(mapping) = &mut self.mapping else {
+            return
+        };
+        let normalized = mapping.normalize(column, cell);
+        let out = &mut *self.out;
+        if let Some(n) = normalized {
+            out.quad(
+                value.clone(),
+                raw::NORMALIZED_VALUE,
+                Literal::new_simple_literal(n),
+            );
+        }
+        let Some(mapped) = mapping.mapped(column) else {
+            return
+        };
+        let predicate = Arc::clone(&mapped.predicate);
+        let scope = mapped.resource.clone();
+        if self.derived.insert(column) {
+            out.mapped_quad(
+                Arc::clone(&predicate),
+                prov::WAS_DERIVED_FROM,
+                column_node,
+            );
+        }
+        let text = match cell {
+            CellValue::Text(t) => Some(normalized.unwrap_or(t)),
+            _ => None,
+        };
+        match (scope, text) {
+            (Some(scope), Some(text)) => {
+                let (resource, new) = mapping.resource(&scope, text);
+                out.mapped_quad(row, &predicate, &resource);
+                if new {
+                    out.mapped_quad(
+                        resource.clone(),
+                        rdfs::LABEL,
+                        Literal::new_simple_literal(text),
+                    );
+                }
+                out.mapped_quad(resource, prov::WAS_DERIVED_FROM, value);
+            },
+            (_, Some(text)) => {
+                out.mapped_quad(
+                    row,
+                    &predicate,
+                    Literal::new_simple_literal(text),
+                );
+            },
+            (_, None) => {
+                if let Some(literal) = cell.literal() {
+                    out.mapped_quad(row, &predicate, literal);
+                }
+            },
         }
     }
 }
@@ -690,7 +929,7 @@ mod tests {
             iris.clone(),
             GraphEmitter::new(iris.graph(), tx),
         );
-        let mut v = src.view(ViewNumber(1), None);
+        let mut v = src.view(ViewNumber(1), None).unwrap();
         v.value(RowNumber(0), ColumnNumber(1), &CellValue::Null {
             source_text: Some("#N/A".into()),
         });

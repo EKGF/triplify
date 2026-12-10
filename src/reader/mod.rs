@@ -1,9 +1,14 @@
 //! Format readers. Each reader walks its input once, in physical order, and
 //! feeds cells into a [`TableBuilder`]; nothing is mapped or interpreted.
 
+mod arrow;
+mod avro;
 mod csv;
+mod mysql_dump;
+mod orc;
 mod parquet;
 mod pg_dump;
+mod ranged;
 mod spreadsheet;
 
 use {
@@ -22,9 +27,65 @@ use {
     tokio::io::AsyncRead,
 };
 
-/// Whether a local `.sql` file is a plain `pg_dump` file.
-pub fn pg_dump_looks_like(path: &std::path::Path) -> bool {
-    pg_dump::looks_like(path)
+/// The SQL dump formats a `.sql` file can be, told apart by the comment
+/// each dump tool writes in its first lines. Other `.sql` files, such as
+/// migrations and schemas, are not sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlDialect {
+    Postgres,
+    Mysql,
+}
+
+impl SqlDialect {
+    /// How many leading bytes [`Self::sniff`] looks at.
+    pub const HEAD_BYTES: u64 = 4096;
+
+    /// The dump format of a file starting with `head`, if any.
+    pub fn sniff(head: &[u8]) -> Option<Self> {
+        if pg_dump::has_signature(head) {
+            Some(Self::Postgres)
+        } else if mysql_dump::has_signature(head) {
+            Some(Self::Mysql)
+        } else {
+            None
+        }
+    }
+
+    /// The dump format of the local file at `path`, if any.
+    pub fn of_file(path: &std::path::Path) -> Option<Self> {
+        use std::io::Read as _;
+        let mut head = Vec::with_capacity(4096);
+        std::fs::File::open(path)
+            .and_then(|f| f.take(Self::HEAD_BYTES).read_to_end(&mut head))
+            .ok()?;
+        Self::sniff(&head)
+    }
+
+    /// The dump format of the S3 object at `url`, read from its first bytes.
+    pub async fn of_object(
+        store: &S3Store,
+        url: &S3Url,
+    ) -> anyhow::Result<Option<Self>> {
+        let meta = store.head(url).await?;
+        let end = meta.size.min(Self::HEAD_BYTES);
+        if end == 0 {
+            return Ok(None);
+        }
+        let head = store
+            .get(url, &meta, Some((0, end)))
+            .await?
+            .collect()
+            .await?
+            .into_bytes();
+        Ok(Self::sniff(&head))
+    }
+
+    pub fn kind(self) -> SourceKind {
+        match self {
+            Self::Postgres => SourceKind::PgDump,
+            Self::Mysql => SourceKind::MysqlDump,
+        }
+    }
 }
 
 /// Read `input` completely, emitting into `emitter`.
@@ -84,6 +145,42 @@ async fn read_file(
             let body = store.get(url, meta, None).await?.into_async_read();
             let body = Verified::new(body, source.digest());
             pg_dump::read(body, emitter).await
+        },
+        (SourceKind::MysqlDump, Origin::Local { path, .. }) => {
+            let file = tokio::fs::File::open(path).await?;
+            mysql_dump::read(file, emitter).await
+        },
+        (SourceKind::MysqlDump, Origin::S3 { url, meta }) => {
+            let body = store.get(url, meta, None).await?.into_async_read();
+            let body = Verified::new(body, source.digest());
+            mysql_dump::read(body, emitter).await
+        },
+        (SourceKind::Sql, _) => {
+            anyhow::bail!("{}: not a recognised SQL dump", source.display())
+        },
+        (SourceKind::Orc, Origin::Local { path, .. }) => {
+            let file = std::fs::File::open(path)
+                .with_context(|| format!("cannot open {}", path.display()))?;
+            orc::read(file, emitter).await
+        },
+        (SourceKind::Orc, Origin::S3 { url, meta }) => {
+            let ranges = ranged::S3Ranges::new(
+                Arc::clone(store),
+                url.clone(),
+                (**meta).clone(),
+            );
+            orc::read(ranges, emitter).await
+        },
+        (SourceKind::Avro, Origin::Local { path, .. }) => {
+            let file = std::fs::File::open(path)
+                .with_context(|| format!("cannot open {}", path.display()))?;
+            avro::read(std::io::BufReader::new(file), emitter).await
+        },
+        (SourceKind::Avro, Origin::S3 { url, meta }) => {
+            let body = store.get(url, meta, None).await?.into_async_read();
+            let body = Verified::new(body, source.digest());
+            let body = tokio_util::io::SyncIoBridge::new(body);
+            avro::read(std::io::BufReader::new(body), emitter).await
         },
         (
             SourceKind::Xlsx | SourceKind::Xls | SourceKind::Ods,
@@ -213,14 +310,26 @@ impl<R: AsyncRead + Unpin> AsyncRead for Verified<R> {
 
 /// Turns a row-major stream of `(physical row, physical column, cell)` into
 /// raw columns, rows and values. The first physical row seen is the header.
+///
+/// The cells of one row are buffered until the row ends, so that a key
+/// column (`--mapping`) can name the row before any of its values.
 pub(crate) struct TableBuilder<'v, 'e> {
     header_mode:     Header,
     view:            &'v mut ViewEmitter<'e>,
     header_row:      Option<u64>,
     header:          BTreeMap<u32, String>,
     header_done:     bool,
-    current_row:     Option<u64>,
+    /// The data row being buffered, with its 0-based physical row.
+    current_row:     Option<(RowNumber, u64)>,
+    cells:           Vec<PendingCell>,
     column_formulas: BTreeMap<u32, BTreeSet<R1C1>>,
+}
+
+/// A cell of the current row, not yet emitted.
+struct PendingCell {
+    column:  ColumnNumber,
+    cell:    CellValue,
+    formula: Option<(Formula, R1C1)>,
 }
 
 impl<'v, 'e> TableBuilder<'v, 'e> {
@@ -233,6 +342,7 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
             // Without a header row there is nothing to wait for.
             header_done: header == Header::Absent,
             current_row: None,
+            cells: Vec::new(),
             column_formulas: BTreeMap::new(),
         }
     }
@@ -240,8 +350,13 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
     pub fn view(&mut self) -> &mut ViewEmitter<'e> { self.view }
 
     /// `row` and `column` are 0-based physical positions.
-    pub fn cell(&mut self, row: u64, column: u32, cell: CellValue) {
-        self.put(row, column, cell, None);
+    pub fn cell(
+        &mut self,
+        row: u64,
+        column: u32,
+        cell: CellValue,
+    ) -> anyhow::Result<()> {
+        self.put(row, column, cell, None)
     }
 
     /// A cell computed by `formula`; `cached` is the value the workbook
@@ -252,9 +367,9 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
         column: u32,
         cached: Option<CellValue>,
         formula: Formula,
-    ) {
+    ) -> anyhow::Result<()> {
         let cell = cached.unwrap_or(CellValue::Null { source_text: None });
-        self.put(row, column, cell, Some(formula));
+        self.put(row, column, cell, Some(formula))
     }
 
     fn put(
@@ -263,7 +378,7 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
         column: u32,
         cell: CellValue,
         formula: Option<Formula>,
-    ) {
+    ) -> anyhow::Result<()> {
         // The first physical row seen: the header row, or data row 0.
         let first = *self.header_row.get_or_insert(row);
         let physical = (row, column);
@@ -274,35 +389,72 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
                     if row == first {
                         self.header.insert(column.0, cell.header_text());
                     }
-                    return;
+                    return Ok(());
                 }
                 self.finish_header();
                 RowNumber(row - first - 1)
             },
             Header::Absent => {
                 if row < first {
-                    return;
+                    return Ok(());
                 }
                 RowNumber(row - first)
             },
         };
         // Empty text and null markers are no value; a formula still is one.
         if formula.is_none() && self.view.is_absent(&cell) {
-            return;
+            return Ok(());
         }
-        if self.current_row != Some(row.0) {
-            self.current_row = Some(row.0);
-            self.view.row(row);
+        if self.current_row.map(|(r, _)| r) != Some(row) {
+            self.flush_row()?;
+            self.current_row = Some((row, physical.0));
         }
-        self.view.value(row, column, &cell);
-        if let Some(formula) = formula {
-            let r1c1 = formula.to_r1c1(physical.0, physical.1);
-            self.view.formula(row, column, &formula, &r1c1);
-            let forms = self.column_formulas.entry(column.0).or_default();
-            if forms.len() < 2 {
-                forms.insert(r1c1);
+        let formula = formula.map(|f| {
+            let r1c1 = f.to_r1c1(physical.0, physical.1);
+            (f, r1c1)
+        });
+        self.cells.push(PendingCell { column, cell, formula });
+        Ok(())
+    }
+
+    /// Switch to the next part of a partitioned dataset (or none). The
+    /// buffered row belongs to the previous part, so it is emitted first.
+    pub fn set_part(&mut self, part: Option<Node>) -> anyhow::Result<()> {
+        self.flush_row()?;
+        self.view.set_part(part);
+        Ok(())
+    }
+
+    /// Emit the buffered row.
+    fn flush_row(&mut self) -> anyhow::Result<()> {
+        let Some((row, physical)) = self.current_row.take() else {
+            return Ok(());
+        };
+        if self.view.needs_mapping_resolved() {
+            let headers = self
+                .header
+                .iter()
+                .map(|(c, h)| (ColumnNumber(*c), h.clone()))
+                .collect();
+            self.view.resolve_mapping(&headers)?;
+        }
+        let cells = std::mem::take(&mut self.cells);
+        {
+            let refs: Vec<(ColumnNumber, &CellValue)> =
+                cells.iter().map(|p| (p.column, &p.cell)).collect();
+            self.view.row(row, physical + 1, &refs)?;
+        }
+        for p in cells {
+            self.view.value(row, p.column, &p.cell);
+            if let Some((formula, r1c1)) = p.formula {
+                self.view.formula(row, p.column, &formula, &r1c1);
+                let forms = self.column_formulas.entry(p.column.0).or_default();
+                if forms.len() < 2 {
+                    forms.insert(r1c1);
+                }
             }
         }
+        Ok(())
     }
 
     fn finish_header(&mut self) {
@@ -319,14 +471,17 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
         }
     }
 
-    pub fn finish(mut self) {
+    pub fn finish(mut self) -> anyhow::Result<()> {
         self.finish_header();
+        self.flush_row()?;
+        self.view.finish_mapping()?;
         self.view.finish_profiles();
         for (column, forms) in std::mem::take(&mut self.column_formulas) {
             if let [single] = forms.into_iter().collect::<Vec<_>>().as_slice() {
                 self.view.column_formula(ColumnNumber(column), single);
             }
         }
+        Ok(())
     }
 }
 

@@ -16,7 +16,7 @@ use {
         lexical::decimal_lexical,
     },
     chrono::{NaiveDate, NaiveDateTime, NaiveTime},
-    std::{collections::HashMap, io::Read, path::Path},
+    std::collections::HashMap,
     tokio::io::{AsyncBufReadExt, AsyncRead, BufReader},
 };
 
@@ -26,16 +26,8 @@ const SIGNATURE: &str = "-- PostgreSQL database dump";
 /// How many leading lines may come before [`SIGNATURE`].
 const SIGNATURE_LINES: usize = 32;
 
-/// Whether the file at `path` is a plain `pg_dump` file, judged from its
-/// first lines. Other `.sql` files (migrations, schemas) are not sources.
-pub fn looks_like(path: &Path) -> bool {
-    let mut head = Vec::with_capacity(4096);
-    let read = std::fs::File::open(path)
-        .and_then(|f| f.take(4096).read_to_end(&mut head));
-    read.is_ok() && has_signature(&head)
-}
-
-fn has_signature(head: &[u8]) -> bool {
+/// Whether the first bytes of a file are those of a plain `pg_dump` file.
+pub fn has_signature(head: &[u8]) -> bool {
     String::from_utf8_lossy(head)
         .lines()
         .take(SIGNATURE_LINES)
@@ -235,7 +227,7 @@ pub async fn read(
         number += 1;
         let types = tables.types(&table, &columns);
         let label = unquote(&table);
-        let mut view = emitter.view(ViewNumber(number), Some(&label));
+        let mut view = emitter.view(ViewNumber(number), Some(&label))?;
         {
             let mut builder = TableBuilder::new(&mut view, Header::FirstRow);
             for (c, name) in columns.iter().enumerate() {
@@ -243,7 +235,7 @@ pub async fn read(
                     0,
                     u32::try_from(c)?,
                     CellValue::Text(name.clone()),
-                );
+                )?;
             }
             let mut row = 1u64;
             loop {
@@ -266,12 +258,12 @@ pub async fn read(
                             None => CellValue::Text(text),
                         }
                     };
-                    builder.cell(row, u32::try_from(c)?, cell);
+                    builder.cell(row, u32::try_from(c)?, cell)?;
                 }
                 row += 1;
                 builder.view().out().flush_if_full().await?;
             }
-            builder.finish();
+            builder.finish()?;
         }
         for (c, t) in types.iter().enumerate() {
             if let Some(t) = t {
