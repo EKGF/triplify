@@ -10,8 +10,8 @@ use {
     },
 };
 
-/// Turn every CSV/TSV/XLSX/XLS/ODS/Parquet/Avro/ORC file under the given paths or S3
-/// prefixes into raw RDF.
+/// Turn every CSV/TSV/XLSX/XLS/ODS/Parquet/Avro/ORC file under the given paths
+/// or S3 prefixes into raw RDF.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
