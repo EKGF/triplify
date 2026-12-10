@@ -32,8 +32,13 @@ pub enum SourceKind {
     Xls,
     Ods,
     Parquet,
+    /// A `.sql` file whose dialect is not yet known; see
+    /// [`crate::reader::SqlDialect`]. Never read as such.
+    Sql,
     /// A plain SQL `pg_dump` file.
     PgDump,
+    /// A MySQL `mysqldump` or MariaDB `mariadb-dump` file.
+    MysqlDump,
 }
 
 impl SourceKind {
@@ -57,7 +62,7 @@ impl SourceKind {
             "xls" => Self::Xls,
             "ods" => Self::Ods,
             "parquet" => Self::Parquet,
-            "sql" => Self::PgDump,
+            "sql" => Self::Sql,
             _ => return None,
         })
     }
@@ -73,7 +78,7 @@ impl SourceKind {
             Self::Xls => "application/vnd.ms-excel",
             Self::Ods => "application/vnd.oasis.opendocument.spreadsheet",
             Self::Parquet => "application/vnd.apache.parquet",
-            Self::PgDump => "application/sql",
+            Self::Sql | Self::PgDump | Self::MysqlDump => "application/sql",
         }
     }
 
@@ -84,7 +89,8 @@ impl SourceKind {
             Self::Xlsx => raw::XLSX_FILE,
             Self::Parquet => raw::PARQUET_FILE,
             Self::PgDump => raw::POSTGRES_DUMP_FILE,
-            Self::Xls | Self::Ods => raw::FILE,
+            Self::MysqlDump => raw::MYSQL_DUMP_FILE,
+            Self::Xls | Self::Ods | Self::Sql => raw::FILE,
         }
     }
 }

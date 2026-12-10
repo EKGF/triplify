@@ -2,6 +2,7 @@
 //! feeds cells into a [`TableBuilder`]; nothing is mapped or interpreted.
 
 mod csv;
+mod mysql_dump;
 mod parquet;
 mod pg_dump;
 mod spreadsheet;
@@ -22,9 +23,65 @@ use {
     tokio::io::AsyncRead,
 };
 
-/// Whether a local `.sql` file is a plain `pg_dump` file.
-pub fn pg_dump_looks_like(path: &std::path::Path) -> bool {
-    pg_dump::looks_like(path)
+/// The SQL dump formats a `.sql` file can be, told apart by the comment
+/// each dump tool writes in its first lines. Other `.sql` files, such as
+/// migrations and schemas, are not sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlDialect {
+    Postgres,
+    Mysql,
+}
+
+impl SqlDialect {
+    /// How many leading bytes [`Self::sniff`] looks at.
+    pub const HEAD_BYTES: u64 = 4096;
+
+    /// The dump format of a file starting with `head`, if any.
+    pub fn sniff(head: &[u8]) -> Option<Self> {
+        if pg_dump::has_signature(head) {
+            Some(Self::Postgres)
+        } else if mysql_dump::has_signature(head) {
+            Some(Self::Mysql)
+        } else {
+            None
+        }
+    }
+
+    /// The dump format of the local file at `path`, if any.
+    pub fn of_file(path: &std::path::Path) -> Option<Self> {
+        use std::io::Read as _;
+        let mut head = Vec::with_capacity(4096);
+        std::fs::File::open(path)
+            .and_then(|f| f.take(Self::HEAD_BYTES).read_to_end(&mut head))
+            .ok()?;
+        Self::sniff(&head)
+    }
+
+    /// The dump format of the S3 object at `url`, read from its first bytes.
+    pub async fn of_object(
+        store: &S3Store,
+        url: &S3Url,
+    ) -> anyhow::Result<Option<Self>> {
+        let meta = store.head(url).await?;
+        let end = meta.size.min(Self::HEAD_BYTES);
+        if end == 0 {
+            return Ok(None);
+        }
+        let head = store
+            .get(url, &meta, Some((0, end)))
+            .await?
+            .collect()
+            .await?
+            .into_bytes();
+        Ok(Self::sniff(&head))
+    }
+
+    pub fn kind(self) -> SourceKind {
+        match self {
+            Self::Postgres => SourceKind::PgDump,
+            Self::Mysql => SourceKind::MysqlDump,
+        }
+    }
 }
 
 /// Read `source` completely, emitting into `emitter`.
@@ -55,6 +112,18 @@ pub async fn read(
             let body = store.get(url, meta, None).await?.into_async_read();
             let body = Verified::new(body, source.digest());
             pg_dump::read(body, emitter).await
+        },
+        (SourceKind::MysqlDump, Origin::Local { path, .. }) => {
+            let file = tokio::fs::File::open(path).await?;
+            mysql_dump::read(file, emitter).await
+        },
+        (SourceKind::MysqlDump, Origin::S3 { url, meta }) => {
+            let body = store.get(url, meta, None).await?.into_async_read();
+            let body = Verified::new(body, source.digest());
+            mysql_dump::read(body, emitter).await
+        },
+        (SourceKind::Sql, _) => {
+            anyhow::bail!("{}: not a recognised SQL dump", source.display())
         },
         (SourceKind::Parquet, Origin::Local { path, .. }) => {
             let file = std::fs::File::open(path)
