@@ -23,6 +23,7 @@ pub mod raw {
         SOURCE_TEXT = "sourceText", COLUMN_NUMBER = "columnNumber",
         VIEW_ROW_NUMBER = "viewRowNumber", FILE_NAME = "fileName",
         CSV_FILE = "CsvFile", TSV_FILE = "TsvFile", PARQUET_FILE = "ParquetFile",
+        AVRO_FILE = "AvroFile", ORC_FILE = "OrcFile",
         POSTGRES_DUMP_FILE = "PostgresDumpFile",
         MYSQL_DUMP_FILE = "MysqlDumpFile", SOURCE_TYPE = "sourceType",
         VIEW_NUMBER = "viewNumber",
