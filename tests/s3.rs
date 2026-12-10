@@ -89,7 +89,10 @@ fn parquet_bytes() -> Vec<u8> { PARQUET.clone() }
 
 fn xlsx_bytes() -> Vec<u8> { XLSX.clone() }
 
-/// A fresh, versioned bucket with four sources under `in/`.
+const AVRO: &[u8] = include_bytes!("fixtures/arrow/orders.avro");
+const ORC: &[u8] = include_bytes!("fixtures/arrow/orders.orc");
+
+/// A fresh, versioned bucket with six sources under `in/`.
 async fn fixture(s3: &Client) -> String {
     let bucket = format!("triplify-test-{}", uuid::Uuid::new_v4());
     s3.create_bucket().bucket(&bucket).send().await.unwrap();
@@ -119,6 +122,9 @@ async fn fixture(s3: &Client) -> String {
         ("in/plain.csv", PLAIN.as_bytes().to_vec()),
         ("in/orders.parquet", parquet_bytes()),
         ("in/book.xlsx", xlsx_bytes()),
+        // Avro streams through one GET; ORC uses ranged GETs.
+        ("in/orders.avro", AVRO.to_vec()),
+        ("in/orders.orc", ORC.to_vec()),
         ("in/notes.txt", b"ignored".to_vec()),
     ] {
         s3.put_object()
@@ -213,7 +219,7 @@ async fn s3_prefix_to_s3_gzip_with_object_metadata() {
     .unwrap();
     assert_eq!(
         (summary.sources, summary.failed),
-        (4, 0),
+        (6, 0),
         "notes.txt is not a source"
     );
 
@@ -223,20 +229,24 @@ async fn s3_prefix_to_s3_gzip_with_object_metadata() {
             .filter(|q| q.predicate == p && q.object == o.into())
             .count()
     };
-    assert_eq!(count(rdf::TYPE, raw::S3_OBJECT), 4);
+    assert_eq!(count(rdf::TYPE, raw::S3_OBJECT), 6);
+    assert_eq!(count(rdf::TYPE, raw::AVRO_FILE), 1);
+    assert_eq!(count(rdf::TYPE, raw::ORC_FILE), 1);
     assert_eq!(strings(&ds, raw::S3_BUCKET), vec![
         bucket.clone();
-        4
+        6
     ]);
     assert_eq!(strings(&ds, raw::S3_KEY), [
         "in/book.xlsx",
+        "in/orders.avro",
+        "in/orders.orc",
         "in/orders.parquet",
         "in/people.csv",
         "in/plain.csv"
     ]);
     assert_eq!(
         strings(&ds, raw::S3_VERSION_ID).len(),
-        4,
+        6,
         "versioned bucket"
     );
     assert!(
@@ -248,7 +258,7 @@ async fn s3_prefix_to_s3_gzip_with_object_metadata() {
         1,
         "only people.csv has one"
     );
-    // Verbatim: the three objects uploaded without one default to binary.
+    // Verbatim: the five objects uploaded without one default to binary.
     let types = strings(&ds, raw::S3_CONTENT_TYPE);
     assert_eq!(
         types.iter().filter(|t| *t == "text/csv").count(),
@@ -271,8 +281,8 @@ async fn s3_prefix_to_s3_gzip_with_object_metadata() {
     ]);
 
     // people.csv was identified by S3's SHA-256 and read once: no git blob.
-    // The other three were fingerprinted by streaming them.
-    assert_eq!(strings(&ds, raw::GIT_BLOB).len(), 3);
+    // The other five were fingerprinted by streaming them.
+    assert_eq!(strings(&ds, raw::GIT_BLOB).len(), 5);
     assert!(strings(&ds, raw::LITERAL_VALUE).contains(&"00123".to_owned()));
 
     // Content-addressed: the same bytes read locally give the same data.
@@ -285,6 +295,8 @@ async fn s3_prefix_to_s3_gzip_with_object_metadata() {
     )
     .unwrap();
     std::fs::write(local.path().join("book.xlsx"), xlsx_bytes()).unwrap();
+    std::fs::write(local.path().join("orders.avro"), AVRO).unwrap();
+    std::fs::write(local.path().join("orders.orc"), ORC).unwrap();
     let out = local.path().join("local.nq");
     Triplify::new(
         [local.path().to_owned()],
@@ -320,7 +332,7 @@ async fn failed_run_publishes_nothing() {
     .run()
     .await
     .unwrap();
-    assert_eq!((summary.sources, summary.failed), (4, 1));
+    assert_eq!((summary.sources, summary.failed), (6, 1));
     let head = s3
         .head_object()
         .bucket(&bucket)
@@ -341,4 +353,52 @@ async fn failed_run_publishes_nothing() {
         uploads.uploads().is_empty(),
         "the aborted upload left no parts behind"
     );
+}
+
+#[tokio::test]
+async fn sql_objects_are_sources_only_when_their_header_is_a_dump() {
+    if !enabled() {
+        eprintln!("skipped: set TRIPLIFY_TEST_S3=1 and AWS_* to run");
+        return;
+    }
+    let s3 = client().await;
+    let bucket = format!("triplify-test-{}", uuid::Uuid::new_v4());
+    s3.create_bucket().bucket(&bucket).send().await.unwrap();
+    for (key, path) in [
+        (
+            "sql/db.sql",
+            "tests/fixtures/mysql_dump/mysql/db.sql",
+        ),
+        (
+            "sql/0001_init.sql",
+            "tests/fixtures/mysql_dump/mysql/0001_init.sql",
+        ),
+    ] {
+        s3.put_object()
+            .bucket(&bucket)
+            .key(key)
+            .body(ByteStream::from(std::fs::read(path).unwrap()))
+            .send()
+            .await
+            .unwrap();
+    }
+    let input: S3Url = format!("s3://{bucket}/sql/").parse().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("raw.nq");
+    let summary = Triplify::new(
+        [Location::S3(input)],
+        Output::file(file.clone(), false).unwrap(),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(
+        (summary.sources, summary.failed),
+        (1, 0),
+        "the migration is not a source"
+    );
+    let ds = load(&std::fs::read(&file).unwrap());
+    assert!(ds.iter().any(|q| {
+        q.predicate == rdf::TYPE && q.object == raw::MYSQL_DUMP_FILE.into()
+    }));
 }

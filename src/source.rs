@@ -32,14 +32,23 @@ pub enum SourceKind {
     Xls,
     Ods,
     Parquet,
+    /// An Apache Avro object container file.
+    Avro,
+    /// An Apache ORC file.
+    Orc,
+    /// A `.sql` file whose dialect is not yet known; see
+    /// [`crate::reader::SqlDialect`]. Never read as such.
+    Sql,
     /// A plain SQL `pg_dump` file.
     PgDump,
+    /// A MySQL `mysqldump` or MariaDB `mariadb-dump` file.
+    MysqlDump,
 }
 
 impl SourceKind {
     pub const EXTENSIONS: &[&str] = &[
         "csv", "tsv", "tab", "xlsx", "xlsm", "xlsb", "xls", "ods", "parquet",
-        "sql",
+        "avro", "orc", "sql",
     ];
 
     pub fn from_path(path: &Path) -> Option<Self> {
@@ -57,7 +66,9 @@ impl SourceKind {
             "xls" => Self::Xls,
             "ods" => Self::Ods,
             "parquet" => Self::Parquet,
-            "sql" => Self::PgDump,
+            "avro" => Self::Avro,
+            "orc" => Self::Orc,
+            "sql" => Self::Sql,
             _ => return None,
         })
     }
@@ -73,7 +84,9 @@ impl SourceKind {
             Self::Xls => "application/vnd.ms-excel",
             Self::Ods => "application/vnd.oasis.opendocument.spreadsheet",
             Self::Parquet => "application/vnd.apache.parquet",
-            Self::PgDump => "application/sql",
+            Self::Avro => "application/avro",
+            Self::Orc => "application/vnd.apache.orc",
+            Self::Sql | Self::PgDump | Self::MysqlDump => "application/sql",
         }
     }
 
@@ -83,8 +96,11 @@ impl SourceKind {
             Self::Tsv => raw::TSV_FILE,
             Self::Xlsx => raw::XLSX_FILE,
             Self::Parquet => raw::PARQUET_FILE,
+            Self::Avro => raw::AVRO_FILE,
+            Self::Orc => raw::ORC_FILE,
             Self::PgDump => raw::POSTGRES_DUMP_FILE,
-            Self::Xls | Self::Ods => raw::FILE,
+            Self::MysqlDump => raw::MYSQL_DUMP_FILE,
+            Self::Xls | Self::Ods | Self::Sql => raw::FILE,
         }
     }
 }

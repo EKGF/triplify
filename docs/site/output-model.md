@@ -57,6 +57,29 @@ its header, and the rows after it are data.
   - other types, such as text, `varchar`, arrays, JSON and enums, stay text, and
     so does a value its type cannot represent, such as `infinity`;
   - `\N` is the format's own null, so it becomes a `raw:NullValue`.
+- **A `mysqldump` file keeps its tables' types.** A MySQL or MariaDB dump
+  (`mysqldump`, `mariadb-dump`) is one `raw:MysqlDumpFile` with one view per
+  table that has `INSERT` statements, labelled with its table name. Extended
+  inserts and several `INSERT`s for one table all append to that table's view;
+  tables without rows have no view. The `INSERT` column list
+  (`--complete-insert`) or else the `CREATE TABLE` column order gives the
+  columns, and each column records its `CREATE TABLE` type verbatim as
+  `raw:sourceType` (`int unsigned`, `enum('a','b')`). Values are typed by that
+  declaration:
+  - integer types (`tinyint` to `bigint`, signed or unsigned, including
+    `tinyint(1)` booleans) and `year` become `xsd:integer`, `decimal`
+    `xsd:decimal`, and `float` and `double` `xsd:double`;
+  - `date`, `time` and `datetime` become `xsd:date`, `xsd:time` and a
+    zone-less `xsd:dateTime`; `timestamp` becomes a UTC `xsd:dateTime`
+    (`…Z`) when the dump sets `TIME_ZONE='+00:00'`, as `mysqldump` does by
+    default, and a zone-less one otherwise (`--skip-tz-utc`);
+  - `binary`, `varbinary`, the `blob` types and `bit` become `xsd:hexBinary`,
+    whether dumped as `_binary '…'`, `0x…` (`--hex-blob`) or a plain string;
+  - other types, such as `char`, `varchar`, `text`, `enum`, `set` and `json`,
+    stay text, and so does a value its type cannot represent, such as a
+    `0000-00-00` date, a `-838:59:59` time or an unsigned `bigint` beyond the
+    signed 64-bit range;
+  - SQL `NULL` becomes a `raw:NullValue`.
 - **Parquet keeps its schema.** A Parquet file is one `raw:ParquetFile` with one
   view. Its columns are the schema's top-level fields, which also serve as the
   header labels. The types map as follows:
@@ -69,6 +92,28 @@ its header, and the rows after it are data.
   - a Parquet null is an explicit source null, so it becomes a `raw:NullValue`;
   - nested lists, structs and maps are captured as their display text
     (`[x, y]`) until the raw model supports nesting.
+- **Avro and ORC keep their schema too.** An Avro object container file is one
+  `raw:AvroFile`, an ORC file one `raw:OrcFile`, each with one view whose
+  columns are the schema's top-level fields. Values map as for Parquet:
+
+  | Avro | ORC | Literal |
+  | --- | --- | --- |
+  | `int`, `long` | `tinyint` … `bigint` | `xsd:integer` |
+  | `float`, `double` | `float`, `double` | `xsd:double` |
+  | `decimal` (bytes or fixed) | `decimal` | `xsd:decimal`, with its scale |
+  | `boolean` | `boolean` | `xsd:boolean` |
+  | `string`, `enum` symbol | `string`, `varchar`, `char` | `xsd:string` |
+  | `uuid` | | `xsd:string`, hyphenated |
+  | `bytes`, `fixed` | `binary` | `xsd:hexBinary` |
+  | `date` | `date` | `xsd:date` |
+  | `time-millis`, `time-micros` | | `xsd:time` |
+  | `timestamp-millis`, `-micros`, `-nanos` | `timestamp with local time zone` | UTC `xsd:dateTime` (`…Z`) |
+  | `local-timestamp-*` | `timestamp` | zone-less `xsd:dateTime` |
+  | `null` (a union's null branch) | null | `raw:NullValue` |
+  | other unions | `uniontype` | the selected branch's value, typed as above |
+  | `array`, `map`, `record` | `list`, `map`, `struct` | display text, until the raw model supports nesting |
+
+  Avro `duration` is captured as display text.
 - **Empty text and null markers are no value.** See
   [below](#empty-text-and-null-markers).
 - **Header rows are labels.** The first row of a CSV/TSV file or worksheet

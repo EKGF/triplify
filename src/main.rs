@@ -11,8 +11,8 @@ use {
     },
 };
 
-/// Turn every CSV/TSV/XLSX/XLS/ODS/Parquet file under the given paths or S3
-/// prefixes into raw RDF.
+/// Turn every CSV/TSV/XLSX/XLS/ODS/Parquet/Avro/ORC file under the given paths
+/// or S3 prefixes into raw RDF.
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Cli {
@@ -38,7 +38,8 @@ struct Cli {
     profile: bool,
 
     /// CSV/TSV files and worksheets have no header row: the first row is
-    /// data and columns get no labels. Parquet always uses its schema.
+    /// data and columns get no labels. Parquet, Avro and ORC always use
+    /// their schema.
     #[arg(long)]
     no_header: bool,
 

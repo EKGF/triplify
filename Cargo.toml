@@ -15,6 +15,7 @@ default = ["standalone"]
 # disable this feature while retaining the metadata API and structured quads.
 standalone = [
     "dep:arrow-array",
+    "dep:arrow-avro",
     "dep:arrow-cast",
     "dep:arrow-schema",
     "dep:async-compression",
@@ -31,6 +32,8 @@ standalone = [
     "dep:gix",
     "dep:gzp",
     "dep:ignore",
+    "dep:orc-rust",
+    "dep:orc-arrow",
     "dep:oxrdfio",
     "dep:parquet",
     "dep:tokio-stream",
@@ -63,9 +66,10 @@ disabled-strategies = ["quick-install", "compile"]
 
 [dependencies]
 anyhow = "1"
-arrow-array = { version = "60.1", optional = true }
-arrow-cast = { version = "60.1", optional = true }
-arrow-schema = { version = "60.1", optional = true }
+arrow-array = { version = "60.2", features = ["ffi"], optional = true }
+arrow-avro = { version = "60.2", default-features = false, features = ["deflate", "snappy", "zstd", "bzip2"], optional = true }
+arrow-cast = { version = "60.2", optional = true }
+arrow-schema = { version = "60.2", optional = true }
 async-compression = { version = "0.4.52", features = ["tokio", "gzip"], optional = true }
 aws-config = { version = "1.13", features = ["behavior-version-latest"], optional = true }
 aws-sdk-s3 = { version = "1.161", optional = true }
@@ -86,9 +90,13 @@ gzp = { version = "2.0.4", default-features = false, features = ["deflate_zlib_n
 hex = "0.4"
 ignore = { version = "0.4.34", optional = true }
 itoa = "1.0.18"
+# orc-rust 0.9 is built on arrow 59; its batches cross to arrow 60 through
+# the Arrow C stream interface until it moves to arrow 60.
+orc-arrow = { package = "arrow", version = "59", default-features = false, features = ["ffi"], optional = true }
+orc-rust = { version = "0.9", default-features = false, optional = true }
 oxrdf = "0.3.2"
 oxrdfio = { version = "0.2.7", features = ["async-tokio"], optional = true }
-parquet = { version = "60.1", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "flate2-rust_backend", "brotli"], optional = true }
+parquet = { version = "60.2", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "flate2-rust_backend", "brotli"], optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 sha1 = "0.11"
 sha2 = "0.11"
@@ -106,6 +114,6 @@ uuid = { version = "1.29.3", features = ["v7", "v8"] }
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
 arrow-array = "60.1"
-parquet = { version = "60.1", default-features = false, features = ["arrow"] }
+parquet = { version = "60.2", default-features = false, features = ["arrow"] }
 rust_xlsxwriter = { version = "0.102.0", features = ["constant_memory"] }
 uuid = { version = "1.29.3", features = ["v4"] }
