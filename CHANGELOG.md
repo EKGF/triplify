@@ -4,6 +4,15 @@
 
 ### Features
 
+- **Partitioned datasets.** A directory of Parquet, CSV or TSV part files
+  written by Spark or Hive (`part-*` files, `key=value` partition
+  directories, `_SUCCESS` and `.crc` files ignored), locally or under an S3
+  prefix, is one `raw:PartitionedDataset` with one view. Each part keeps
+  its own file description, checksum and git or S3 metadata, with
+  `raw:partNumber`, `raw:partPath` and its Hive partitions as
+  `raw:HivePartition`s; every row names its part with `raw:fromPart`. Parts
+  are read in path order. Mixed formats, differing partition keys, Parquet
+  schemas or CSV headers fail the dataset, naming the part.
 - **Opt-in mapping file (`--mapping <FILE>`).** A TOML file with rules per
   table (file glob, optional worksheet), columns selected by header text or
   one-based position. Without it, capture is unchanged.

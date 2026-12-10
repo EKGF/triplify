@@ -3,7 +3,7 @@
 use {
     crate::{
         emit::{GraphEmitter, Node},
-        iri::{ContentDigest, SourceIris},
+        iri::{ContentDigest, FileIris},
         vocab::{dcat, dcterms, prov, raw, rdf, spdx, xsd},
     },
     oxrdf::{Literal, NamedNode},
@@ -73,6 +73,11 @@ impl SourceKind {
         })
     }
 
+    /// Whether parts of this format can form a partitioned dataset.
+    pub fn is_partitionable(self) -> bool {
+        matches!(self, Self::Csv | Self::Tsv | Self::Parquet)
+    }
+
     pub fn media_type(self) -> &'static str {
         match self {
             Self::Csv => "text/csv",
@@ -131,6 +136,78 @@ pub struct Source {
     /// Git blob id of the content; absent when the digest came from S3's
     /// stored checksum and the content was not read for fingerprinting.
     git_blob: Option<String>,
+}
+
+#[cfg(feature = "standalone")]
+/// What one candidate becomes once fingerprinted: a single file or a
+/// partitioned dataset of part files. Either is one source with one graph.
+#[derive(Debug, Clone)]
+pub enum Input {
+    File(Source),
+    Dataset(crate::partition::PartitionedDataset),
+}
+
+#[cfg(feature = "standalone")]
+impl Input {
+    /// Fingerprint a walker candidate.
+    pub async fn open(
+        candidate: crate::walk::Candidate,
+        store: &S3Store,
+    ) -> anyhow::Result<Self> {
+        use crate::{partition::PartitionedDataset, walk::Candidate};
+        Ok(match candidate {
+            Candidate::File { location, kind } => {
+                Self::File(Source::open(location, kind, store).await?)
+            },
+            Candidate::Dataset(d) => {
+                Self::Dataset(PartitionedDataset::open(d, store).await?)
+            },
+        })
+    }
+
+    /// The identity its IRIs are minted from.
+    pub fn digest(&self) -> ContentDigest {
+        match self {
+            Self::File(s) => s.digest(),
+            Self::Dataset(d) => d.digest(),
+        }
+    }
+
+    /// For logs.
+    pub fn display(&self) -> String {
+        match self {
+            Self::File(s) => s.display(),
+            Self::Dataset(d) => d.display(),
+        }
+    }
+
+    /// The name `--mapping` file patterns match: a file's name, or a
+    /// partitioned dataset's directory name.
+    pub fn file_name(&self) -> Option<String> {
+        match self {
+            Self::File(s) => s.file_name(),
+            Self::Dataset(d) => {
+                d.display()
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+            },
+        }
+    }
+
+    /// Emit the source's own description.
+    pub fn describe(
+        &self,
+        iris: &crate::iri::SourceIris,
+        out: &mut GraphEmitter,
+    ) {
+        match self {
+            Self::File(s) => s.describe(iris, out),
+            Self::Dataset(d) => d.describe(iris, out),
+        }
+    }
 }
 
 /// SHA-256 and git blob SHA-1 over one pass of the content.
@@ -259,8 +336,9 @@ impl Source {
         }
     }
 
-    /// Emit the `raw:File` / `dcat:Distribution` description of this source.
-    pub fn describe(&self, iris: &SourceIris, out: &mut GraphEmitter) {
+    /// Emit the `raw:File` / `dcat:Distribution` description of this file,
+    /// as the whole source or as one part of a partitioned dataset.
+    pub fn describe(&self, iris: &impl FileIris, out: &mut GraphEmitter) {
         let (name, location, modified) = match &self.origin {
             Origin::Local { path, modified, .. } => {
                 (
@@ -278,7 +356,7 @@ impl Source {
             },
         };
         let location = location.and_then(|iri| NamedNode::new(iri).ok());
-        let s: Node = Arc::new(iris.source());
+        let s: Node = Arc::new(iris.file());
         FileDescription {
             kind: self.kind,
             size: self.size,
@@ -316,7 +394,7 @@ impl FileDescription<'_> {
     pub(crate) fn emit(
         &self,
         s: &Node,
-        iris: &SourceIris,
+        iris: &impl FileIris,
         out: &mut GraphEmitter,
     ) {
         out.quad(s.clone(), rdf::TYPE, self.kind.class());
@@ -389,7 +467,7 @@ fn describe_s3(
     s: &Node,
     url: &S3Url,
     m: &S3ObjectMeta,
-    iris: &SourceIris,
+    iris: &impl FileIris,
     out: &mut GraphEmitter,
 ) {
     out.quad(s.clone(), rdf::TYPE, raw::S3_OBJECT);

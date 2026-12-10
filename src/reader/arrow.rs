@@ -11,7 +11,7 @@
 use {
     super::TableBuilder,
     crate::{
-        emit::{CellValue, Header, SourceEmitter},
+        emit::{CellValue, Header, Node, SourceEmitter},
         iri::ViewNumber,
     },
     anyhow::Context,
@@ -51,6 +51,7 @@ use {
     arrow_cast::display::{ArrayFormatter, FormatOptions},
     arrow_schema::{DataType, Field, SchemaRef, TimeUnit},
     chrono::{NaiveDateTime, TimeZone, Utc},
+    std::sync::Arc,
 };
 
 /// Rows per decoded batch for every Arrow-based reader.
@@ -64,7 +65,7 @@ pub struct RecordBatches<I> {
 }
 
 impl<I> RecordBatches<I>
-where I: Iterator<Item = anyhow::Result<RecordBatch>>
+where I: Iterator<Item = anyhow::Result<RecordBatch>> + 'static
 {
     pub fn new(schema: SchemaRef, batches: I) -> Self {
         Self { schema, batches }
@@ -73,25 +74,89 @@ where I: Iterator<Item = anyhow::Result<RecordBatch>>
     /// Emit the view, its header and every row. Runs on a blocking thread.
     pub fn emit_into(
         self,
-        mut emitter: SourceEmitter,
+        emitter: SourceEmitter,
     ) -> anyhow::Result<SourceEmitter> {
-        {
-            let mut view = emitter.view(ViewNumber(1), None)?;
-            let mut table = TableBuilder::new(&mut view, Header::FirstRow);
-            for (c, field) in self.schema.fields().iter().enumerate() {
-                table.cell(
-                    0,
-                    u32::try_from(c)?,
-                    CellValue::Text(field.name().clone()),
-                )?;
+        let part = PartBatches {
+            node:    None,
+            label:   String::new(),
+            schema:  self.schema,
+            batches: Box::new(self.batches) as Batches,
+        };
+        emit_parts(std::iter::once(Ok(part)), emitter)
+    }
+}
+
+/// Record batches of any reader.
+pub type Batches = Box<dyn Iterator<Item = anyhow::Result<RecordBatch>>>;
+
+/// One part of a view: a file on its own, or one part file of a
+/// partitioned dataset (`node`), with the label errors name it by.
+pub struct PartBatches {
+    pub node:    Option<Node>,
+    pub label:   String,
+    pub schema:  SchemaRef,
+    pub batches: Batches,
+}
+
+/// The field names and types of a schema; nullability may differ between
+/// the parts of one dataset.
+fn shape(schema: &SchemaRef) -> Vec<String> {
+    schema
+        .fields()
+        .iter()
+        .map(|f| format!("{}: {}", f.name(), f.data_type()))
+        .collect()
+}
+
+/// Emit one view from parts read in order: the first part's schema is the
+/// header, and every later part must have the same field names and types.
+/// Rows of a dataset part record it (`raw:fromPart`). Runs on a blocking
+/// thread.
+pub fn emit_parts(
+    parts: impl Iterator<Item = anyhow::Result<PartBatches>>,
+    mut emitter: SourceEmitter,
+) -> anyhow::Result<SourceEmitter> {
+    {
+        let mut view = emitter.view(ViewNumber(1), None)?;
+        let mut table = TableBuilder::new(&mut view, Header::FirstRow);
+        let mut first: Option<SchemaRef> = None;
+        let mut row: u64 = 1;
+        for part in parts {
+            let part = part?;
+            match &first {
+                None => {
+                    for (c, field) in part.schema.fields().iter().enumerate() {
+                        table.cell(
+                            0,
+                            u32::try_from(c)?,
+                            CellValue::Text(field.name().clone()),
+                        )?;
+                    }
+                    first = Some(Arc::clone(&part.schema));
+                },
+                Some(first) => {
+                    let (want, got) = (shape(first), shape(&part.schema));
+                    anyhow::ensure!(
+                        want == got,
+                        "{}: schema {got:?} differs from the first part's \
+                         {want:?}",
+                        part.label
+                    );
+                },
             }
-            let mut row: u64 = 1;
-            for batch in self.batches {
-                let batch = batch?;
+            table.set_part(part.node.clone())?;
+            for batch in part.batches {
+                let batch = batch.map_err(|e| {
+                    if part.label.is_empty() {
+                        e
+                    } else {
+                        e.context(part.label.clone())
+                    }
+                })?;
                 let columns = batch
                     .columns()
                     .iter()
-                    .zip(self.schema.fields())
+                    .zip(part.schema.fields())
                     .map(|(array, field)| Column::new(array, field))
                     .collect::<anyhow::Result<Vec<_>>>()?;
                 for i in 0..batch.num_rows() {
@@ -102,15 +167,16 @@ where I: Iterator<Item = anyhow::Result<RecordBatch>>
                     table.view().out().flush_if_full_blocking()?;
                 }
             }
-            table.finish()?;
-            let mut pending = view.take_suggestions();
-            while view.emit_suggestions(&mut pending) {
-                view.out().flush_if_full_blocking()?;
-            }
         }
-        emitter.out().flush_blocking()?;
-        Ok(emitter)
+        table.set_part(None)?;
+        table.finish()?;
+        let mut pending = view.take_suggestions();
+        while view.emit_suggestions(&mut pending) {
+            view.out().flush_if_full_blocking()?;
+        }
     }
+    emitter.out().flush_blocking()?;
+    Ok(emitter)
 }
 
 /// One Arrow column, normalised (dictionaries decoded) for cell access.

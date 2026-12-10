@@ -9,7 +9,7 @@ use {
         mapping::Mapping,
         null::NullMarkers,
         s3::S3Store,
-        source::Source,
+        source::Input,
         vocab::{dcat, prov, rdf, xsd},
         walk::{Candidate, Walker},
         writer::Output,
@@ -192,7 +192,7 @@ impl Triplify {
         tx: QuadSender,
         seen: Arc<Mutex<HashSet<ContentDigest>>>,
     ) -> Outcome {
-        let path = candidate.location.clone();
+        let path = candidate.to_string();
         match self.triplify_inner(candidate, tx, seen).await {
             Ok(Some(done)) => {
                 info!("triplified {path}");
@@ -212,9 +212,7 @@ impl Triplify {
         tx: QuadSender,
         seen: Arc<Mutex<HashSet<ContentDigest>>>,
     ) -> anyhow::Result<Option<Produced>> {
-        let source =
-            Source::open(candidate.location, candidate.kind, &self.store)
-                .await?;
+        let source = Input::open(candidate, &self.store).await?;
         let fresh = seen
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned"))?

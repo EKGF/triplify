@@ -1,27 +1,67 @@
-//! Apache Parquet: one view per file, captured through Arrow (see
-//! [`super::arrow`]). Values keep the datatypes Parquet's physical and
-//! logical types define. Local files and S3 objects (ranged GETs, see
-//! [`super::ranged`]) are both read through `ChunkReader`.
+//! Apache Parquet: one view per file or partitioned dataset, captured
+//! through Arrow (see [`super::arrow`]). Values keep the datatypes
+//! Parquet's physical and logical types define. The parts of a partitioned
+//! dataset are read in order into the same view and must share the first
+//! part's field names and types. Local files and S3 objects (ranged GETs,
+//! see [`super::ranged`]) are both read through `ChunkReader`.
 
 use {
-    super::arrow::{BATCH_ROWS, RecordBatches},
-    crate::emit::SourceEmitter,
+    super::{
+        PartInput,
+        arrow::{BATCH_ROWS, Batches, PartBatches, emit_parts},
+        ranged::S3Ranges,
+    },
+    crate::{emit::SourceEmitter, s3::S3Store, source::Origin},
+    anyhow::Context,
     parquet::{
         arrow::arrow_reader::ParquetRecordBatchReaderBuilder,
         file::reader::ChunkReader,
     },
+    std::sync::Arc,
 };
 
-pub async fn read<T: ChunkReader + 'static>(
-    input: T,
+/// Read Parquet parts, in order, into one view. A single file is one part.
+pub async fn read(
+    parts: Vec<PartInput>,
+    store: Arc<S3Store>,
     emitter: SourceEmitter,
 ) -> anyhow::Result<SourceEmitter> {
     tokio::task::spawn_blocking(move || {
-        let reader = ParquetRecordBatchReaderBuilder::try_new(input)?
-            .with_batch_size(BATCH_ROWS)
-            .build()?;
-        let schema = arrow_array::RecordBatchReader::schema(&reader);
-        RecordBatches::new(schema, reader.map(|b| Ok(b?))).emit_into(emitter)
+        let batches = parts.iter().map(|part| open(part, &store));
+        emit_parts(batches, emitter)
     })
     .await?
+}
+
+/// One part's schema and record batches.
+fn open(part: &PartInput, store: &Arc<S3Store>) -> anyhow::Result<PartBatches> {
+    match part.source().origin() {
+        Origin::Local { path, .. } => {
+            let file = std::fs::File::open(path)
+                .with_context(|| format!("cannot open {}", path.display()))?;
+            batches(file, part)
+        },
+        Origin::S3 { url, meta } => {
+            let ranges =
+                S3Ranges::new(Arc::clone(store), url.clone(), (**meta).clone());
+            batches(ranges, part)
+        },
+    }
+}
+
+fn batches<T: ChunkReader + 'static>(
+    input: T,
+    part: &PartInput,
+) -> anyhow::Result<PartBatches> {
+    let reader = ParquetRecordBatchReaderBuilder::try_new(input)
+        .with_context(|| part.label())?
+        .with_batch_size(BATCH_ROWS)
+        .build()?;
+    let schema = arrow_array::RecordBatchReader::schema(&reader);
+    Ok(PartBatches {
+        node: part.node(),
+        label: part.label(),
+        schema,
+        batches: Box::new(reader.map(|b| Ok(b?))) as Batches,
+    })
 }

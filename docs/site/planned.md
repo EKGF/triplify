@@ -16,8 +16,6 @@ These are plans, not current features.
 - **JSON Lines**, for NoSQL and API dumps. This first needs a raw model for
   nested records.
 - **Direct JDBC/ODBC table dumps.** Full table scans only, no views.
-- **Partitioned datasets.** A directory of Parquet or CSV parts captured as one
-  view.
 
 ## Modelling
 
