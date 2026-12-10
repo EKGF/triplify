@@ -2,7 +2,7 @@
 title: "Output model"
 description: "What triplify emits: one named graph per source with the EKGF Raw Data Ontology, DCAT distribution metadata, SPDX SHA-256 checksums, Git origin, a PROV run graph, and recomputable urn:uuid identifiers."
 permalink: /output-model/
-nav_order: 4
+nav_order: 5
 grapharch:
   subject: urn:triplify:website:page:output-model
 ---
@@ -39,7 +39,7 @@ its header, and the rows after it are data.
 
 ## Partitioned datasets
 
-A [partitioned dataset](../usage/#partitioned-datasets) is one source and one
+A [partitioned dataset](../formats/#partitioned-datasets) is one source and one
 graph, with one view holding the rows of every part in part order:
 
 | Structure | Raw RDF |

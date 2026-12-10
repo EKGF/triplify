@@ -15,7 +15,8 @@ triplify ./dumps -o raw.nq.gz
 ```
 
 Triplify walks the given files, directories and S3 prefixes, honouring `.gitignore`, and
-captures every CSV, TSV, spreadsheet, Parquet, Avro, ORC, `pg_dump` and `mysqldump` table it can read as RDF, following the
+captures every CSV, TSV, spreadsheet, Parquet, Avro, ORC, `pg_dump` and `mysqldump` table it can read as RDF (see
+[Input formats](https://ekgf.github.io/triplify/formats/)), following the
 [EKGF Raw Data Ontology](https://ekgf.github.io/ekg-ontologies/spec/main/ekg-raw/index.html).
 Each source gets its own named graph, with a DCAT distribution, an SPDX SHA-256
 checksum, its Git origin and a PROV activity for the run.

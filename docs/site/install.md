@@ -161,6 +161,7 @@ For repeatable builds, pin the same released version in every environment:
 triplify ./data -o raw.nq.gz
 ```
 
-See [Usage](usage.md) for input formats and command-line options.
+See [Input formats](formats.md) for what Triplify reads, and [Usage](usage.md)
+for its command-line options.
 For source builds and wheel packaging, see
 [Contributing](contributing.md#build-from-source).

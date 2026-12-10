@@ -2,7 +2,7 @@
 title: "Usage"
 description: "Command-line reference for triplify: input paths, output formats chosen by file name, gzip compression, RDFC-1.0 canonical output and column profiles."
 permalink: /usage/
-nav_order: 3
+nav_order: 4
 grapharch:
   subject: urn:triplify:website:page:usage
 ---
@@ -44,75 +44,9 @@ directory. Directories are walked in parallel. The walk honours `.gitignore`,
 `.git/info/exclude` and your global Git excludes, and skips hidden files and
 directories.
 
-Files are selected by extension, ignoring case:
-
-| Extension | Read as |
-| --- | --- |
-| `.csv` | comma-separated text |
-| `.tsv`, `.tab` | tab-separated text |
-| `.xlsx`, `.xlsm`, `.xlsb` | Excel workbook |
-| `.xls` | Excel 97-2003 workbook |
-| `.ods` | OpenDocument spreadsheet |
-| `.parquet` | Apache Parquet |
-| `.avro` | Apache Avro object container file |
-| `.orc` | Apache ORC |
-| `.sql` | PostgreSQL plain dump (`pg_dump`) or MySQL/MariaDB dump (`mysqldump`, `mariadb-dump`), recognised by its header |
-
-`.sql` files that are not `pg_dump`, `mysqldump` or `mariadb-dump` output,
-such as migrations, are skipped; for S3 objects the header is read with a
-ranged request.
-Convert a custom-format dump (`pg_dump -Fc`) first with
-`pg_restore -f dump.sql dump.pgdump`. Other files are ignored, and so are Excel lock files such as `~$Book.xlsx`.
-XLSX worksheets are read cell by cell, as a stream. Parquet files are read in
-batches of record rows, and every compression codec is supported (Snappy, Zstd,
-LZ4, Gzip, Brotli). Avro and ORC files are read in the same Arrow batches.
-Avro supports the null, deflate, Snappy, Zstandard and bzip2 codecs (not xz);
-ORC supports every codec (Zlib, Snappy, LZO, LZ4, Zstd).
-
-### Partitioned datasets
-
-A directory that Spark, Hive or a similar engine wrote as one table is
-captured as one source with one view, not one source per part file. A
-directory is such a *partitioned dataset* when everything tabular below it
-follows that layout, and nothing else does:
-
-- files directly inside it are named `part-*` (`part-00000.parquet`,
-  `part-00000-<uuid>-c000.csv`);
-- subdirectories are Hive partitions named `key=value`
-  (`year=2026/month=12/`), and the files inside them may have any name;
-- all parts are Parquet, or all CSV, or all TSV;
-- names starting with `_` or `.` are writer bookkeeping and are ignored
-  (`_SUCCESS`, `_temporary/`, `.part-00000.parquet.crc`), and so are files
-  without a supported extension.
-
-```text
-orders/                      one source, one view
-  _SUCCESS
-  part-00000.snappy.parquet
-  part-00001.snappy.parquet
-events/                      one source, one view
-  year=2025/month=12/part-0.csv
-  year=2026/month=1/part-0.csv
-```
-
-Any other tabular file or directory below it, such as `orders/notes.csv` or
-an `orders/archive/` directory, means the directory is not a dataset: its
-files are captured one by one, as usual. Nothing is merged by guesswork.
-
-Parts are read in the order of their path below the dataset directory, so
-row numbers are deterministic. The parts must agree, and triplify fails the
-dataset, naming the offending part, when they don't:
-
-- all parts must be one format;
-- all parts must have the same partition keys, in the same order;
-- Parquet parts must have the first part's field names and types, in order
-  (nullability may differ);
-- with a header row, CSV and TSV parts must repeat the first part's header
-  exactly. It names the columns once; it is not data.
-
-The same rule applies to S3 prefixes: a prefix listing is split into
-datasets and single objects the same way. See
-[partitioned datasets](../output-model/#partitioned-datasets) for the output.
+Files are selected by extension, ignoring case. See
+[Input formats](formats.md) for every supported format, how each is detected
+and how its values are typed, and for partitioned datasets.
 
 ### Header rows
 
