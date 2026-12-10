@@ -17,6 +17,13 @@
   nested records, arrays and maps are display text for now. ORC objects in S3
   are read with ranged GETs, Avro objects stream. Parquet, Avro and ORC share
   one Arrow-to-cell conversion.
+- **MySQL `mysqldump` and MariaDB `mariadb-dump` files.** A dump (`.sql` with
+  the `-- MySQL dump` or `-- MariaDB dump` header) is one
+  `raw:MysqlDumpFile` with a view per table's `INSERT` statements, parsed as
+  they stream. Values are typed by the table's `CREATE TABLE` column types,
+  each column records its declared type as `raw:sourceType`, `NULL` is a
+  `raw:NullValue`, and values such as zero dates stay text. `.sql` S3 objects
+  are recognised by a ranged read of their header.
 
 ## 0.3.1 (2026-12-07)
 

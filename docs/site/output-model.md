@@ -56,6 +56,29 @@ its header, and the rows after it are data.
   - other types, such as text, `varchar`, arrays, JSON and enums, stay text, and
     so does a value its type cannot represent, such as `infinity`;
   - `\N` is the format's own null, so it becomes a `raw:NullValue`.
+- **A `mysqldump` file keeps its tables' types.** A MySQL or MariaDB dump
+  (`mysqldump`, `mariadb-dump`) is one `raw:MysqlDumpFile` with one view per
+  table that has `INSERT` statements, labelled with its table name. Extended
+  inserts and several `INSERT`s for one table all append to that table's view;
+  tables without rows have no view. The `INSERT` column list
+  (`--complete-insert`) or else the `CREATE TABLE` column order gives the
+  columns, and each column records its `CREATE TABLE` type verbatim as
+  `raw:sourceType` (`int unsigned`, `enum('a','b')`). Values are typed by that
+  declaration:
+  - integer types (`tinyint` to `bigint`, signed or unsigned, including
+    `tinyint(1)` booleans) and `year` become `xsd:integer`, `decimal`
+    `xsd:decimal`, and `float` and `double` `xsd:double`;
+  - `date`, `time` and `datetime` become `xsd:date`, `xsd:time` and a
+    zone-less `xsd:dateTime`; `timestamp` becomes a UTC `xsd:dateTime`
+    (`…Z`) when the dump sets `TIME_ZONE='+00:00'`, as `mysqldump` does by
+    default, and a zone-less one otherwise (`--skip-tz-utc`);
+  - `binary`, `varbinary`, the `blob` types and `bit` become `xsd:hexBinary`,
+    whether dumped as `_binary '…'`, `0x…` (`--hex-blob`) or a plain string;
+  - other types, such as `char`, `varchar`, `text`, `enum`, `set` and `json`,
+    stay text, and so does a value its type cannot represent, such as a
+    `0000-00-00` date, a `-838:59:59` time or an unsigned `bigint` beyond the
+    signed 64-bit range;
+  - SQL `NULL` becomes a `raw:NullValue`.
 - **Parquet keeps its schema.** A Parquet file is one `raw:ParquetFile` with one
   view. Its columns are the schema's top-level fields, which also serve as the
   header labels. The types map as follows:

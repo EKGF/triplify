@@ -36,8 +36,13 @@ pub enum SourceKind {
     Avro,
     /// An Apache ORC file.
     Orc,
+    /// A `.sql` file whose dialect is not yet known; see
+    /// [`crate::reader::SqlDialect`]. Never read as such.
+    Sql,
     /// A plain SQL `pg_dump` file.
     PgDump,
+    /// A MySQL `mysqldump` or MariaDB `mariadb-dump` file.
+    MysqlDump,
 }
 
 impl SourceKind {
@@ -63,7 +68,7 @@ impl SourceKind {
             "parquet" => Self::Parquet,
             "avro" => Self::Avro,
             "orc" => Self::Orc,
-            "sql" => Self::PgDump,
+            "sql" => Self::Sql,
             _ => return None,
         })
     }
@@ -81,7 +86,7 @@ impl SourceKind {
             Self::Parquet => "application/vnd.apache.parquet",
             Self::Avro => "application/avro",
             Self::Orc => "application/vnd.apache.orc",
-            Self::PgDump => "application/sql",
+            Self::Sql | Self::PgDump | Self::MysqlDump => "application/sql",
         }
     }
 
@@ -94,7 +99,8 @@ impl SourceKind {
             Self::Avro => raw::AVRO_FILE,
             Self::Orc => raw::ORC_FILE,
             Self::PgDump => raw::POSTGRES_DUMP_FILE,
-            Self::Xls | Self::Ods => raw::FILE,
+            Self::MysqlDump => raw::MYSQL_DUMP_FILE,
+            Self::Xls | Self::Ods | Self::Sql => raw::FILE,
         }
     }
 }

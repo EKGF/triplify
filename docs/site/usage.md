@@ -55,9 +55,11 @@ Files are selected by extension, ignoring case:
 | `.parquet` | Apache Parquet |
 | `.avro` | Apache Avro object container file |
 | `.orc` | Apache ORC |
-| `.sql` | PostgreSQL plain dump (`pg_dump`), recognised by its header |
+| `.sql` | PostgreSQL plain dump (`pg_dump`) or MySQL/MariaDB dump (`mysqldump`, `mariadb-dump`), recognised by its header |
 
-`.sql` files that are not `pg_dump` output, such as migrations, are skipped.
+`.sql` files that are not `pg_dump`, `mysqldump` or `mariadb-dump` output,
+such as migrations, are skipped; for S3 objects the header is read with a
+ranged request.
 Convert a custom-format dump (`pg_dump -Fc`) first with
 `pg_restore -f dump.sql dump.pgdump`. Other files are ignored, and so are Excel lock files such as `~$Book.xlsx`.
 XLSX worksheets are read cell by cell, as a stream. Parquet files are read in

@@ -16,7 +16,7 @@ use {
         lexical::decimal_lexical,
     },
     chrono::{NaiveDate, NaiveDateTime, NaiveTime},
-    std::{collections::HashMap, io::Read, path::Path},
+    std::collections::HashMap,
     tokio::io::{AsyncBufReadExt, AsyncRead, BufReader},
 };
 
@@ -26,16 +26,8 @@ const SIGNATURE: &str = "-- PostgreSQL database dump";
 /// How many leading lines may come before [`SIGNATURE`].
 const SIGNATURE_LINES: usize = 32;
 
-/// Whether the file at `path` is a plain `pg_dump` file, judged from its
-/// first lines. Other `.sql` files (migrations, schemas) are not sources.
-pub fn looks_like(path: &Path) -> bool {
-    let mut head = Vec::with_capacity(4096);
-    let read = std::fs::File::open(path)
-        .and_then(|f| f.take(4096).read_to_end(&mut head));
-    read.is_ok() && has_signature(&head)
-}
-
-fn has_signature(head: &[u8]) -> bool {
+/// Whether the first bytes of a file are those of a plain `pg_dump` file.
+pub fn has_signature(head: &[u8]) -> bool {
     String::from_utf8_lossy(head)
         .lines()
         .take(SIGNATURE_LINES)

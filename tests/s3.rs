@@ -354,3 +354,51 @@ async fn failed_run_publishes_nothing() {
         "the aborted upload left no parts behind"
     );
 }
+
+#[tokio::test]
+async fn sql_objects_are_sources_only_when_their_header_is_a_dump() {
+    if !enabled() {
+        eprintln!("skipped: set TRIPLIFY_TEST_S3=1 and AWS_* to run");
+        return;
+    }
+    let s3 = client().await;
+    let bucket = format!("triplify-test-{}", uuid::Uuid::new_v4());
+    s3.create_bucket().bucket(&bucket).send().await.unwrap();
+    for (key, path) in [
+        (
+            "sql/db.sql",
+            "tests/fixtures/mysql_dump/mysql/db.sql",
+        ),
+        (
+            "sql/0001_init.sql",
+            "tests/fixtures/mysql_dump/mysql/0001_init.sql",
+        ),
+    ] {
+        s3.put_object()
+            .bucket(&bucket)
+            .key(key)
+            .body(ByteStream::from(std::fs::read(path).unwrap()))
+            .send()
+            .await
+            .unwrap();
+    }
+    let input: S3Url = format!("s3://{bucket}/sql/").parse().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("raw.nq");
+    let summary = Triplify::new(
+        [Location::S3(input)],
+        Output::file(file.clone(), false).unwrap(),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!(
+        (summary.sources, summary.failed),
+        (1, 0),
+        "the migration is not a source"
+    );
+    let ds = load(&std::fs::read(&file).unwrap());
+    assert!(ds.iter().any(|q| {
+        q.predicate == rdf::TYPE && q.object == raw::MYSQL_DUMP_FILE.into()
+    }));
+}
