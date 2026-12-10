@@ -35,6 +35,7 @@ pub mod raw {
         SUGGESTED_TRUE_TEXT = "suggestedTrueText",
         SUGGESTED_FALSE_TEXT = "suggestedFalseText",
         SUGGESTED_VALUE = "suggestedValue",
+        NORMALIZED_VALUE = "normalizedValue", ROW_KEY = "rowKey",
         FORMULA = "formula", FORMULA_R1C1 = "formulaR1C1",
         COUNT = "count", NULL_COUNT = "nullCount", UNIQUE = "unique",
         TOP = "top", FREQ = "freq", INFERRED_DATATYPE = "inferredDatatype",

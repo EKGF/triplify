@@ -124,7 +124,7 @@ impl DelimitedSource {
         .emit(&source, &iris, &mut out);
         let mut emitter = SourceEmitter::new(iris, out);
         {
-            let mut view = emitter.view(ViewNumber(1), None);
+            let mut view = emitter.view(ViewNumber(1), None)?;
             for (index, field) in header.iter().enumerate() {
                 let number = u32::try_from(index + 1)?;
                 let label = String::from_utf8_lossy(field);

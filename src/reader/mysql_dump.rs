@@ -586,7 +586,7 @@ impl Dump {
         );
         let types: Vec<_> = columns.iter().map(|c| schema.type_of(c)).collect();
         self.views += 1;
-        let mut view = emitter.view(ViewNumber(self.views), Some(&table));
+        let mut view = emitter.view(ViewNumber(self.views), Some(&table))?;
         let next = {
             let mut builder = TableBuilder::new(&mut view, Header::FirstRow);
             for (c, name) in columns.iter().enumerate() {
@@ -594,7 +594,7 @@ impl Dump {
                     0,
                     u32::try_from(c)?,
                     CellValue::Text(name.clone()),
-                );
+                )?;
             }
             let mut row = 1u64;
             let next = loop {
@@ -618,7 +618,7 @@ impl Dump {
                             Some(t) => t.kind.cell(value, self.utc),
                             None => MyKind::Text.cell(value, self.utc),
                         };
-                        builder.cell(row, u32::try_from(c)?, cell);
+                        builder.cell(row, u32::try_from(c)?, cell)?;
                     }
                     row += 1;
                     builder.view().out().flush_if_full().await?;
@@ -640,7 +640,7 @@ impl Dump {
                     other => break other,
                 }
             };
-            builder.finish();
+            builder.finish()?;
             next
         };
         for (c, t) in types.iter().enumerate() {

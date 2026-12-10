@@ -2,7 +2,7 @@
 title: "Why capture first"
 description: "Why triplify captures a data dump as it physically is, and leaves mapping, joining and cleansing to SPARQL, SHACL, OWL and SKOS in the graph."
 permalink: /why/
-nav_order: 5
+nav_order: 6
 grapharch:
   subject: urn:triplify:website:page:why
 ---

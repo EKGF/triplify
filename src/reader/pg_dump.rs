@@ -227,7 +227,7 @@ pub async fn read(
         number += 1;
         let types = tables.types(&table, &columns);
         let label = unquote(&table);
-        let mut view = emitter.view(ViewNumber(number), Some(&label));
+        let mut view = emitter.view(ViewNumber(number), Some(&label))?;
         {
             let mut builder = TableBuilder::new(&mut view, Header::FirstRow);
             for (c, name) in columns.iter().enumerate() {
@@ -235,7 +235,7 @@ pub async fn read(
                     0,
                     u32::try_from(c)?,
                     CellValue::Text(name.clone()),
-                );
+                )?;
             }
             let mut row = 1u64;
             loop {
@@ -258,12 +258,12 @@ pub async fn read(
                             None => CellValue::Text(text),
                         }
                     };
-                    builder.cell(row, u32::try_from(c)?, cell);
+                    builder.cell(row, u32::try_from(c)?, cell)?;
                 }
                 row += 1;
                 builder.view().out().flush_if_full().await?;
             }
-            builder.finish();
+            builder.finish()?;
         }
         for (c, t) in types.iter().enumerate() {
             if let Some(t) = t {

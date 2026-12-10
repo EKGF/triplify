@@ -22,7 +22,7 @@ pub async fn read(
         .create_reader(input);
     let mut records = reader.byte_records();
     {
-        let mut view = emitter.view(ViewNumber(1), None);
+        let mut view = emitter.view(ViewNumber(1), None)?;
         let header = view.header();
         let mut table = TableBuilder::new(&mut view, header);
         let mut row: u64 = 0;
@@ -38,12 +38,12 @@ pub async fn read(
                     continue;
                 }
                 let text = String::from_utf8_lossy(field).into_owned();
-                table.cell(row, u32::try_from(col)?, CellValue::Text(text));
+                table.cell(row, u32::try_from(col)?, CellValue::Text(text))?;
             }
             row += 1;
             table.view().out().flush_if_full().await?;
         }
-        table.finish();
+        table.finish()?;
         let mut pending = view.take_suggestions();
         while view.emit_suggestions(&mut pending) {
             view.out().flush_if_full().await?;
