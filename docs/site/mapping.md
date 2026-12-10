@@ -2,7 +2,7 @@
 title: "Mapping file"
 description: "The opt-in --mapping file: mint row IRIs from key columns, strip configured prefixes into raw:normalizedValue, and map selected columns to predicates and linked resources in a separate mapped graph."
 permalink: /mapping/
-nav_order: 5
+nav_order: 6
 grapharch:
   subject: urn:triplify:website:page:mapping
 ---

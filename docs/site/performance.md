@@ -2,7 +2,7 @@
 title: "Performance"
 description: "Measured throughput and memory of triplify on large CSV, XLSX and Parquet inputs, and how to reproduce the benchmark."
 permalink: /performance/
-nav_order: 7
+nav_order: 8
 grapharch:
   subject: urn:triplify:website:page:performance
 ---
