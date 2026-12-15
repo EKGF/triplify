@@ -17,6 +17,7 @@ site:website a ga:Target ;
     ga:scope site:scope ;
     ga:profile site:profile ;
     ga:renderer ga:WebsiteRenderer ;
+    ga:thisVersion <https://ekgf.org/triplify/> ;
     ga:destination "site" .
 
 site:profile a ga:Profile ;
