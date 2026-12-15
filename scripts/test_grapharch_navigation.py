@@ -30,6 +30,10 @@ class Navigation(HTMLParser):
 
 
 def verify(site):
+    canonical = "https://ekgf.org/triplify/"
+    assert f'rel="canonical" href="{canonical}"' in (site / "index.html").read_text()
+    assert f"<loc>{canonical}</loc>" in (site / "sitemap.xml").read_text()
+
     for route in ("index.html", "install/index.html", "usage/index.html"):
         navigation = Navigation(site / route)
         sections = navigation.sections
