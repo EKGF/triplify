@@ -1,0 +1,103 @@
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix raw:  <https://ekgf.org/ontology/raw#> .
+@prefix ex:   <https://example.org/ontology#> .
+@prefix map:  <https://example.org/mapping#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+
+# Maps triplify's raw capture of customers.csv and orders.csv to a small
+# target model. Every rule targets raw:Row and reads cells by column label,
+# so it does not depend on column order. Typed values come from
+# raw:suggestedValue; raw:literalValue stays the source text.
+#
+# Target IRIs are minted from business keys, so a foreign key needs no join:
+# an order's customer_id yields the same IRI as the customer row's id.
+
+map:SparqlPrefixes
+    sh:declare
+        [ sh:prefix "raw"  ; sh:namespace "https://ekgf.org/ontology/raw#"^^xsd:anyURI ] ,
+        [ sh:prefix "ex"   ; sh:namespace "https://example.org/ontology#"^^xsd:anyURI ] ,
+        [ sh:prefix "rdfs" ; sh:namespace "http://www.w3.org/2000/01/rdf-schema#"^^xsd:anyURI ] ,
+        [ sh:prefix "prov" ; sh:namespace "http://www.w3.org/ns/prov#"^^xsd:anyURI ] .
+
+map:RowShape
+    a sh:NodeShape ;
+    sh:targetClass raw:Row ;
+
+    # 1. A customers.csv row is a customer.
+    sh:rule [
+        a sh:SPARQLRule ;
+        rdfs:label "Customer from customers.csv" ;
+        sh:order 1 ;
+        sh:prefixes map:SparqlPrefixes ;
+        sh:construct """
+            CONSTRUCT {
+                ?customer a ex:Customer ;
+                    ex:customerId ?id ;
+                    ex:name ?name ;
+                    ex:email ?email ;
+                    ex:active ?active ;
+                    ex:customerSince ?since ;
+                    prov:wasDerivedFrom $this .
+            }
+            WHERE {
+                $this raw:isRowInView/raw:isViewIn/raw:fileName "customers.csv" .
+                # Each cell gets its own variable: a shared one would make every
+                # OPTIONAL after the first match only that same cell.
+                ?idCell raw:valueOf $this ; raw:forColumn/rdfs:label "id" ; raw:literalValue ?id .
+                BIND (IRI(CONCAT("https://example.org/customer/", ENCODE_FOR_URI(?id))) AS ?customer)
+                OPTIONAL { ?nameCell raw:valueOf $this ; raw:forColumn/rdfs:label "name" ; raw:literalValue ?name }
+                # Empty fields are no value in the raw capture, so the email is optional.
+                OPTIONAL { ?emailCell raw:valueOf $this ; raw:forColumn/rdfs:label "email" ; raw:literalValue ?email }
+                OPTIONAL { ?activeCell raw:valueOf $this ; raw:forColumn/rdfs:label "active" ; raw:suggestedValue ?active }
+                OPTIONAL { ?sinceCell raw:valueOf $this ; raw:forColumn/rdfs:label "since" ; raw:suggestedValue ?since }
+            }
+            """ ;
+    ] ;
+
+    # 2. An orders.csv row is an order, placed by the customer its
+    #    customer_id names.
+    sh:rule [
+        a sh:SPARQLRule ;
+        rdfs:label "Order from orders.csv" ;
+        sh:order 2 ;
+        sh:prefixes map:SparqlPrefixes ;
+        sh:construct """
+            CONSTRUCT {
+                ?order a ex:Order ;
+                    ex:orderNumber ?number ;
+                    ex:amount ?amount ;
+                    ex:orderedAt ?at ;
+                    ex:placedBy ?customer ;
+                    prov:wasDerivedFrom $this .
+            }
+            WHERE {
+                $this raw:isRowInView/raw:isViewIn/raw:fileName "orders.csv" .
+                ?numberCell raw:valueOf $this ; raw:forColumn/rdfs:label "order_no" ; raw:suggestedValue ?number .
+                BIND (IRI(CONCAT("https://example.org/order/", STR(?number))) AS ?order)
+                ?customerCell raw:valueOf $this ; raw:forColumn/rdfs:label "customer_id" ; raw:literalValue ?customerId .
+                BIND (IRI(CONCAT("https://example.org/customer/", ENCODE_FOR_URI(?customerId))) AS ?customer)
+                OPTIONAL { ?amountCell raw:valueOf $this ; raw:forColumn/rdfs:label "amount" ; raw:suggestedValue ?amount }
+                OPTIONAL { ?atCell raw:valueOf $this ; raw:forColumn/rdfs:label "ordered_at" ; raw:suggestedValue ?at }
+            }
+            """ ;
+    ] .
+
+# 3. After mapping: every order points to a customer that exists. A dangling
+#    customer_id is reported instead of producing a half-linked order.
+map:OrderShape
+    a sh:NodeShape ;
+    sh:targetClass ex:Order ;
+    sh:property [
+        sh:path ex:placedBy ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:class ex:Customer ;
+        sh:message "An order is placed by exactly one known customer." ;
+    ] ;
+    sh:property [
+        sh:path ex:amount ;
+        sh:datatype xsd:decimal ;
+        sh:message "An order amount is an xsd:decimal." ;
+    ] .
