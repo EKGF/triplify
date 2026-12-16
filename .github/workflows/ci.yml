@@ -210,7 +210,7 @@ jobs:
           cat > assets/triplify.rb <<RUBY || exit $?
           class Triplify < Formula
             desc "Turn CSV, spreadsheets and Parquet into raw RDF without mapping"
-            homepage "https://ekgf.github.io/triplify/"
+            homepage "https://ekgf.org/triplify/"
             license "MIT"
 
             on_macos do

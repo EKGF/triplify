@@ -16,5 +16,5 @@ Supported platforms: Linux with glibc 2.28+ and Windows on x64 and ARM64,
 and macOS 11+ on Apple silicon. Unsupported platforms and missing or
 mismatched native packages fail explicitly.
 
-See [Install](https://ekgf.github.io/triplify/install/) for uv, pip,
+See [Install](https://ekgf.org/triplify/install/) for uv, pip,
 Homebrew, standalone download and Cargo alternatives.

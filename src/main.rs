@@ -55,7 +55,7 @@ struct Cli {
     /// configured prefixes from text values (as raw:normalizedValue), and
     /// map selected columns to predicates and linked resources in a
     /// separate mapped graph. Raw capture stays complete. See
-    /// https://ekgf.github.io/triplify/mapping/.
+    /// https://ekgf.org/triplify/mapping/.
     #[arg(long, value_name = "FILE")]
     mapping: Option<std::path::PathBuf>,
 
