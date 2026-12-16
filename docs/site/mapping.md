@@ -175,3 +175,33 @@ crm:region prov:wasDerivedFrom <column:3> .
 Within a view, a resource gets its label once. A view with more than
 100,000 distinct resources may repeat a label, which is a harmless duplicate
 triple that keeps memory bounded.
+
+## Beyond the mapping file: SHACL rules
+
+The mapping file covers keys, prefixes and one column to one predicate. For
+anything more, such as joins across files, conditions, or checking the result,
+run [SHACL rules](https://www.w3.org/TR/shacl-af/#rules) over the raw output
+in the working store. They read rows and cells through the raw model and
+take typed values from [`raw:suggestedValue`](../output-model/#suggested-values):
+
+```sparql
+CONSTRUCT { ?order a ex:Order ; ex:amount ?amount ; ex:placedBy ?customer . }
+WHERE {
+  $this raw:isRowInView/raw:isViewIn/raw:fileName "orders.csv" .
+  ?n raw:valueOf $this ; raw:forColumn/rdfs:label "order_no"    ; raw:suggestedValue ?number .
+  ?k raw:valueOf $this ; raw:forColumn/rdfs:label "customer_id" ; raw:literalValue  ?customerId .
+  ?a raw:valueOf $this ; raw:forColumn/rdfs:label "amount"      ; raw:suggestedValue ?amount .
+  BIND (IRI(CONCAT("https://example.org/order/", STR(?number))) AS ?order)
+  BIND (IRI(CONCAT("https://example.org/customer/", ENCODE_FOR_URI(?customerId))) AS ?customer)
+}
+```
+
+[`examples/customers-orders`](https://github.com/EKGF/triplify/tree/main/examples/customers-orders)
+maps two CSV files to customers and orders this way, checks that every order
+has a known customer, and runs with
+[pyshacl-turbo](https://pypi.org/project/pyshacl-turbo/):
+
+```sh
+triplify dump -o raw.nt
+uv run map.py raw.nt
+```

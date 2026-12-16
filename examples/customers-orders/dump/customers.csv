@@ -1,0 +1,3 @@
+id,name,email,active,since
+C1,Acme BV,info@acme.example,Y,2024-03-01
+C2,Globex,,N,2025-11-15

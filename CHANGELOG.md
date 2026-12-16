@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Documentation
+
+- **Mapping with SHACL rules.** `examples/customers-orders` maps two CSV files
+  to customers and orders with SHACL rules run by pyshacl-turbo, and the
+  Mapping page shows how such rules read the raw model.
+
 ### Features
 
 - **Partitioned datasets.** A directory of Parquet, CSV or TSV part files
