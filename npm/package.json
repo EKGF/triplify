@@ -3,7 +3,7 @@
   "version": "0.2.2",
   "description": "Capture CSV, spreadsheets and Parquet as raw RDF without mapping",
   "license": "MIT",
-  "homepage": "https://ekgf.github.io/triplify/",
+  "homepage": "https://ekgf.org/triplify/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/EKGF/triplify.git",

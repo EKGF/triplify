@@ -10,7 +10,7 @@ grapharch:
 # Output model
 
 The output follows the
-[EKGF Raw Data Ontology](https://ekgf.github.io/ekg-ontologies/spec/main/ekg-raw/index.html)
+[EKGF Raw Data Ontology](https://ekgf.org/ekg-ontologies/spec/main/ekg-raw/index.html)
 and conforms to its SHACL shapes.
 
 ## Named graphs
@@ -391,7 +391,7 @@ Every measure is exact or omitted, never approximated. `raw:unique`, `raw:top`
 and `raw:freq` are omitted for a column with more than 100,000 distinct values.
 Percentiles are omitted for a column with more than 1,000,000 numbers. The
 measures and their SHACL shape (`raw:ColumnProfileShape`) are defined in the
-[EKGF Raw Data Ontology](https://ekgf.github.io/ekg-ontologies/spec/main/ekg-raw/index.html).
+[EKGF Raw Data Ontology](https://ekgf.org/ekg-ontologies/spec/main/ekg-raw/index.html).
 
 ## Formulas
 

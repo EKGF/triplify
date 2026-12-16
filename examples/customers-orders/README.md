@@ -36,7 +36,7 @@ What the rules rely on in triplify's output:
 - rows are found by file: `$this raw:isRowInView/raw:isViewIn/raw:fileName "orders.csv"`;
 - cells by column header: `raw:forColumn/rdfs:label "amount"`;
 - keys and names from the captured text, `raw:literalValue`;
-- typed values from [`raw:suggestedValue`](https://ekgf.github.io/triplify/output-model/#suggested-values),
+- typed values from [`raw:suggestedValue`](https://ekgf.org/triplify/output-model/#suggested-values),
   so `2026-12-01 09:30:00` arrives as `"2026-12-01T09:30:00"^^xsd:dateTime`;
 - an empty field is no value, so optional columns use `OPTIONAL`.
 

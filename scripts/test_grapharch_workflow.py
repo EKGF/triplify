@@ -8,9 +8,9 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/grapharch.ym
 
 
 class GraphArchWorkflowTests(unittest.TestCase):
-    def test_website_refreshes_weekly_using_the_shared_action(self):
+    def test_website_refreshes_daily_using_the_shared_action(self):
         workflow = WORKFLOW.read_text()
-        self.assertRegex(workflow, r"(?m)^  schedule:\n    - cron: '\d+ \d+ \* \* [0-6]'$")
+        self.assertRegex(workflow, r"(?m)^  schedule:\n    - cron: '\d+ \d+ \* \* \*'$")
         self.assertIn("uses: EKGF/grapharch/.github/actions/grapharch@latest", workflow)
         self.assertNotIn("uses: EKGF/grapharch@", workflow)
 
