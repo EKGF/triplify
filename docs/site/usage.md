@@ -185,3 +185,20 @@ triplify > raw.nq
 # Keyed rows, stripped prefixes and a mapped graph
 triplify exports/ --mapping crm.toml -o raw.trig
 ```
+
+### Mapping with SHACL rules
+
+[`examples/customers-orders`](https://github.com/EKGF/triplify/tree/main/examples/customers-orders)
+captures two CSV files and maps them to customers and orders with SHACL rules,
+run by [pyshacl-turbo](https://pypi.org/project/pyshacl-turbo/). The rules join
+orders to their customers, type values from `raw:suggestedValue`, and fail any
+order for an unknown customer:
+
+```sh
+cd examples/customers-orders
+triplify dump -o raw.nt
+uv run map.py raw.nt
+```
+
+See [Beyond the mapping file](../mapping/#beyond-the-mapping-file-shacl-rules)
+for how the rules read the raw output.
