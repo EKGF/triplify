@@ -197,7 +197,8 @@ order for an unknown customer:
 ```sh
 cd examples/customers-orders
 triplify dump -o raw.nt
-uv run map.py raw.nt
+pyshacl-turbo -s mapping.shacl.ttl -a --rules -f nt -o mapped.nt raw.nt
+pyshacl-turbo -s mapping.shacl.ttl -a mapped.nt
 ```
 
 See [Beyond the mapping file](../mapping/#beyond-the-mapping-file-shacl-rules)
