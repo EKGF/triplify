@@ -6,9 +6,18 @@ triplify and mapped to a small target model with
 [pyshacl-turbo](https://pypi.org/project/pyshacl-turbo/).
 
 ```sh
-triplify dump -o raw.nt     # N-Triples: one graph, so the rules see both files
-uv run map.py raw.nt        # prints the mapped graph; exits 1 if a shape fails
+uv tool install pyshacl-turbo   # once; or prefix the commands with `uvx`
+
+triplify dump -o raw.nt         # N-Triples: one graph, so the rules see both files
+pyshacl-turbo -s mapping.shacl.ttl -a --rules -f nt -o mapped.nt raw.nt
+pyshacl-turbo -s mapping.shacl.ttl -a mapped.nt
 ```
+
+- `--rules` runs the rules and writes the data graph with the triples they
+  add: `mapped.nt` is the raw capture plus the customers and orders.
+- The second command validates. It prints the report and exits 1 if a shape
+  fails, such as an order for an unknown customer.
+- `-a` enables SHACL Advanced Features, which `sh:SPARQLRule` needs.
 
 `mapping.shacl.ttl` holds two rules and one check:
 

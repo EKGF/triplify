@@ -198,10 +198,13 @@ WHERE {
 
 [`examples/customers-orders`](https://github.com/EKGF/triplify/tree/main/examples/customers-orders)
 maps two CSV files to customers and orders this way, checks that every order
-has a known customer, and runs with
-[pyshacl-turbo](https://pypi.org/project/pyshacl-turbo/):
+has a known customer, and runs with the
+[pyshacl-turbo](https://pypi.org/project/pyshacl-turbo/) command. `--rules`
+writes the raw data plus the triples the rules add; the second command
+validates and exits 1 if a shape fails:
 
 ```sh
 triplify dump -o raw.nt
-uv run map.py raw.nt
+pyshacl-turbo -s mapping.shacl.ttl -a --rules -f nt -o mapped.nt raw.nt
+pyshacl-turbo -s mapping.shacl.ttl -a mapped.nt
 ```
