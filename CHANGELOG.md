@@ -1,7 +1,6 @@
 # Changelog
 
-## Unreleased
-
+## 0.3.2 (2026-12-17)
 ### Documentation
 
 - **Mapping with SHACL rules.** `examples/customers-orders` maps two CSV files
