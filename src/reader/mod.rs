@@ -213,12 +213,12 @@ async fn read_file(
             let body = tokio_util::io::SyncIoBridge::new(body);
             avro::read(std::io::BufReader::new(body), emitter).await
         },
-        (SourceKind::Json | SourceKind::JsonLines, origin) => {
+        (SourceKind::Json | SourceKind::JsonLines, _) => {
             let layout = match source.kind() {
                 SourceKind::JsonLines => json::Layout::Lines,
                 _ => json::Layout::Document,
             };
-            let input = open_blocking(source, origin, store).await?;
+            let input = open_blocking(source, store).await?;
             layout.read(input, emitter).await
         },
         (
@@ -245,27 +245,20 @@ async fn read_file(
     }
 }
 
-/// A source's bytes as a blocking, buffered stream, for readers that run on
-/// a blocking thread; S3 content is verified against its digest.
+/// A source's content as a blocking, buffered stream, for readers that run
+/// on a blocking thread: [`open_stream`] bridged to synchronous reads.
 async fn open_blocking(
     source: &Source,
-    origin: &Origin,
     store: &S3Store,
 ) -> anyhow::Result<Box<dyn std::io::BufRead + Send>> {
     const BUFFER: usize = 256 * 1024;
-    Ok(match origin {
-        Origin::Local { path, .. } => {
-            let file = std::fs::File::open(path)
-                .with_context(|| format!("cannot open {}", path.display()))?;
-            Box::new(std::io::BufReader::with_capacity(BUFFER, file))
-        },
-        Origin::S3 { url, meta } => {
-            let body = store.get(url, meta, None).await?.into_async_read();
-            let body = Verified::new(body, source.digest());
-            let body = tokio_util::io::SyncIoBridge::new(body);
-            Box::new(std::io::BufReader::with_capacity(BUFFER, body))
-        },
-    })
+    // The shared stream opener verifies S3 content, reads archive members
+    // and decompresses `.gz`/`.zst` files; bridged here for blocking reads.
+    let stream = open_stream(source, store).await?;
+    Ok(Box::new(std::io::BufReader::with_capacity(
+        BUFFER,
+        tokio_util::io::SyncIoBridge::new(stream),
+    )))
 }
 
 /// One file read into a view: a whole source, or a part of a partitioned

@@ -219,3 +219,30 @@ async fn invalid_json_fails_the_source() {
         assert!(capture(name, content).await.is_none(), "{name}");
     }
 }
+
+#[tokio::test]
+async fn gzip_compressed_json_lines_are_read_as_stored() {
+    use std::io::Write as _;
+    let mut gz = flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    );
+    gz.write_all(b"{\"id\": 1, \"name\": \"Acme\"}\n{\"id\": 2}\n")
+        .unwrap();
+    let ds = capture("orders.jsonl.gz", &gz.finish().unwrap())
+        .await
+        .expect("captured");
+    let values = objects(&ds, triplify::vocab::raw::LITERAL_VALUE);
+    for v in ["1^^integer", "2^^integer", "Acme^^string"] {
+        assert!(
+            values.contains(&v.to_owned()),
+            "{v} in {values:?}"
+        );
+    }
+    assert!(
+        objects(&ds, triplify::vocab::dcat::COMPRESS_FORMAT)
+            .iter()
+            .any(|f| f.contains("application/gzip")),
+        "recorded as gzip-compressed"
+    );
+}

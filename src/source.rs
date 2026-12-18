@@ -90,7 +90,13 @@ impl SourceKind {
     pub fn is_compressible(self) -> bool {
         matches!(
             self,
-            Self::Csv | Self::Tsv | Self::Sql | Self::PgDump | Self::MysqlDump
+            Self::Csv |
+                Self::Tsv |
+                Self::Sql |
+                Self::PgDump |
+                Self::MysqlDump |
+                Self::Json |
+                Self::JsonLines
         )
     }
 
