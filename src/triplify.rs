@@ -3,13 +3,15 @@
 use {
     crate::{
         checksum::TrailerIris,
+        dialect::CsvOptions,
         emit::{GraphEmitter, Header, QuadSender, SourceEmitter},
         iri::{ContentDigest, RunIri, SourceIris},
         location::Location,
         mapping::Mapping,
         null::NullMarkers,
         s3::S3Store,
-        source::Input,
+        source::{Input, Source},
+        temporal::XsdLexical,
         vocab::{dcat, prov, rdf, xsd},
         walk::{Candidate, Walker},
         writer::Output,
@@ -46,6 +48,7 @@ pub struct Triplify {
     profile:     bool,
     header:      Header,
     nulls:       NullMarkers,
+    csv:         CsvOptions,
     mapping:     Option<Mapping>,
 }
 
@@ -55,6 +58,22 @@ struct Produced {
     graph:  NamedNode,
     /// The mapped graph, when a mapping produced triples for this source.
     mapped: Option<NamedNode>,
+}
+
+/// One unit of work: a walker candidate, or a member of an archive that
+/// was already opened and extracted.
+enum Task {
+    Candidate(Candidate),
+    Member(Box<Source>),
+}
+
+impl std::fmt::Display for Task {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Candidate(c) => write!(f, "{c}"),
+            Self::Member(s) => f.write_str(&s.display()),
+        }
+    }
 }
 
 enum Outcome {
@@ -79,6 +98,7 @@ impl Triplify {
             profile: false,
             header: Header::FirstRow,
             nulls: NullMarkers::default(),
+            csv: CsvOptions::default(),
             mapping: None,
         }
     }
@@ -92,6 +112,13 @@ impl Triplify {
 
     /// Compute column profiles (counts, inferred datatype, statistics).
     /// Text that means no value (`--null-markers`); empty text always does.
+    /// The character encoding and delimiter of CSV/TSV files, when they
+    /// are not read from the files themselves.
+    pub fn with_csv_options(mut self, csv: CsvOptions) -> Self {
+        self.csv = csv;
+        self
+    }
+
     pub fn with_null_markers(mut self, nulls: NullMarkers) -> Self {
         self.nulls = nulls;
         self
@@ -110,7 +137,7 @@ impl Triplify {
     }
 
     pub async fn run(self) -> anyhow::Result<Summary> {
-        let started = chrono::Utc::now();
+        let started = jiff::Timestamp::now();
         let run = RunIri::new();
         // producers -> [encoder pool] -> writer; bounded for backpressure.
         let (to_writer, rx) = flume::bounded(self.concurrency * 4);
@@ -143,15 +170,25 @@ impl Triplify {
                 Arc::clone(&self.store),
                 Arc::clone(&unlisted),
             ));
+        // Archives are extracted here, in a directory removed after the run;
+        // each archive's members are removed once they are captured.
+        let scratch = tempfile::TempDir::with_prefix("triplify-")?;
+        let broken = AtomicU64::new(0);
         let outcomes: Vec<Outcome> = candidates
-            .map(|c| self.triplify(c, tx.clone(), Arc::clone(&seen)))
+            .map(|c| self.expand(c, scratch.path(), &broken))
+            .buffer_unordered(self.concurrency)
+            .flat_map(futures::stream::iter)
+            .map(|t| self.triplify(t, tx.clone(), Arc::clone(&seen)))
             .buffer_unordered(self.concurrency)
             .collect()
             .await;
+        drop(scratch);
 
-        // A root that could not be listed is a failure, like a failed source.
+        // A root that could not be listed, or an archive that could not be
+        // opened, is a failure, like a failed source.
         let mut summary = Summary {
-            failed: unlisted.load(Ordering::Relaxed),
+            failed: unlisted.load(Ordering::Relaxed) +
+                broken.load(Ordering::Relaxed),
             ..Summary::default()
         };
         let mut produced = Vec::new();
@@ -186,9 +223,34 @@ impl Triplify {
         Ok(summary)
     }
 
-    async fn triplify(
+    /// Turn an archive into its members; pass anything else through.
+    async fn expand(
         &self,
         candidate: Candidate,
+        scratch: &std::path::Path,
+        broken: &AtomicU64,
+    ) -> Vec<Task> {
+        let Candidate::Archive(archive) = candidate else {
+            return vec![Task::Candidate(candidate)];
+        };
+        match archive.open(&self.store, scratch).await {
+            Ok(members) => {
+                members
+                    .into_iter()
+                    .map(|m| Task::Member(Box::new(m)))
+                    .collect()
+            },
+            Err(e) => {
+                warn!("{e:#}");
+                broken.fetch_add(1, Ordering::Relaxed);
+                Vec::new()
+            },
+        }
+    }
+
+    async fn triplify(
+        &self,
+        candidate: Task,
         tx: QuadSender,
         seen: Arc<Mutex<HashSet<ContentDigest>>>,
     ) -> Outcome {
@@ -208,11 +270,14 @@ impl Triplify {
 
     async fn triplify_inner(
         &self,
-        candidate: Candidate,
+        task: Task,
         tx: QuadSender,
         seen: Arc<Mutex<HashSet<ContentDigest>>>,
     ) -> anyhow::Result<Option<Produced>> {
-        let source = Input::open(candidate, &self.store).await?;
+        let source = match task {
+            Task::Candidate(c) => Input::open(c, &self.store).await?,
+            Task::Member(s) => Input::File(*s),
+        };
         let fresh = seen
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned"))?
@@ -238,7 +303,8 @@ impl Triplify {
                 .with_mapping(mapping.for_source(&name, source.display()));
         }
         let emitter =
-            crate::reader::read(&source, emitter, &self.store).await?;
+            crate::reader::read(&source, emitter, &self.store, self.csv)
+                .await?;
         emitter.finish_mapping()?;
         let mut out = emitter.into_inner();
         out.flush().await?;
@@ -253,22 +319,22 @@ impl Triplify {
     async fn describe_run(
         &self,
         run: &RunIri,
-        started: chrono::DateTime<chrono::Utc>,
+        started: jiff::Timestamp,
         produced: &[Produced],
         tx: QuadSender,
     ) -> anyhow::Result<()> {
         let mut out = GraphEmitter::new(run.graph().clone(), tx);
         let a = run.node().clone();
         let agent = RunIri::agent();
-        let time = |t: chrono::DateTime<chrono::Utc>| {
-            Literal::new_typed_literal(t.to_rfc3339(), xsd::DATE_TIME)
+        let time = |t: jiff::Timestamp| {
+            Literal::new_typed_literal(t.xsd_lexical(), xsd::DATE_TIME)
         };
         out.quad(a.clone(), rdf::TYPE, prov::ACTIVITY.into_owned());
         out.quad(a.clone(), prov::STARTED_AT_TIME, time(started));
         out.quad(
             a.clone(),
             prov::ENDED_AT_TIME,
-            time(chrono::Utc::now()),
+            time(jiff::Timestamp::now()),
         );
         out.quad(
             a.clone(),

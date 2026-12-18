@@ -36,7 +36,7 @@ pub async fn read(
 /// One part's schema and record batches.
 fn open(part: &PartInput, store: &Arc<S3Store>) -> anyhow::Result<PartBatches> {
     match part.source().origin() {
-        Origin::Local { path, .. } => {
+        Origin::Local { path, .. } | Origin::Member { path, .. } => {
             let file = std::fs::File::open(path)
                 .with_context(|| format!("cannot open {}", path.display()))?;
             batches(file, part)
