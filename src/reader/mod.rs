@@ -11,6 +11,7 @@ mod parquet;
 mod pg_dump;
 mod ranged;
 mod spreadsheet;
+mod xml;
 
 use {
     crate::{
@@ -220,6 +221,9 @@ async fn read_file(
             };
             let input = open_blocking(source, store).await?;
             layout.read(input, emitter).await
+        },
+        (SourceKind::Xml, _) => {
+            xml::read(|| open_blocking(source, store), emitter).await
         },
         (
             SourceKind::Xlsx | SourceKind::Xls | SourceKind::Ods,
