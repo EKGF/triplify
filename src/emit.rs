@@ -10,6 +10,7 @@ use {
         null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
         suggest::{ColumnSuggester, Suggestion},
+        temporal::{UtcDateTime, XsdLexical},
         vocab::{prov, raw, rdf, rdfs, xsd},
     },
     oxrdf::{
@@ -160,17 +161,17 @@ pub enum CellValue {
     Double(f64),
     Boolean(bool),
     /// ISO 8601 date-time without zone, as stored by the source.
-    DateTime(chrono::NaiveDateTime),
+    DateTime(jiff::civil::DateTime),
     /// ISO 8601 duration lexical form.
     Duration(String),
     /// A calendar date, as typed by the source (Parquet `DATE`).
-    Date(chrono::NaiveDate),
+    Date(jiff::civil::Date),
     /// An instant, from a source type with a timezone (normalised to UTC).
-    DateTimeUtc(chrono::DateTime<chrono::Utc>),
+    DateTimeUtc(UtcDateTime),
     /// An exact decimal in `xsd:decimal` lexical form.
     Decimal(String),
     /// A time of day without zone.
-    Time(chrono::NaiveTime),
+    Time(jiff::civil::Time),
     /// Raw bytes, emitted as `xsd:hexBinary`.
     Binary(Vec<u8>),
     /// The source explicitly reported "no value" (e.g. `#N/A`), with its text.
@@ -283,30 +284,18 @@ impl CellValue {
             Self::Double(d) => Literal::from(*d),
             Self::Boolean(b) => Literal::from(*b),
             Self::DateTime(dt) => {
-                Literal::new_typed_literal(
-                    dt.format("%Y-%m-%dT%H:%M:%S%.f").to_string(),
-                    xsd::DATE_TIME,
-                )
+                Literal::new_typed_literal(dt.xsd_lexical(), xsd::DATE_TIME)
             },
             Self::Duration(d) => Literal::new_typed_literal(d, xsd::DURATION),
             Self::Date(d) => {
-                Literal::new_typed_literal(
-                    d.format("%Y-%m-%d").to_string(),
-                    xsd::DATE,
-                )
+                Literal::new_typed_literal(d.xsd_lexical(), xsd::DATE)
             },
             Self::DateTimeUtc(dt) => {
-                Literal::new_typed_literal(
-                    dt.format("%Y-%m-%dT%H:%M:%S%.fZ").to_string(),
-                    xsd::DATE_TIME,
-                )
+                Literal::new_typed_literal(dt.xsd_lexical(), xsd::DATE_TIME)
             },
             Self::Decimal(s) => Literal::new_typed_literal(s, xsd::DECIMAL),
             Self::Time(t) => {
-                Literal::new_typed_literal(
-                    t.format("%H:%M:%S%.f").to_string(),
-                    xsd::TIME,
-                )
+                Literal::new_typed_literal(t.xsd_lexical(), xsd::TIME)
             },
             Self::Binary(b) => {
                 Literal::new_typed_literal(

@@ -104,13 +104,21 @@ pub mod dcat {
         DATASET = "Dataset", DISTRIBUTION = "Distribution",
         DISTRIBUTION_P = "distribution", MEDIA_TYPE = "mediaType",
         BYTE_SIZE = "byteSize", DOWNLOAD_URL = "downloadURL",
-        COMPRESS_FORMAT = "compressFormat",
+        COMPRESS_FORMAT = "compressFormat", PACKAGE_FORMAT = "packageFormat",
     }
 }
 
 pub mod dcterms {
     terms! { "http://purl.org/dc/terms/";
         MODIFIED = "modified", TITLE = "title", IDENTIFIER = "identifier",
+        IS_PART_OF = "isPartOf",
+    }
+}
+
+pub mod csvw {
+    terms! { "http://www.w3.org/ns/csvw#";
+        DIALECT_CLASS = "Dialect", DIALECT = "dialect", DELIMITER = "delimiter",
+        QUOTE_CHAR = "quoteChar", ENCODING = "encoding", HEADER = "header",
     }
 }
 
