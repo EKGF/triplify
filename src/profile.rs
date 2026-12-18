@@ -535,4 +535,67 @@ mod tests {
         let p = profile(&[CellValue::DateTime(dt)]);
         assert_eq!(p.datatype, Some((xsd::DATE, 1)));
     }
+
+    /// The least and greatest literal of a column of text cells.
+    fn extremes(cells: &[&str]) -> (String, String) {
+        let cells: Vec<CellValue> = cells.iter().map(|s| text(s)).collect();
+        let (min, max) = profile(&cells).extremes.unwrap();
+        (min.value().to_owned(), max.value().to_owned())
+    }
+
+    #[test]
+    fn date_time_extremes_are_utc_with_pinned_lexical_forms() {
+        let p = profile(&[
+            text("2026-12-07T09:30:00+01:00"),
+            text("2026-12-07 08:45:00.5"),
+        ]);
+        assert_eq!(p.datatype, Some((xsd::DATE_TIME, 2)));
+        assert_eq!(
+            extremes(&["2026-12-07T09:30:00+01:00", "2026-12-07 08:45:00.5"]),
+            (
+                "2026-12-07T08:30:00".into(),
+                "2026-12-07T08:45:00.500".into()
+            )
+        );
+        assert_eq!(
+            extremes(&[
+                "2026-12-07T00:15:00.000001+05:30",
+                "2026-12-07T00:00:00.123456789Z",
+                "0000-01-01T00:00:00+00:01",
+            ]),
+            (
+                "-0001-12-31T23:59:00".into(),
+                "2026-12-07T00:00:00.123456789".into()
+            )
+        );
+        assert_eq!(
+            extremes(&["-0044-03-15T12:00:00", "2026-1-2T3:4:5.000000"]),
+            (
+                "-0044-03-15T12:00:00".into(),
+                "2026-01-02T03:04:05".into()
+            )
+        );
+    }
+
+    #[test]
+    fn date_extremes_have_pinned_lexical_forms() {
+        assert_eq!(
+            extremes(&["2026-12-07", "+2026-1-01", "-044-03-15"]),
+            ("-0044-03-15".into(), "2026-12-07".into())
+        );
+        let p = profile(&[text("2026-12-07"), text("2026-1-2")]);
+        assert_eq!(p.datatype, None);
+    }
+
+    /// Chrono carried leap seconds through to the literal.
+    #[test]
+    fn leap_second_date_time_extremes() {
+        assert_eq!(
+            extremes(&["2016-12-31T23:59:60Z", "2016-12-31T23:59:59.5Z"]),
+            (
+                "2016-12-31T23:59:59.500".into(),
+                "2016-12-31T23:59:60".into()
+            )
+        );
+    }
 }

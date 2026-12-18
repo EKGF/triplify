@@ -809,4 +809,120 @@ mod tests {
         ));
         assert!(!has_signature(b"-- PostgreSQL database dump\n"));
     }
+
+    /// The literal lexical form of a typed value; `None` when it stays text.
+    fn lexical(declared: &str, text: &str, utc: bool) -> Option<String> {
+        match MyKind::of(declared).cell(SqlValue::Bare(text.into()), utc) {
+            CellValue::Text(_) => None,
+            c => Some(c.literal().unwrap().value().to_owned()),
+        }
+    }
+
+    #[test]
+    fn date_and_time_lexical_forms_and_leniency_are_pinned() {
+        let cases: &[(&str, bool, &str, Option<&str>)] = &[
+            (
+                "datetime",
+                true,
+                "2026-12-07 09:30:00",
+                Some("2026-12-07T09:30:00"),
+            ),
+            (
+                "datetime(3)",
+                true,
+                "2026-12-07 09:30:00.123",
+                Some("2026-12-07T09:30:00.123"),
+            ),
+            (
+                "datetime(6)",
+                true,
+                "2026-12-07 09:30:00.100000",
+                Some("2026-12-07T09:30:00.100"),
+            ),
+            (
+                "datetime(6)",
+                true,
+                "2026-12-07 09:30:00.000100",
+                Some("2026-12-07T09:30:00.000100"),
+            ),
+            (
+                "datetime",
+                true,
+                "2026-1-2 3:4:5",
+                Some("2026-01-02T03:04:05"),
+            ),
+            (
+                "datetime",
+                true,
+                "1000-01-01 00:00:00",
+                Some("1000-01-01T00:00:00"),
+            ),
+            (
+                "datetime",
+                true,
+                "9999-12-31 23:59:59",
+                Some("9999-12-31T23:59:59"),
+            ),
+            ("datetime", true, "0000-00-00 00:00:00", None),
+            ("datetime", true, "2026-12-07T09:30:00", None),
+            ("datetime", true, "2026-12-07", None),
+            (
+                "timestamp",
+                true,
+                "2026-12-07 08:30:00",
+                Some("2026-12-07T08:30:00Z"),
+            ),
+            (
+                "timestamp(6)",
+                true,
+                "2026-12-07 08:30:00.5",
+                Some("2026-12-07T08:30:00.500Z"),
+            ),
+            (
+                "timestamp",
+                false,
+                "2026-12-07 08:30:00",
+                Some("2026-12-07T08:30:00"),
+            ),
+            ("timestamp", true, "0000-00-00 00:00:00", None),
+            ("date", true, "2026-12-07", Some("2026-12-07")),
+            ("date", true, "2026-1-2", Some("2026-01-02")),
+            ("date", true, "0000-00-00", None),
+            ("date", true, "2026-12-07 00:00:00", None),
+            ("time", true, "09:30:00", Some("09:30:00")),
+            (
+                "time(3)",
+                true,
+                "09:30:00.250",
+                Some("09:30:00.250"),
+            ),
+            ("time", true, "838:59:59", None),
+            ("time", true, "-01:00:00", None),
+            ("time", true, "24:00:00", None),
+        ];
+        for (declared, utc, text, expected) in cases {
+            assert_eq!(
+                lexical(declared, text, *utc).as_deref(),
+                *expected,
+                "{declared}: {text:?}"
+            );
+        }
+    }
+
+    /// Chrono carried leap seconds through to the literal.
+    #[test]
+    fn leap_seconds() {
+        assert_eq!(
+            lexical("datetime", "2016-12-31 23:59:60", true).as_deref(),
+            Some("2016-12-31T23:59:60")
+        );
+        assert_eq!(
+            lexical("timestamp", "2016-12-31 23:59:60", true).as_deref(),
+            Some("2016-12-31T23:59:60Z")
+        );
+        assert_eq!(
+            lexical("time", "23:59:60", true).as_deref(),
+            Some("23:59:60")
+        );
+    }
 }

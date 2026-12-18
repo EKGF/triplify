@@ -379,3 +379,177 @@ fn timestamp(naive: NaiveDateTime, zoned: bool) -> CellValue {
 fn time(t: Option<chrono::NaiveTime>) -> anyhow::Result<CellValue> {
     Ok(CellValue::Time(t.context("time out of range")?))
 }
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        arrow_array::{
+            Date32Array,
+            Date64Array,
+            Time32MillisecondArray,
+            Time32SecondArray,
+            Time64MicrosecondArray,
+            Time64NanosecondArray,
+            TimestampMicrosecondArray,
+            TimestampMillisecondArray,
+            TimestampNanosecondArray,
+            TimestampSecondArray,
+        },
+    };
+
+    /// The literal lexical form of the first value; `None` when the value
+    /// is out of range.
+    fn lexical(array: ArrayRef) -> Option<String> {
+        let field = Field::new("c", array.data_type().clone(), true);
+        let cell = Column::new(&array, &field).unwrap().cell(0).ok()?;
+        Some(cell.literal().unwrap().value().to_owned())
+    }
+
+    fn some(s: &str) -> Option<String> { Some(s.to_owned()) }
+
+    #[test]
+    fn dates_have_pinned_lexical_forms() {
+        let d32 = |v: i32| lexical(Arc::new(Date32Array::from(vec![v])));
+        assert_eq!(d32(0), some("1970-01-01"));
+        assert_eq!(d32(20_794), some("2026-12-07"));
+        assert_eq!(d32(-1), some("1969-12-31"));
+        assert_eq!(d32(-719_528), some("0000-01-01"));
+        assert_eq!(d32(-719_529), some("-0001-12-31"));
+        assert_eq!(d32(2_932_896), some("9999-12-31"));
+        let d64 = |v: i64| lexical(Arc::new(Date64Array::from(vec![v])));
+        assert_eq!(d64(0), some("1970-01-01"));
+        assert_eq!(d64(1_796_601_600_000), some("2026-12-07"));
+        assert_eq!(
+            d64(1_796_601_600_000 + 86_399_999),
+            some("2026-12-07")
+        );
+        assert_eq!(d64(-1), some("1969-12-31"));
+        assert_eq!(d64(i64::MAX), None);
+    }
+
+    #[test]
+    fn wall_clock_timestamps_have_pinned_lexical_forms() {
+        let s = |v: i64| lexical(Arc::new(TimestampSecondArray::from(vec![v])));
+        assert_eq!(s(0), some("1970-01-01T00:00:00"));
+        assert_eq!(s(1_796_635_800), some("2026-12-07T09:30:00"));
+        assert_eq!(s(-1), some("1969-12-31T23:59:59"));
+        assert_eq!(s(253_402_300_799), some("9999-12-31T23:59:59"));
+        assert_eq!(s(-62_167_219_201), some("-0001-12-31T23:59:59"));
+        assert_eq!(s(i64::MAX), None);
+        let ms = |v: i64| {
+            lexical(Arc::new(TimestampMillisecondArray::from(vec![v])))
+        };
+        assert_eq!(ms(1_796_635_800_000), some("2026-12-07T09:30:00"));
+        assert_eq!(
+            ms(1_796_635_800_500),
+            some("2026-12-07T09:30:00.500")
+        );
+        assert_eq!(ms(-1), some("1969-12-31T23:59:59.999"));
+        let us = |v: i64| {
+            lexical(Arc::new(TimestampMicrosecondArray::from(vec![v])))
+        };
+        assert_eq!(
+            us(1_796_635_800_500_000),
+            some("2026-12-07T09:30:00.500")
+        );
+        assert_eq!(
+            us(1_796_635_800_000_001),
+            some("2026-12-07T09:30:00.000001")
+        );
+        assert_eq!(us(-1), some("1969-12-31T23:59:59.999999"));
+        let ns =
+            |v: i64| lexical(Arc::new(TimestampNanosecondArray::from(vec![v])));
+        assert_eq!(
+            ns(1_796_635_800_000_001_000),
+            some("2026-12-07T09:30:00.000001")
+        );
+        assert_eq!(
+            ns(1_796_635_800_000_000_001),
+            some("2026-12-07T09:30:00.000000001")
+        );
+        assert_eq!(ns(-1), some("1969-12-31T23:59:59.999999999"));
+        assert_eq!(
+            ns(i64::MIN),
+            some("1677-09-21T00:12:43.145224192")
+        );
+        assert_eq!(
+            ns(i64::MAX),
+            some("2262-04-11T23:47:16.854775807")
+        );
+    }
+
+    #[test]
+    fn zoned_timestamps_are_utc_instants() {
+        let s = |v: i64| {
+            lexical(Arc::new(
+                TimestampSecondArray::from(vec![v]).with_timezone("UTC"),
+            ))
+        };
+        assert_eq!(s(1_796_635_800), some("2026-12-07T09:30:00Z"));
+        assert_eq!(s(253_402_300_799), some("9999-12-31T23:59:59Z"));
+        assert_eq!(s(-62_167_219_201), some("-0001-12-31T23:59:59Z"));
+        let ms = |v: i64| {
+            lexical(Arc::new(
+                TimestampMillisecondArray::from(vec![v])
+                    .with_timezone("Europe/Amsterdam"),
+            ))
+        };
+        assert_eq!(
+            ms(1_796_635_800_250),
+            some("2026-12-07T09:30:00.250Z")
+        );
+        let us = |v: i64| {
+            lexical(Arc::new(
+                TimestampMicrosecondArray::from(vec![v])
+                    .with_timezone("+05:30"),
+            ))
+        };
+        assert_eq!(us(-1), some("1969-12-31T23:59:59.999999Z"));
+        let ns = |v: i64| {
+            lexical(Arc::new(
+                TimestampNanosecondArray::from(vec![v]).with_timezone("UTC"),
+            ))
+        };
+        assert_eq!(ns(1), some("1970-01-01T00:00:00.000000001Z"));
+    }
+
+    #[test]
+    fn times_have_pinned_lexical_forms() {
+        let s = |v: i32| lexical(Arc::new(Time32SecondArray::from(vec![v])));
+        assert_eq!(s(0), some("00:00:00"));
+        assert_eq!(s(34_200), some("09:30:00"));
+        assert_eq!(s(86_399), some("23:59:59"));
+        assert_eq!(s(86_400), None);
+        assert_eq!(s(-1), None);
+        let ms =
+            |v: i32| lexical(Arc::new(Time32MillisecondArray::from(vec![v])));
+        assert_eq!(ms(34_200_250), some("09:30:00.250"));
+        assert_eq!(ms(86_399_999), some("23:59:59.999"));
+        assert_eq!(ms(86_400_000), None);
+        assert_eq!(ms(-1), None);
+        assert_eq!(ms(-1000), None);
+        let us =
+            |v: i64| lexical(Arc::new(Time64MicrosecondArray::from(vec![v])));
+        assert_eq!(us(34_200_000_000), some("09:30:00"));
+        assert_eq!(us(34_200_500_000), some("09:30:00.500"));
+        assert_eq!(us(34_200_000_001), some("09:30:00.000001"));
+        assert_eq!(us(86_400_000_000), None);
+        assert_eq!(us(-1), None);
+        let ns =
+            |v: i64| lexical(Arc::new(Time64NanosecondArray::from(vec![v])));
+        assert_eq!(ns(34_200_000_000_001), some("09:30:00.000000001"));
+        assert_eq!(ns(86_399_999_999_999), some("23:59:59.999999999"));
+        assert_eq!(ns(86_400_000_000_000), None);
+        assert_eq!(ns(-1), None);
+    }
+
+    /// Chrono carried five-digit years through to the literal.
+    #[test]
+    fn years_beyond_four_digits() {
+        let d32 = |v: i32| lexical(Arc::new(Date32Array::from(vec![v])));
+        assert_eq!(d32(2_932_897), some("+10000-01-01"));
+        let s = |v: i64| lexical(Arc::new(TimestampSecondArray::from(vec![v])));
+        assert_eq!(s(253_402_300_800), some("+10000-01-01T00:00:00"));
+    }
+}

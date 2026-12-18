@@ -581,3 +581,62 @@ fn describe_s3(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// The lexical form of `dcterms:modified`, `prov:startedAtTime` and the
+    /// S3 times: UTC as `+00:00`, with 0, 3, 6 or 9 fraction digits.
+    #[test]
+    fn instants_have_pinned_lexical_forms() {
+        let at = |secs: i64, nanos: u32| {
+            chrono::DateTime::from_timestamp(secs, nanos)
+                .map(|t| t.to_rfc3339())
+        };
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(at(0, 0), some("1970-01-01T00:00:00+00:00"));
+        assert_eq!(
+            at(1_796_635_800, 0),
+            some("2026-12-07T09:30:00+00:00")
+        );
+        assert_eq!(
+            at(1_796_635_800, 500_000_000),
+            some("2026-12-07T09:30:00.500+00:00")
+        );
+        assert_eq!(
+            at(1_796_635_800, 123_456_000),
+            some("2026-12-07T09:30:00.123456+00:00")
+        );
+        assert_eq!(
+            at(1_796_635_800, 123_456_789),
+            some("2026-12-07T09:30:00.123456789+00:00")
+        );
+        assert_eq!(
+            at(1_796_635_800, 1_000),
+            some("2026-12-07T09:30:00.000001+00:00")
+        );
+        assert_eq!(at(-1, 0), some("1969-12-31T23:59:59+00:00"));
+        assert_eq!(
+            at(-1, 999_000_000),
+            some("1969-12-31T23:59:59.999+00:00")
+        );
+        assert_eq!(
+            at(-62_167_219_200, 0),
+            some("0000-01-01T00:00:00+00:00")
+        );
+        assert_eq!(
+            at(253_402_300_799, 0),
+            some("9999-12-31T23:59:59+00:00")
+        );
+        assert_eq!(at(i64::MAX, 0), None);
+    }
+
+    #[test]
+    fn file_times_convert_to_instants() {
+        let t = std::time::UNIX_EPOCH +
+            std::time::Duration::new(1_796_635_800, 250_000_000);
+        assert_eq!(
+            chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339(),
+            "2026-12-07T09:30:00.250+00:00"
+        );
+    }
+}
