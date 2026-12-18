@@ -9,6 +9,7 @@ use {
         mapping::{SourceMapping, ViewMapping},
         null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
+        row_digest::RowDigester,
         suggest::{ColumnSuggester, Suggestion},
         temporal::{UtcDateTime, XsdLexical},
         vocab::{prov, raw, rdf, rdfs, xsd},
@@ -188,7 +189,7 @@ pub enum CellValue {
 
 impl CellValue {
     /// The `raw:` class of a value holding this cell.
-    fn class(&self) -> NamedNodeRef<'static> {
+    pub(crate) fn class(&self) -> NamedNodeRef<'static> {
         match self {
             Self::Null { .. } => raw::NULL_VALUE,
             Self::List(_) => raw::LIST_VALUE,
@@ -564,6 +565,7 @@ impl SourceEmitter {
             part: None,
             mapping,
             derived: HashSet::new(),
+            digester: RowDigester::default(),
         })
     }
 }
@@ -597,6 +599,8 @@ pub struct ViewEmitter<'a> {
     mapping:    Option<ViewMapping>,
     /// Mapped columns whose predicate already links to its raw column.
     derived:    HashSet<ColumnNumber>,
+    /// Computes `raw:rowDigest`, reusing its buffers.
+    digester:   RowDigester,
 }
 
 impl ViewEmitter<'_> {
@@ -871,6 +875,11 @@ impl ViewEmitter<'_> {
         if let Some(part) = &self.part {
             out.quad(row.clone(), raw::FROM_PART, part);
         }
+        out.quad(
+            row.clone(),
+            raw::ROW_DIGEST,
+            self.digester.digest(cells).literal(),
+        );
         if let Some((key, _)) = keyed {
             out.quad(
                 row,

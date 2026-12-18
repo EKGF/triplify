@@ -3,6 +3,15 @@
 ## Unreleased
 ### Features
 
+- **Row digests (`raw:rowDigest`).** Every data row of every view (CSV, TSV,
+  workbooks, Parquet, Avro, ORC, SQL dumps) carries the SHA-256 of its
+  captured values in the raw ontology's canonical form: one
+  `<column number> TAB <N-Triples literal or null> LF` line per value, in
+  column order. Byte layout, quoting, line endings and header text do not
+  change it. With a key rule (`--mapping`) two captures of a file can be
+  compared in SPARQL to list added, removed and changed rows; the query is in
+  the Output model page. Triplify itself does not compare captures.
+
 - **Skip sources already captured (`--skip-known <MANIFEST>`,
   `--write-manifest <MANIFEST>`).** A manifest lists content SHA-256 digests,
   one lowercase hex digest per line (`#` comments and blank lines allowed,
