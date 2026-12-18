@@ -3,6 +3,7 @@
 use {
     crate::{
         checksum::TrailerIris,
+        dialect::CsvOptions,
         emit::{GraphEmitter, Header, QuadSender, SourceEmitter},
         iri::{ContentDigest, RunIri, SourceIris},
         location::Location,
@@ -10,6 +11,7 @@ use {
         null::NullMarkers,
         s3::S3Store,
         source::Input,
+        temporal::XsdLexical,
         vocab::{dcat, prov, rdf, xsd},
         walk::{Candidate, Walker},
         writer::Output,
@@ -46,6 +48,7 @@ pub struct Triplify {
     profile:     bool,
     header:      Header,
     nulls:       NullMarkers,
+    csv:         CsvOptions,
     mapping:     Option<Mapping>,
 }
 
@@ -79,6 +82,7 @@ impl Triplify {
             profile: false,
             header: Header::FirstRow,
             nulls: NullMarkers::default(),
+            csv: CsvOptions::default(),
             mapping: None,
         }
     }
@@ -92,6 +96,13 @@ impl Triplify {
 
     /// Compute column profiles (counts, inferred datatype, statistics).
     /// Text that means no value (`--null-markers`); empty text always does.
+    /// The character encoding and delimiter of CSV/TSV files, when they
+    /// are not read from the files themselves.
+    pub fn with_csv_options(mut self, csv: CsvOptions) -> Self {
+        self.csv = csv;
+        self
+    }
+
     pub fn with_null_markers(mut self, nulls: NullMarkers) -> Self {
         self.nulls = nulls;
         self
@@ -110,7 +121,7 @@ impl Triplify {
     }
 
     pub async fn run(self) -> anyhow::Result<Summary> {
-        let started = chrono::Utc::now();
+        let started = jiff::Timestamp::now();
         let run = RunIri::new();
         // producers -> [encoder pool] -> writer; bounded for backpressure.
         let (to_writer, rx) = flume::bounded(self.concurrency * 4);
@@ -238,7 +249,8 @@ impl Triplify {
                 .with_mapping(mapping.for_source(&name, source.display()));
         }
         let emitter =
-            crate::reader::read(&source, emitter, &self.store).await?;
+            crate::reader::read(&source, emitter, &self.store, self.csv)
+                .await?;
         emitter.finish_mapping()?;
         let mut out = emitter.into_inner();
         out.flush().await?;
@@ -253,22 +265,22 @@ impl Triplify {
     async fn describe_run(
         &self,
         run: &RunIri,
-        started: chrono::DateTime<chrono::Utc>,
+        started: jiff::Timestamp,
         produced: &[Produced],
         tx: QuadSender,
     ) -> anyhow::Result<()> {
         let mut out = GraphEmitter::new(run.graph().clone(), tx);
         let a = run.node().clone();
         let agent = RunIri::agent();
-        let time = |t: chrono::DateTime<chrono::Utc>| {
-            Literal::new_typed_literal(t.to_rfc3339(), xsd::DATE_TIME)
+        let time = |t: jiff::Timestamp| {
+            Literal::new_typed_literal(t.xsd_lexical(), xsd::DATE_TIME)
         };
         out.quad(a.clone(), rdf::TYPE, prov::ACTIVITY.into_owned());
         out.quad(a.clone(), prov::STARTED_AT_TIME, time(started));
         out.quad(
             a.clone(),
             prov::ENDED_AT_TIME,
-            time(chrono::Utc::now()),
+            time(jiff::Timestamp::now()),
         );
         out.quad(
             a.clone(),

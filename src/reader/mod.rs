@@ -13,13 +13,16 @@ mod spreadsheet;
 
 use {
     crate::{
+        dialect::CsvOptions,
         emit::{CellValue, Header, Node, SourceEmitter, ViewEmitter},
         formula::{Formula, R1C1},
-        iri::{ColumnNumber, ContentDigest, FileIris as _, RowNumber},
+        iri::{ColumnNumber, ContentDigest, FileIris, RowNumber},
         s3::{S3Store, S3Url},
         source::{Input, Origin, Source, SourceKind},
+        temporal::XsdLexical as _,
     },
     anyhow::Context as _,
+    oxrdf::NamedNode,
     std::{
         collections::{BTreeMap, BTreeSet},
         sync::Arc,
@@ -118,19 +121,21 @@ pub async fn read(
     input: &Input,
     emitter: SourceEmitter,
     store: &Arc<S3Store>,
+    options: CsvOptions,
 ) -> anyhow::Result<SourceEmitter> {
     match input {
-        Input::File(source) => read_file(source, emitter, store).await,
+        Input::File(source) => read_file(source, emitter, store, options).await,
         Input::Dataset(dataset) => {
             let parts = dataset
                 .parts()
                 .iter()
                 .map(|p| {
-                    let node = Arc::new(emitter.iris().part(p.number()).file());
-                    PartInput::new(p.source().clone(), Some(node))
+                    let iris = emitter.iris().part(p.number());
+                    let node = Arc::new(iris.file());
+                    PartInput::new(p.source().clone(), Some(node), &iris)
                 })
                 .collect::<Vec<_>>();
-            read_parts(dataset.kind(), parts, emitter, store).await
+            read_parts(dataset.kind(), parts, emitter, store, options).await
         },
     }
 }
@@ -141,10 +146,15 @@ async fn read_parts(
     parts: Vec<PartInput>,
     emitter: SourceEmitter,
     store: &Arc<S3Store>,
+    options: CsvOptions,
 ) -> anyhow::Result<SourceEmitter> {
     match kind {
-        SourceKind::Csv => csv::read(&parts, b',', store, emitter).await,
-        SourceKind::Tsv => csv::read(&parts, b'\t', store, emitter).await,
+        SourceKind::Csv => {
+            csv::read(&parts, csv::Format::Csv, options, store, emitter).await
+        },
+        SourceKind::Tsv => {
+            csv::read(&parts, csv::Format::Tsv, options, store, emitter).await
+        },
         SourceKind::Parquet => {
             parquet::read(parts, Arc::clone(store), emitter).await
         },
@@ -156,11 +166,12 @@ async fn read_file(
     source: &Source,
     emitter: SourceEmitter,
     store: &Arc<S3Store>,
+    options: CsvOptions,
 ) -> anyhow::Result<SourceEmitter> {
     match (source.kind(), source.origin()) {
         (SourceKind::Csv | SourceKind::Tsv | SourceKind::Parquet, _) => {
-            let part = PartInput::new(source.clone(), None);
-            read_parts(source.kind(), vec![part], emitter, store).await
+            let part = PartInput::new(source.clone(), None, emitter.iris());
+            read_parts(source.kind(), vec![part], emitter, store, options).await
         },
         (SourceKind::PgDump, _) => {
             pg_dump::read(open_stream(source, store).await?, emitter).await
@@ -223,12 +234,27 @@ async fn read_file(
 /// dataset with the node its rows name in `raw:fromPart`.
 #[derive(Debug, Clone)]
 pub(crate) struct PartInput {
-    source: Source,
-    node:   Option<Node>,
+    source:  Source,
+    /// The part's node in a partitioned dataset; none for a single file.
+    node:    Option<Node>,
+    /// The file's own node and its dialect's.
+    file:    NamedNode,
+    dialect: NamedNode,
 }
 
 impl PartInput {
-    fn new(source: Source, node: Option<Node>) -> Self { Self { source, node } }
+    fn new(source: Source, node: Option<Node>, iris: &impl FileIris) -> Self {
+        Self {
+            source,
+            node,
+            file: iris.file(),
+            dialect: iris.dialect(),
+        }
+    }
+
+    fn file(&self) -> &NamedNode { &self.file }
+
+    fn dialect(&self) -> &NamedNode { &self.dialect }
 
     fn source(&self) -> &Source { &self.source }
 
@@ -495,11 +521,19 @@ impl CellValue {
             Self::Integer(i) => i.to_string(),
             Self::Double(d) => d.to_string(),
             Self::Boolean(b) => b.to_string(),
-            Self::DateTime(dt) => dt.to_string(),
-            Self::Date(d) => d.to_string(),
-            Self::DateTimeUtc(dt) => dt.to_rfc3339(),
+            Self::DateTime(dt) => {
+                format!(
+                    "{} {}",
+                    dt.date().xsd_lexical(),
+                    dt.time().xsd_lexical()
+                )
+            },
+            Self::Date(d) => d.xsd_lexical(),
+            Self::DateTimeUtc(dt) => {
+                format!("{}+00:00", dt.civil().xsd_lexical())
+            },
             Self::Decimal(s) => s.clone(),
-            Self::Time(t) => t.to_string(),
+            Self::Time(t) => t.xsd_lexical(),
             Self::Binary(b) => hex::encode_upper(b),
             Self::Null { source_text } => {
                 source_text.clone().unwrap_or_default()

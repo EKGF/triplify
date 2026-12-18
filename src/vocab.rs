@@ -112,6 +112,13 @@ pub mod dcterms {
     }
 }
 
+pub mod csvw {
+    terms! { "http://www.w3.org/ns/csvw#";
+        DIALECT_CLASS = "Dialect", DIALECT = "dialect", DELIMITER = "delimiter",
+        QUOTE_CHAR = "quoteChar", ENCODING = "encoding", HEADER = "header",
+    }
+}
+
 pub mod spdx {
     terms! { "http://spdx.org/rdf/terms#";
         CHECKSUM_CLASS = "Checksum", CHECKSUM = "checksum",
