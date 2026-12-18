@@ -43,6 +43,63 @@ impl std::fmt::Display for Candidate {
     }
 }
 
+/// The ignore file of a directory or S3 prefix, in `.gitignore` syntax.
+pub const TRIPLIFY_IGNORE: &str = ".triplifyignore";
+
+/// The `.triplifyignore` at the root of an S3 prefix, if any: objects it
+/// ignores, matched by their key relative to the prefix, are not sources.
+/// Unlike local directories, nested `.triplifyignore` objects in
+/// sub-prefixes are not read.
+struct TriplifyIgnore(Option<ignore::gitignore::Gitignore>);
+
+impl TriplifyIgnore {
+    async fn of_prefix(
+        store: &S3Store,
+        prefix: &S3Url,
+        objects: &[S3Url],
+    ) -> anyhow::Result<Self> {
+        use anyhow::Context as _;
+        let key = format!("{}{TRIPLIFY_IGNORE}", prefix.key());
+        let Some(url) = objects.iter().find(|o| o.key() == key) else {
+            return Ok(Self(None));
+        };
+        let meta = store.head(url).await?;
+        let bytes = store
+            .get(url, &meta, None)
+            .await?
+            .collect()
+            .await?
+            .into_bytes();
+        let text = std::str::from_utf8(&bytes)
+            .with_context(|| format!("{url} is not UTF-8"))?;
+        let mut builder = ignore::gitignore::GitignoreBuilder::new("");
+        for (n, line) in text.lines().enumerate() {
+            builder
+                .add_line(None, line)
+                .with_context(|| format!("{url}: line {}", n + 1))?;
+        }
+        Ok(Self(Some(builder.build()?)))
+    }
+
+    /// The objects that are not ignored, the ignore file itself excluded.
+    fn filter(&self, prefix: &S3Url, objects: Vec<S3Url>) -> Vec<S3Url> {
+        let Some(ignore) = &self.0 else {
+            return objects
+        };
+        objects
+            .into_iter()
+            .filter(|o| {
+                let relative =
+                    o.key().strip_prefix(prefix.key()).unwrap_or(o.key());
+                relative != TRIPLIFY_IGNORE &&
+                    !ignore
+                        .matched_path_or_any_parents(relative, false)
+                        .is_ignore()
+            })
+            .collect()
+    }
+}
+
 /// Walks local roots on a blocking thread and lists S3 prefixes, streaming
 /// candidates as they are found.
 #[derive(Debug, Clone)]
@@ -80,6 +137,18 @@ impl Walker {
             tokio::spawn(async move {
                 match store.list(&url).await {
                     Ok(objects) => {
+                        let objects = match TriplifyIgnore::of_prefix(
+                            &store, &url, &objects,
+                        )
+                        .await
+                        {
+                            Ok(ignore) => ignore.filter(&url, objects),
+                            Err(e) => {
+                                error!("{url}: {e:#}");
+                                failed.fetch_add(1, Ordering::Relaxed);
+                                return;
+                            },
+                        };
                         let (datasets, objects) =
                             DatasetCandidate::split_s3(&url, objects);
                         let mut candidates = Vec::new();
@@ -153,6 +222,9 @@ impl Walker {
             builder.add(root);
         }
         builder
+            // `.triplifyignore` files, in .gitignore syntax, take precedence
+            // over .gitignore: `!pattern` re-includes git-ignored files.
+            .add_custom_ignore_filename(TRIPLIFY_IGNORE)
             .hidden(true)
             .git_ignore(true)
             .git_exclude(true)
@@ -233,5 +305,38 @@ impl Walker {
                 }
             })
         });
+    }
+}
+
+#[cfg(test)]
+mod triplifyignore_tests {
+    use super::*;
+
+    fn ignore(lines: &[&str]) -> TriplifyIgnore {
+        let mut b = ignore::gitignore::GitignoreBuilder::new("");
+        for l in lines {
+            b.add_line(None, l).unwrap();
+        }
+        TriplifyIgnore(Some(b.build().unwrap()))
+    }
+
+    #[test]
+    fn s3_objects_are_matched_relative_to_the_prefix() {
+        let prefix = S3Url::new("b", "dumps/");
+        let objects = [
+            "dumps/a.csv",
+            "dumps/logs/x.csv",
+            "dumps/package.json",
+            "dumps/.triplifyignore",
+            "dumps/keep/package.json",
+        ]
+        .map(|k| S3Url::new("b", k))
+        .to_vec();
+        let kept: Vec<String> = ignore(&["/package.json", "logs/"])
+            .filter(&prefix, objects)
+            .iter()
+            .map(|o| o.key().to_owned())
+            .collect();
+        assert_eq!(kept, ["dumps/a.csv", "dumps/keep/package.json"]);
     }
 }

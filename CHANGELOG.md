@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Features
+
+- **`.triplifyignore` files**, in `.gitignore` syntax, list files that are
+  not sources, in local directories and at the root of an S3 prefix. They take
+  precedence over `.gitignore`, so `!pattern` re-includes git-ignored files.
+
 ### Changes
 
 - **Nulls are absent by default.** A format's nulls (JSON `null`, Parquet,
