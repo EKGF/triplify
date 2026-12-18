@@ -37,6 +37,9 @@ pub enum SqlDialect {
 }
 
 impl SqlDialect {
+    /// How many leading bytes of a compressed file are decompressed for
+    /// [`Self::HEAD_BYTES`] of content.
+    const COMPRESSED_HEAD_BYTES: u64 = 64 * 1024;
     /// How many leading bytes [`Self::sniff`] looks at.
     pub const HEAD_BYTES: u64 = 4096;
 
@@ -51,14 +54,36 @@ impl SqlDialect {
         }
     }
 
+    /// The dump format of a file whose first stored bytes are `raw`, if any;
+    /// a compressed file's head is decompressed first.
+    fn sniff_stored(name: &str, raw: &[u8]) -> Option<Self> {
+        match crate::compression::Compression::of_name(name) {
+            Some((c, _)) => {
+                Self::sniff(&c.head(raw, Self::HEAD_BYTES as usize))
+            },
+            None => Self::sniff(raw),
+        }
+    }
+
+    fn stored_head_bytes(name: &str) -> u64 {
+        if crate::compression::Compression::of_name(name).is_some() {
+            Self::COMPRESSED_HEAD_BYTES
+        } else {
+            Self::HEAD_BYTES
+        }
+    }
+
     /// The dump format of the local file at `path`, if any.
     pub fn of_file(path: &std::path::Path) -> Option<Self> {
         use std::io::Read as _;
-        let mut head = Vec::with_capacity(4096);
+        let name = path.file_name()?.to_str()?;
+        let mut head = Vec::new();
         std::fs::File::open(path)
-            .and_then(|f| f.take(Self::HEAD_BYTES).read_to_end(&mut head))
+            .and_then(|f| {
+                f.take(Self::stored_head_bytes(name)).read_to_end(&mut head)
+            })
             .ok()?;
-        Self::sniff(&head)
+        Self::sniff_stored(name, &head)
     }
 
     /// The dump format of the S3 object at `url`, read from its first bytes.
@@ -67,7 +92,7 @@ impl SqlDialect {
         url: &S3Url,
     ) -> anyhow::Result<Option<Self>> {
         let meta = store.head(url).await?;
-        let end = meta.size.min(Self::HEAD_BYTES);
+        let end = meta.size.min(Self::stored_head_bytes(url.file_name()));
         if end == 0 {
             return Ok(None);
         }
@@ -77,7 +102,7 @@ impl SqlDialect {
             .collect()
             .await?
             .into_bytes();
-        Ok(Self::sniff(&head))
+        Ok(Self::sniff_stored(url.file_name(), &head))
     }
 
     pub fn kind(self) -> SourceKind {
@@ -137,23 +162,11 @@ async fn read_file(
             let part = PartInput::new(source.clone(), None);
             read_parts(source.kind(), vec![part], emitter, store).await
         },
-        (SourceKind::PgDump, Origin::Local { path, .. }) => {
-            let file = tokio::fs::File::open(path).await?;
-            pg_dump::read(file, emitter).await
+        (SourceKind::PgDump, _) => {
+            pg_dump::read(open_stream(source, store).await?, emitter).await
         },
-        (SourceKind::PgDump, Origin::S3 { url, meta }) => {
-            let body = store.get(url, meta, None).await?.into_async_read();
-            let body = Verified::new(body, source.digest());
-            pg_dump::read(body, emitter).await
-        },
-        (SourceKind::MysqlDump, Origin::Local { path, .. }) => {
-            let file = tokio::fs::File::open(path).await?;
-            mysql_dump::read(file, emitter).await
-        },
-        (SourceKind::MysqlDump, Origin::S3 { url, meta }) => {
-            let body = store.get(url, meta, None).await?.into_async_read();
-            let body = Verified::new(body, source.digest());
-            mysql_dump::read(body, emitter).await
+        (SourceKind::MysqlDump, _) => {
+            mysql_dump::read(open_stream(source, store).await?, emitter).await
         },
         (SourceKind::Sql, _) => {
             anyhow::bail!("{}: not a recognised SQL dump", source.display())
@@ -230,17 +243,7 @@ impl PartInput {
         &self,
         store: &S3Store,
     ) -> anyhow::Result<Box<dyn AsyncRead + Unpin + Send>> {
-        Ok(match self.source.origin() {
-            Origin::Local { path, .. } => {
-                Box::new(tokio::fs::File::open(path).await.with_context(
-                    || format!("cannot open {}", path.display()),
-                )?)
-            },
-            Origin::S3 { url, meta } => {
-                let body = store.get(url, meta, None).await?.into_async_read();
-                Box::new(Verified::new(body, self.source.digest()))
-            },
-        })
+        open_stream(&self.source, store).await
     }
 }
 
@@ -503,4 +506,28 @@ impl CellValue {
             },
         }
     }
+}
+
+/// A source's content as a stream: S3 content is verified against the
+/// digest its IRIs were minted from, and a compressed file is decompressed.
+async fn open_stream(
+    source: &Source,
+    store: &S3Store,
+) -> anyhow::Result<Box<dyn AsyncRead + Unpin + Send>> {
+    let raw: Box<dyn AsyncRead + Unpin + Send> =
+        match source.origin() {
+            Origin::Local { path, .. } => {
+                Box::new(tokio::fs::File::open(path).await.with_context(
+                    || format!("cannot open {}", path.display()),
+                )?)
+            },
+            Origin::S3 { url, meta } => {
+                let body = store.get(url, meta, None).await?.into_async_read();
+                Box::new(Verified::new(body, source.digest()))
+            },
+        };
+    Ok(match source.compression() {
+        Some(c) => c.decoder(raw),
+        None => raw,
+    })
 }

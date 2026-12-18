@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Compressed CSV, TSV and SQL dump files** (`.gz`, `.zst`) are captured
+  as stored, with `dcat:compressFormat`, and decompressed as they are read.
+
 ## 0.3.2 (2026-12-17)
 ### Documentation
 
