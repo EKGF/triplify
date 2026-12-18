@@ -2,8 +2,9 @@
 
 use {
     crate::{
+        dialect::{CsvDialect, CsvOptions, Delimiter, decode_prefix},
         emit::{GraphEmitter, QuadSender, SourceEmitter},
-        iri::{ColumnNumber, SourceIris, ViewNumber},
+        iri::{ColumnNumber, FileIris as _, SourceIris, ViewNumber},
         source::{FileDescription, Fingerprint, SourceKind},
     },
     anyhow::{Context as _, ensure},
@@ -30,25 +31,40 @@ impl DelimitedFormat {
         }
     }
 
-    fn delimiter(self) -> u8 {
+    fn delimiter(self) -> Delimiter {
         match self {
-            Self::Csv => b',',
-            Self::Tsv => b'\t',
+            Self::Csv => Delimiter::COMMA,
+            Self::Tsv => Delimiter::TAB,
         }
     }
 
-    async fn read_header(self, prefix: &[u8]) -> anyhow::Result<ByteRecord> {
+    /// The dialect read from the prefix, and the first record decoded.
+    async fn read_header(
+        self,
+        prefix: &[u8],
+        complete: bool,
+        options: CsvOptions,
+    ) -> anyhow::Result<(CsvDialect, ByteRecord)> {
+        let sample = &prefix[..prefix.len().min(CsvDialect::HEAD_BYTES)];
+        let dialect = CsvDialect::sniff(
+            sample,
+            self.delimiter(),
+            self == Self::Csv,
+            options,
+        )?;
+        let text = decode_prefix(prefix, dialect.encoding, complete)?;
         let mut reader = AsyncReaderBuilder::new()
-            .delimiter(self.delimiter())
+            .delimiter(dialect.delimiter.byte())
+            .quote(dialect.quote)
             .has_headers(false)
-            .create_reader(prefix);
+            .create_reader(text.as_bytes());
         let mut record = ByteRecord::new();
         reader.read_byte_record(&mut record).await?;
         ensure!(
             reader.position().byte() <= MAX_HEADER_BYTES,
             "delimited header exceeds {MAX_HEADER_BYTES} bytes"
         );
-        Ok(record)
+        Ok((dialect, record))
     }
 }
 
@@ -59,6 +75,7 @@ pub struct DelimitedSource {
     location: NamedNode,
     name:     String,
     size:     u64,
+    csv:      CsvOptions,
 }
 
 impl DelimitedSource {
@@ -71,7 +88,19 @@ impl DelimitedSource {
         name: String,
         size: u64,
     ) -> Self {
-        Self { format, location, name, size }
+        Self {
+            format,
+            location,
+            name,
+            size,
+            csv: CsvOptions::default(),
+        }
+    }
+
+    /// Fix the encoding or delimiter instead of reading them from the input.
+    pub fn with_csv_options(mut self, csv: CsvOptions) -> Self {
+        self.csv = csv;
+        self
     }
 
     /// Send structured quads to a concurrently drained Triplify channel.
@@ -98,7 +127,9 @@ impl DelimitedSource {
             .take(MAX_HEADER_BYTES + 1)
             .read_to_end(&mut prefix)
             .await?;
-        let header = self.format.read_header(&prefix).await?;
+        let complete = (prefix.len() as u64) < MAX_HEADER_BYTES + 1;
+        let (dialect, header) =
+            self.format.read_header(&prefix, complete, self.csv).await?;
 
         let mut fingerprint = Fingerprint::new(self.size);
         fingerprint.observe(&prefix);
@@ -121,14 +152,16 @@ impl DelimitedSource {
             title: None,
             modified: None,
             git_blob: Some(&git_blob),
+            compression: None,
         }
         .emit(&source, &iris, &mut out);
+        dialect.describe(&iris.file(), &iris.dialect(), true, &mut out);
         let mut emitter = SourceEmitter::new(iris, out);
         {
             let mut view = emitter.view(ViewNumber(1), None)?;
             for (index, field) in header.iter().enumerate() {
                 let number = u32::try_from(index + 1)?;
-                let label = String::from_utf8_lossy(field);
+                let label = std::str::from_utf8(field)?;
                 view.column(ColumnNumber(number), Some(label.trim()));
                 view.out().flush_if_full().await?;
             }

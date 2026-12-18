@@ -59,6 +59,47 @@ each format's types to XSD datatypes.
   Avro or ORC null, a SQL dump's `NULL` or `\N`, or a spreadsheet error cell
   such as `#N/A`.
 
+## Encodings and delimiters
+
+Each CSV and TSV file's dialect is read from its first 64 KiB and recorded on
+the file with the W3C [CSV on the Web](https://www.w3.org/ns/csvw) vocabulary:
+
+```turtle
+<file> csvw:dialect <file/dialect> .
+<file/dialect> a csvw:Dialect ;
+    csvw:encoding "windows-1252" ;
+    csvw:delimiter ";" ;
+    csvw:quoteChar "\"" ;
+    csvw:header true .
+```
+
+- **Encoding.** A byte-order mark names UTF-8 or UTF-16 (LE or BE).
+  Without one, text is UTF-8 unless `--encoding` names another, such as
+  `windows-1252` or `latin1` (any [WHATWG label](https://encoding.spec.whatwg.org/#names-and-labels)).
+  Text that is invalid in its encoding **fails the source** and names the
+  byte offset. Triplify never replaces bytes it cannot decode, because that
+  would silently change the captured values.
+- **Delimiter.** A `.csv` file's delimiter is whichever of `,` `;` tab and
+  `|` every sampled record contains equally often, at least once; quoted
+  text does not count. Without such a candidate, for example in a
+  single-column file, it is `,`. `.tsv` files are tab-delimited.
+  `--delimiter` sets it for every file.
+- **Partitioned datasets.** Every part must have the first part's dialect.
+
+## Compressed files
+
+CSV, TSV and SQL dump files can be gzip- or zstd-compressed, as
+`orders.csv.gz` or `db.sql.zst`. Triplify captures the file as it is stored:
+its size and SHA-256 are those of the compressed bytes, and it records
+`dcat:compressFormat` (`application/gzip` or `application/zstd`) beside the
+`dcat:mediaType` of its content. The content is decompressed as it is read,
+including files of several concatenated members. A compressed SQL file is a
+dump when its decompressed start says so.
+
+Parquet, Avro, ORC and workbooks are read with random access, so compressed
+copies of them, such as `book.xlsx.gz`, are not sources. Their own formats
+compress internally.
+
 ## Archives
 
 Zip (`.zip`), tar (`.tar`) and gzip-compressed tar (`.tar.gz`, `.tgz`)

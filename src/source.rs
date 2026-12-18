@@ -4,6 +4,7 @@ use {
     crate::{
         emit::{GraphEmitter, Node},
         iri::{ContentDigest, FileIris},
+        temporal::XsdLexical,
         vocab::{dcat, dcterms, prov, raw, rdf, spdx, xsd},
     },
     oxrdf::{Literal, NamedNode},
@@ -55,8 +56,14 @@ impl SourceKind {
         Self::from_name(path.file_name()?.to_str()?)
     }
 
-    /// Detect the format from a file or object name's extension.
+    /// Detect the format from a file or object name's extension, looking
+    /// through a compression extension for formats read as a stream
+    /// (`orders.csv.gz`).
     pub fn from_name(name: &str) -> Option<Self> {
+        if let Some((_, stem)) = crate::compression::Compression::of_name(name)
+        {
+            return Self::from_name(stem).filter(|k| k.is_compressible());
+        }
         let (_, ext) = name.rsplit_once('.')?;
         let ext = ext.to_ascii_lowercase();
         Some(match ext.as_str() {
@@ -71,6 +78,14 @@ impl SourceKind {
             "sql" => Self::Sql,
             _ => return None,
         })
+    }
+
+    /// Whether this format is read as a stream, so it can be compressed.
+    pub fn is_compressible(self) -> bool {
+        matches!(
+            self,
+            Self::Csv | Self::Tsv | Self::Sql | Self::PgDump | Self::MysqlDump
+        )
     }
 
     /// Whether parts of this format can form a partitioned dataset.
@@ -116,7 +131,7 @@ impl SourceKind {
 pub enum Origin {
     Local {
         path:     PathBuf,
-        modified: Option<chrono::DateTime<chrono::Utc>>,
+        modified: Option<jiff::Timestamp>,
         git:      Option<GitOrigin>,
     },
     S3 {
@@ -287,7 +302,10 @@ impl Source {
             .with_context(|| format!("cannot resolve {}", path.display()))?;
         let meta = tokio::fs::metadata(&path).await?;
         let size = meta.len();
-        let modified = meta.modified().ok().map(chrono::DateTime::from);
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| jiff::Timestamp::try_from(t).ok());
         let file = tokio::fs::File::open(&path).await?;
         let (digest, git_blob) = Fingerprint::new(size).read(file).await?;
         let git = GitOrigin::discover(path.clone()).await;
@@ -347,6 +365,21 @@ impl Source {
     pub fn origin(&self) -> &Origin { &self.origin }
 
     pub fn kind(&self) -> SourceKind { self.kind }
+
+    /// How the file is compressed, from its name (`orders.csv.gz`).
+    pub fn compression(&self) -> Option<crate::compression::Compression> {
+        let name = match &self.origin {
+            Origin::Local { path, .. } => {
+                path.file_name()?.to_str()?.to_owned()
+            },
+            Origin::S3 { url, .. } => url.file_name().to_owned(),
+            // A member is compressed by its own name in the archive.
+            Origin::Member { member, .. } => {
+                member.path().file_name().to_owned()
+            },
+        };
+        crate::compression::Compression::of_name(&name).map(|(c, _)| c)
+    }
 
     pub fn digest(&self) -> ContentDigest { self.digest }
 
@@ -409,6 +442,7 @@ impl Source {
             title: None,
             modified,
             git_blob: self.git_blob.as_deref(),
+            compression: self.compression(),
         }
         .emit(&s, iris, out);
         match &self.origin {
@@ -434,14 +468,15 @@ impl Source {
     ) {
         let s: Node = Arc::new(iris.file());
         FileDescription {
-            kind:     self.kind,
-            size:     self.size,
-            digest:   self.digest,
-            location: None,
-            name:     Some(member.path().file_name()),
-            title:    Some(member.path().as_str()),
-            modified: None,
-            git_blob: self.git_blob.as_deref(),
+            kind:        self.kind,
+            size:        self.size,
+            digest:      self.digest,
+            location:    None,
+            name:        Some(member.path().file_name()),
+            title:       Some(member.path().as_str()),
+            modified:    None,
+            git_blob:    self.git_blob.as_deref(),
+            compression: self.compression(),
         }
         .emit(&s, iris, out);
         let archive = member.archive().describe(out);
@@ -451,15 +486,16 @@ impl Source {
 
 /// Core physical file metadata shared by standalone and embedded captures.
 pub(crate) struct FileDescription<'a> {
-    pub(crate) kind:     SourceKind,
-    pub(crate) size:     u64,
-    pub(crate) digest:   ContentDigest,
-    pub(crate) location: Option<&'a NamedNode>,
-    pub(crate) name:     Option<&'a str>,
+    pub(crate) kind:        SourceKind,
+    pub(crate) size:        u64,
+    pub(crate) digest:      ContentDigest,
+    pub(crate) location:    Option<&'a NamedNode>,
+    pub(crate) name:        Option<&'a str>,
     /// The `dcterms:title`, when it is not the file name.
-    pub(crate) title:    Option<&'a str>,
-    pub(crate) modified: Option<chrono::DateTime<chrono::Utc>>,
-    pub(crate) git_blob: Option<&'a str>,
+    pub(crate) title:       Option<&'a str>,
+    pub(crate) modified:    Option<jiff::Timestamp>,
+    pub(crate) git_blob:    Option<&'a str>,
+    pub(crate) compression: Option<crate::compression::Compression>,
 }
 
 impl FileDescription<'_> {
@@ -501,6 +537,16 @@ impl FileDescription<'_> {
                 self.kind.media_type()
             )),
         );
+        if let Some(c) = self.compression {
+            out.quad(
+                s.clone(),
+                dcat::COMPRESS_FORMAT,
+                NamedNode::new_unchecked(format!(
+                    "https://www.iana.org/assignments/media-types/{}",
+                    c.media_type()
+                )),
+            );
+        }
         out.quad(
             s.clone(),
             dcat::BYTE_SIZE,
@@ -513,7 +559,7 @@ impl FileDescription<'_> {
             out.quad(
                 s.clone(),
                 dcterms::MODIFIED,
-                Literal::new_typed_literal(m.to_rfc3339(), xsd::DATE_TIME),
+                Literal::new_typed_literal(m.xsd_lexical(), xsd::DATE_TIME),
             );
         }
         let ck: Node = Arc::new(iris.checksum());
@@ -625,7 +671,7 @@ pub(crate) fn describe_s3(
         out.quad(
             s.clone(),
             raw::S3_OBJECT_LOCK_RETAIN_UNTIL,
-            Literal::new_typed_literal(t.to_rfc3339(), xsd::DATE_TIME),
+            Literal::new_typed_literal(t.xsd_lexical(), xsd::DATE_TIME),
         );
     }
     let entries = [
@@ -653,5 +699,69 @@ pub(crate) fn describe_s3(
                 Literal::new_simple_literal(value),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::temporal::XsdLexical;
+
+    /// The lexical form of `dcterms:modified`, `prov:startedAtTime` and the
+    /// S3 times: UTC as `+00:00`, with 0, 3, 6 or 9 fraction digits.
+    #[test]
+    fn instants_have_pinned_lexical_forms() {
+        let at = |secs: i64, nanos: i32| {
+            jiff::Timestamp::new(secs, nanos)
+                .ok()
+                .map(|t| t.xsd_lexical())
+        };
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(at(0, 0), some("1970-01-01T00:00:00+00:00"));
+        assert_eq!(
+            at(1_796_635_800, 0),
+            some("2026-12-07T09:30:00+00:00")
+        );
+        assert_eq!(
+            at(1_796_635_800, 500_000_000),
+            some("2026-12-07T09:30:00.500+00:00")
+        );
+        assert_eq!(
+            at(1_796_635_800, 123_456_000),
+            some("2026-12-07T09:30:00.123456+00:00")
+        );
+        assert_eq!(
+            at(1_796_635_800, 123_456_789),
+            some("2026-12-07T09:30:00.123456789+00:00")
+        );
+        assert_eq!(
+            at(1_796_635_800, 1_000),
+            some("2026-12-07T09:30:00.000001+00:00")
+        );
+        assert_eq!(at(-1, 0), some("1969-12-31T23:59:59+00:00"));
+        assert_eq!(
+            at(-1, 999_000_000),
+            some("1969-12-31T23:59:59.999+00:00")
+        );
+        assert_eq!(
+            at(-62_167_219_200, 0),
+            some("0000-01-01T00:00:00+00:00")
+        );
+        // The last instant every UTC offset can still show as year 9999.
+        assert_eq!(
+            at(253_402_207_200, 999_999_999),
+            some("9999-12-30T22:00:00.999999999+00:00")
+        );
+        assert_eq!(at(253_402_207_201, 0), None);
+        assert_eq!(at(i64::MAX, 0), None);
+    }
+
+    #[test]
+    fn file_times_convert_to_instants() {
+        let t = std::time::UNIX_EPOCH +
+            std::time::Duration::new(1_796_635_800, 250_000_000);
+        assert_eq!(
+            jiff::Timestamp::try_from(t).unwrap().xsd_lexical(),
+            "2026-12-07T09:30:00.250+00:00"
+        );
     }
 }
