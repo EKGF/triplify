@@ -70,7 +70,8 @@ async fn avro_values_keep_schema_types() {
     assert_eq!(typed(raw::ROW), 3);
     // `name` is null in row 2 (["null","string"]), `either` in row 3
     // (["null","long","string"]).
-    assert_eq!(typed(raw::NULL_VALUE), 2);
+    // Nulls are absent by default (--keep-nulls captures them).
+    assert_eq!(typed(raw::NULL_VALUE), 0);
     // `tags` (an array) and `address` (a record) are composite in every
     // row; their members, two tags and one city, are ordinary values.
     assert_eq!(typed(raw::LIST_VALUE), 3);

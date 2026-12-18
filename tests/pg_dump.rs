@@ -97,5 +97,8 @@ async fn tables_become_views_with_their_declared_types() {
             q.predicate == rdf::TYPE && q.object == raw::NULL_VALUE.into()
         })
         .count();
-    assert_eq!(nulls, 3, "\\N is the format's null");
+    assert_eq!(
+        nulls, 0,
+        "\\N is the format's null, absent by default"
+    );
 }

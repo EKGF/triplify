@@ -138,16 +138,16 @@ async fn json_lines_keys_become_columns_in_order_of_first_appearance() {
     // (the top-level `name` and the member `zip`).
     assert_eq!(typed(&ds, raw::LIST_VALUE), 2);
     assert_eq!(typed(&ds, raw::STRUCT_VALUE), 1);
-    assert_eq!(typed(&ds, raw::NULL_VALUE), 2);
-    assert_eq!(objects(&ds, raw::MEMBER_KEY), [
-        "city^^string",
-        "zip^^string"
-    ]);
+    // Nulls are absent by default (--keep-nulls captures them).
+    assert_eq!(typed(&ds, raw::NULL_VALUE), 0);
+    // `"zip": null` is an absent member, like a null cell.
+    assert_eq!(objects(&ds, raw::MEMBER_KEY), ["city^^string"]);
     assert_eq!(objects(&ds, raw::MEMBER_INDEX), [
         "0^^nonNegativeInteger",
         "1^^nonNegativeInteger"
     ]);
-    // A key a row does not have is no value: 4 + 4 + 4 top-level values.
+    // A key a row does not have, or a null one (row 3's `name`), is no
+    // value: 4 + 4 + 3 top-level values.
     assert_eq!(
         ds.iter()
             .filter(|q| q.predicate == raw::FOR_COLUMN)
@@ -157,7 +157,7 @@ async fn json_lines_keys_become_columns_in_order_of_first_appearance() {
                 })
             })
             .count(),
-        12
+        11
     );
     assert!(
         ds.iter().any(|q| {
@@ -245,4 +245,59 @@ async fn gzip_compressed_json_lines_are_read_as_stored() {
             .any(|f| f.contains("application/gzip")),
         "recorded as gzip-compressed"
     );
+}
+
+#[tokio::test]
+async fn keep_nulls_captures_nulls_empty_text_and_markers() {
+    let input = tempfile::tempdir().unwrap();
+    std::fs::write(
+        input.path().join("t.jsonl"),
+        "{\"a\": null, \"b\": \"\", \"c\": \"NULL\", \"d\": [1, null]}\n",
+    )
+    .unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let file = out.path().join("raw.nq");
+    Triplify::new(
+        vec![input.path().to_owned()],
+        Output::file(file.clone(), false)
+            .unwrap()
+            .with_checksum(ChecksumMode::None),
+    )
+    .with_null_markers(triplify::null::NullMarkers::keep_all())
+    .run()
+    .await
+    .unwrap();
+    let ds: Dataset = RdfParser::from_format(RdfFormat::NQuads)
+        .for_slice(&std::fs::read(&file).unwrap())
+        .collect::<Result<_, _>>()
+        .unwrap();
+    // `a` and the list's second member are nulls; "" and "NULL" are text.
+    assert_eq!(typed(&ds, raw::NULL_VALUE), 2);
+    let values = objects(&ds, raw::LITERAL_VALUE);
+    for v in ["^^string", "NULL^^string", "1^^integer"] {
+        assert!(
+            values.contains(&v.to_owned()),
+            "{v} in {values:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn by_default_nulls_empty_text_and_markers_are_absent() {
+    let ds = capture(
+        "t.jsonl",
+        b"{\"a\": null, \"b\": \"\", \"c\": \"NULL\", \"d\": [1, null, 3]}\n",
+    )
+    .await
+    .unwrap();
+    assert_eq!(typed(&ds, raw::NULL_VALUE), 0);
+    assert_eq!(objects(&ds, raw::LITERAL_VALUE), [
+        "1^^integer",
+        "3^^integer"
+    ]);
+    // The remaining list members keep their source positions.
+    assert_eq!(objects(&ds, raw::MEMBER_INDEX), [
+        "0^^nonNegativeInteger",
+        "2^^nonNegativeInteger"
+    ]);
 }

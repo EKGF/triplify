@@ -28,7 +28,7 @@ graphs; N-Triples writes their union.
 | a column | `raw:Column` (`raw:columnNumber`, header text as `rdfs:label`) |
 | a data row | `raw:Row` (`raw:viewRowNumber`, 0-based, and `raw:rowDigest`; see [Row digests](#row-digests-and-changes)) |
 | a cell with a value | `raw:Value` (`raw:valueOf`, `raw:forColumn`, `raw:literalValue`) |
-| an empty cell, empty or whitespace-only text, or a [null marker](#empty-text-and-null-markers) | nothing |
+| an empty cell, empty or whitespace-only text, or a [null marker](#nulls-empty-text-and-null-markers) | nothing |
 | an error cell (`#N/A`) | `raw:NullValue` with `raw:sourceText` |
 | a formula cell | the cached result as above, plus `raw:formula` (A1) and `raw:formulaR1C1` |
 | a column filled with one formula | `raw:formulaR1C1` on the `raw:Column` |
@@ -77,7 +77,7 @@ a part therefore gives a new source.
   - `bytea` becomes `xsd:hexBinary`;
   - other types, such as text, `varchar`, arrays, JSON and enums, stay text, and
     so does a value its type cannot represent, such as `infinity`;
-  - `\N` is the format's own null, so it becomes a `raw:NullValue`.
+  - `\N` is the format's own null, so it is [no value](#nulls-empty-text-and-null-markers).
 - **A `mysqldump` file keeps its tables' types.** A MySQL or MariaDB dump
   (`mysqldump`, `mariadb-dump`) is one `raw:MysqlDumpFile` with one view per
   table that has `INSERT` statements, labelled with its table name. Extended
@@ -100,7 +100,7 @@ a part therefore gives a new source.
     stay text, and so does a value its type cannot represent, such as a
     `0000-00-00` date, a `-838:59:59` time or an unsigned `bigint` beyond the
     signed 64-bit range;
-  - SQL `NULL` becomes a `raw:NullValue`.
+  - SQL `NULL` is [no value](#nulls-empty-text-and-null-markers).
 - **Parquet keeps its schema.** A Parquet file is one `raw:ParquetFile` with one
   view. Its columns are the schema's top-level fields, which also serve as the
   header labels. The types map as follows:
@@ -110,7 +110,7 @@ a part therefore gives a new source.
   - a timestamp with a timezone becomes a UTC `xsd:dateTime` (`…Z`), and one
     without stays a zone-less `xsd:dateTime`;
   - strings become `xsd:string`, and binary becomes `xsd:hexBinary`;
-  - a Parquet null is an explicit source null, so it becomes a `raw:NullValue`;
+  - a Parquet null is [no value](#nulls-empty-text-and-null-markers);
   - lists, structs and maps keep their structure as
     [nested values](#nested-values).
 - **Avro and ORC keep their schema too.** An Avro object container file is one
@@ -130,7 +130,7 @@ a part therefore gives a new source.
   | `time-millis`, `time-micros` | | `xsd:time` |
   | `timestamp-millis`, `-micros`, `-nanos` | `timestamp with local time zone` | UTC `xsd:dateTime` (`…Z`) |
   | `local-timestamp-*` | `timestamp` | zone-less `xsd:dateTime` |
-  | `null` (a union's null branch) | null | `raw:NullValue` |
+  | `null` (a union's null branch) | null | no value |
   | other unions | `uniontype` | the selected branch's value, typed as above |
   | `array`, `map`, `record` | `list`, `map`, `struct` | [nested values](#nested-values) |
 
@@ -146,14 +146,14 @@ a part therefore gives a new source.
   | larger integer, number with a fraction | `xsd:decimal`, its lexical form as written |
   | number with an exponent | `xsd:double` |
   | `true`, `false` | `xsd:boolean` |
-  | `null` | `raw:NullValue` |
+  | `null` | no value |
   | array, object | [nested values](#nested-values) (list, struct) |
 - **XML is text.** A `.xml` file is one `raw:File` with a view per record
   element (see [XML](formats.md#xml)). Every literal is `xsd:string`;
   elements with attributes or children are struct values and repeated
   elements list values.
 - **Empty text and null markers are no value.** See
-  [below](#empty-text-and-null-markers).
+  [below](#nulls-empty-text-and-null-markers).
 - **Header rows are labels.** The first row of a CSV/TSV file or worksheet
   names the columns (`rdfs:label`) unless `--no-header` is given. In that
   case every row is data.
@@ -187,16 +187,24 @@ Each source is a `dcat:Distribution` with:
 - `dcat:mediaType`: its IANA media type;
 - `dcat:byteSize` and `dcterms:modified`.
 
-## Empty text and null markers
+## Nulls, empty text and null markers
 
-In tabular dumps an empty field almost always means NULL, whether it was
-written as `,,` or `,"",`. Triplify therefore captures these as **no value**,
-with no `raw:Value` and no quads:
+In data dumps a null, an empty field and text such as `NULL` almost always
+mean the same thing: there is no value. Producers are rarely consistent about
+which of them they write, even in formats that can state a null. By default
+triplify therefore captures all of them as **no value**, with no `raw:Value`,
+no `raw:NullValue` and no quads:
 
 - an empty cell or field;
 - text that is empty or only whitespace, from any reader (CSV, worksheets,
-  Parquet strings);
-- text that exactly equals a null marker, as the whole cell and case-sensitive.
+  JSON and Parquet strings);
+- text that exactly equals a null marker, as the whole cell and case-sensitive;
+- a null the format states: a Parquet, Avro or ORC null, a JSON `null`, or a
+  SQL dump's `NULL` or `\N`;
+- a null member of a list, struct or map. The other members keep their source
+  positions, so `[1, null, 3]` has members 0 and 2.
+
+With `--profile`, each column's `raw:nullCount` still counts these.
 
 The built-in markers are `NULL`, `null`, `Null`, `\N` (MySQL and PostgreSQL
 dumps), `N/A`, `n/a`, `#N/A`, `#NULL!` and `NaN`. `NA`, `-` and `None` are
@@ -213,10 +221,14 @@ printf 'NA\nNone\n-\n' > nulls.txt
 triplify --null-markers nulls.txt ./exports -o raw.nq.gz
 ```
 
-A null that the format itself states, such as a Parquet null or a spreadsheet
-error, is not text: it stays a `raw:NullValue`. A formula cell is always
-captured, even when its cached result is empty. Header cells are never null
-markers.
+A spreadsheet error cell such as `#DIV/0!` is not missing data but a failed
+calculation: it is a `raw:NullValue` with the error as `raw:sourceText`. A
+formula cell is always captured, even when its cached result is empty. Header
+cells are never null markers.
+
+`--keep-nulls` switches all of this off: empty text and null markers are kept
+as text values, exactly as written, and a format's nulls are `raw:NullValue`s.
+It cannot be combined with `--null-markers`.
 
 ## Suggested values
 
@@ -237,7 +249,7 @@ texts of a single pair, compared case-insensitively, and both texts occur:
 | `J` | `N` |
 | `ja` | `nee` |
 
-Empty cells and [null markers](#empty-text-and-null-markers) are no value,
+Empty cells and [null markers](#nulls-empty-text-and-null-markers) are no value,
 so they don't count against a column. One other text, a second spelling
 such as `y` next to `Y`, or a typed cell disqualifies the column. `1`/`0` is
 not a pair: it is as likely a count, and [profiles](#column-profiles) infer it
@@ -379,7 +391,7 @@ values. Header cells are not values.
 
 | Measure | Meaning |
 | --- | --- |
-| `raw:count`, `raw:nullCount` | non-null values and `raw:NullValue`s |
+| `raw:count`, `raw:nullCount` | non-null values, and nulls (captured or not) |
 | `raw:unique`, `raw:top`, `raw:freq` | distinct values, the most frequent one and how often it occurs |
 | `raw:inferredDatatype`, `raw:conformingCount` | a datatype and how many values conform to it |
 | `raw:min`, `raw:max` | extremes, typed in the inferred datatype |
@@ -441,7 +453,7 @@ source type, possibly composite themselves:
 - Every member shares its composite's `raw:valueOf` row and `raw:forColumn`
   column, so one pattern finds every value of a column, nested or not.
 - An empty list or map is a composite without members, which is content; a
-  null list is a `raw:NullValue`.
+  null list is [no value](#nulls-empty-text-and-null-markers).
 
 ## Row digests and changes
 

@@ -100,7 +100,7 @@ fn assert_people(ds: &Dataset) {
     }
     assert_eq!(
         count(ds, rdf::TYPE, raw::NULL_VALUE.into()),
-        24,
+        0,
         "SQL NULLs"
     );
 }

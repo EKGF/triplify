@@ -252,6 +252,9 @@ async fn profile_states_inferred_datatypes_on_columns() {
     };
     assert_eq!(values(raw::CONFORMING_COUNT), ["20", "20"]);
     assert_eq!(values(raw::COUNT), ["20", "21", "21"]);
+    // `amount`'s empty cell in the last row is not captured, but its
+    // profile still counts it as a null.
+    assert_eq!(values(raw::NULL_COUNT), ["0", "0", "1"]);
     // Values keep their source literals: still plain strings.
     assert!(ds.iter().all(|q| q.predicate != raw::LITERAL_VALUE
         || matches!(q.object, oxrdf::TermRef::Literal(l) if l.datatype() == xsd::STRING)));

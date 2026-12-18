@@ -210,6 +210,7 @@ impl CellValue {
     /// column that `raw:isMemberOf` it, recursively.
     fn emit_members(
         &self,
+        nulls: &NullMarkers,
         name: &crate::iri::ValueName,
         node: &Node,
         row: &Node,
@@ -265,6 +266,11 @@ impl CellValue {
             _ => return,
         };
         for (member_name, position, position_property, value) in members {
+            // A null member is absent too; the others keep their source
+            // positions, so a list's indexes still match the source.
+            if nulls.drops(value) {
+                continue;
+            }
             let member: Node = Arc::new(member_name.iri());
             out.quad(member.clone(), rdf::TYPE, value.class());
             out.quad(member.clone(), raw::IS_MEMBER_OF, node);
@@ -274,7 +280,7 @@ impl CellValue {
             if let Some(lit) = value.literal() {
                 out.quad(member.clone(), raw::LITERAL_VALUE, lit);
             }
-            value.emit_members(&member_name, &member, row, column, out);
+            value.emit_members(nulls, &member_name, &member, row, column, out);
         }
     }
 
@@ -607,9 +613,18 @@ impl ViewEmitter<'_> {
     /// The configured header mode, for formats where it is optional.
     pub fn header(&self) -> Header { self.header }
 
-    /// Whether `cell` is text that means no value, so it is not captured.
-    pub fn is_absent(&self, cell: &CellValue) -> bool {
-        matches!(cell, CellValue::Text(t) if self.nulls.is_absent(t))
+    /// Whether `cell` means no value, so it is not captured.
+    pub fn is_absent(&self, cell: &CellValue) -> bool { self.nulls.drops(cell) }
+
+    /// A cell of `column` that was not captured because it means no value:
+    /// still counted by the column's profile as a null.
+    pub fn note_absent(&mut self, column: ColumnNumber) {
+        if let Some(profiles) = &mut self.profiles {
+            profiles
+                .entry(column.0)
+                .or_default()
+                .observe(&CellValue::Null { source_text: None }, None);
+        }
     }
 
     pub fn out(&mut self) -> &mut GraphEmitter { self.out }
@@ -933,7 +948,14 @@ impl ViewEmitter<'_> {
         }
         if cell.is_composite() {
             let name = self.iris.value_name(row, column);
-            cell.emit_members(&name, &value, &row_node, &column_node, out);
+            cell.emit_members(
+                &self.nulls,
+                &name,
+                &value,
+                &row_node,
+                &column_node,
+                out,
+            );
         }
         if self.mapping.is_some() {
             self.map_value(row_node, column, column_node, value, cell);
