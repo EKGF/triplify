@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.4 (2026-12-18)
 ### Features
 
 - **Load into an RDF store (`-o http(s)://…`).** An `http://` or `https://`
