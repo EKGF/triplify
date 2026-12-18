@@ -55,6 +55,29 @@ Files are selected by extension, ignoring case. See
 [Input formats](formats.md) for every supported format, how each is detected
 and how its values are typed, and for partitioned datasets.
 
+### Ignoring files
+
+A `.triplifyignore` file, in [`.gitignore` syntax](https://git-scm.com/docs/gitignore),
+lists files that are not sources, such as configuration files that happen to be
+JSON or XML:
+
+```text
+package.json
+tsconfig*.json
+logs/
+!generated.csv
+```
+
+It applies to its directory and everything below it, like a `.gitignore`, and
+works outside Git repositories too. It takes precedence over `.gitignore`, so a
+`!` pattern re-includes a file that Git ignores, such as generated data.
+
+For an S3 prefix, a `.triplifyignore` object at the prefix root applies to every
+object under it, matched by its key relative to the prefix. Nested
+`.triplifyignore` objects in sub-prefixes are not read. Files inside a
+[partitioned dataset](formats.md#partitioned-datasets) directory are parts of
+the dataset, not separate sources, and are not filtered.
+
 ### Header rows
 
 By default, the first row of a CSV or TSV file and of each worksheet holds
