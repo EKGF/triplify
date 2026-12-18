@@ -113,8 +113,10 @@ the keyed row with `raw:valueOf`.
   fails the source at the end of its view.
 
 Keyed rows identify a row across versions of a file. Load two versions into
-one store and the same row has a `raw:viewRowNumber` and a `raw:rowKey` in
-each version's graph.
+one store and the same row has a `raw:viewRowNumber`, a `raw:rowKey` and a
+`raw:rowDigest` in each version's graph; comparing the digests lists the
+added, removed and changed rows (see
+[Row digests and changes](../output-model/#row-digests-and-changes)).
 
 ## Prefix stripping
 

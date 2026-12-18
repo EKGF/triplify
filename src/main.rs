@@ -3,11 +3,14 @@ use {
     triplify::{
         Triplify,
         checksum::ChecksumMode,
+        dialect::{CsvOptions, Delimiter, TextEncoding},
         emit::Header,
         gsp::{BearerToken, GspDelivery, GspGraph, GspTarget},
         location::Location,
+        manifest::DigestManifest,
         mapping::Mapping,
         null::NullMarkers,
+        s3::S3Store,
         writer::{Destination, Output},
     },
 };
@@ -67,6 +70,17 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     null_markers: Option<std::path::PathBuf>,
 
+    /// The character encoding of CSV/TSV files without a byte-order mark,
+    /// such as windows-1252 or latin1 (default utf-8). Text invalid in the
+    /// encoding fails the source.
+    #[arg(long, value_name = "LABEL")]
+    encoding: Option<TextEncoding>,
+
+    /// The delimiter of CSV files: one character, or `tab`. By default it is
+    /// read from each file (`,` `;` tab `|`); TSV files are tab-delimited.
+    #[arg(long, value_name = "CHAR")]
+    delimiter: Option<Delimiter>,
+
     /// Opt-in mapping file (TOML): mint row IRIs from key columns, strip
     /// configured prefixes from text values (as raw:normalizedValue), and
     /// map selected columns to predicates and linked resources in a
@@ -74,6 +88,23 @@ struct Cli {
     /// https://ekgf.org/triplify/mapping/.
     #[arg(long, value_name = "FILE")]
     mapping: Option<std::path::PathBuf>,
+
+    /// Skip every source whose content SHA-256 is listed in this manifest
+    /// (local file or s3://bucket/key): one lowercase hex SHA-256 per line;
+    /// blank lines and lines starting with # are ignored, anything else
+    /// fails the run. A partitioned dataset is matched by its dataset
+    /// digest. Local files are still read once to fingerprint them; S3
+    /// objects with a full-object SHA-256 are skipped without reading.
+    #[arg(long, value_name = "MANIFEST")]
+    skip_known: Option<Location>,
+
+    /// After a run in which every source succeeded, write the manifest
+    /// (local file, replaced atomically, or s3://bucket/key): the
+    /// --skip-known digests plus those of every source captured. Give the
+    /// same file as --skip-known to keep one growing manifest. A failed run
+    /// writes nothing.
+    #[arg(long, value_name = "MANIFEST")]
+    write_manifest: Option<Location>,
 
     /// End the output with the SHA-256 of all its preceding bytes, in the
     /// run's provenance graph: a final gzip member for .gz output, final
@@ -151,10 +182,22 @@ async fn main() -> anyhow::Result<()> {
         None => NullMarkers::default(),
     };
     let mapping = cli.mapping.as_deref().map(Mapping::from_file).transpose()?;
+    let known = match &cli.skip_known {
+        Some(location) => {
+            DigestManifest::load(location, &S3Store::default()).await?
+        },
+        None => DigestManifest::default(),
+    };
     let summary = Triplify::new(cli.paths, output)
+        .with_known(known)
+        .with_manifest_output(cli.write_manifest)
         .with_profile(cli.profile)
         .with_mapping(mapping)
         .with_null_markers(nulls)
+        .with_csv_options(CsvOptions {
+            encoding:  cli.encoding,
+            delimiter: cli.delimiter,
+        })
         .with_header(
             if cli.no_header {
                 Header::Absent

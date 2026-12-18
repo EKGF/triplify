@@ -71,7 +71,11 @@ async fn avro_values_keep_schema_types() {
     // `name` is null in row 2 (["null","string"]), `either` in row 3
     // (["null","long","string"]).
     assert_eq!(typed(raw::NULL_VALUE), 2);
-    assert_eq!(typed(raw::VALUE), 19 * 3 - 2);
+    // `tags` (an array) and `address` (a record) are composite in every
+    // row; their members, two tags and one city, are ordinary values.
+    assert_eq!(typed(raw::LIST_VALUE), 3);
+    assert_eq!(typed(raw::STRUCT_VALUE), 3);
+    assert_eq!(typed(raw::VALUE), 19 * 3 - 2 - 2 * 3 + 3 * 3);
 
     let headers: Vec<String> = literals(&ds, rdfs::LABEL)
         .into_iter()
@@ -112,7 +116,38 @@ async fn avro_values_keep_schema_types() {
     ); // uuid
     has("7", xsd::INTEGER); // union branch long
     has("x", xsd::STRING); // union branch string
-    // Nested values are display text until the raw model supports nesting.
-    has("[a, b]", xsd::STRING);
-    has("{city: Ghent}", xsd::STRING);
+    // Nested values keep their structure: members with their own types.
+    has("a", xsd::STRING);
+    has("b", xsd::STRING);
+    has("Ghent", xsd::STRING);
+    let positions: Vec<String> = literals(&ds, raw::MEMBER_INDEX)
+        .into_iter()
+        .map(|(v, _)| v)
+        .collect();
+    assert_eq!(positions, ["0", "1"]);
+    let keys: Vec<String> = literals(&ds, raw::MEMBER_KEY)
+        .into_iter()
+        .map(|(v, _)| v)
+        .collect();
+    assert_eq!(keys, ["city"]);
+    // A member shares its composite's column.
+    let member = ds
+        .iter()
+        .find(|q| q.predicate == raw::MEMBER_KEY)
+        .unwrap()
+        .subject;
+    let parent = ds
+        .iter()
+        .find(|q| q.subject == member && q.predicate == raw::IS_MEMBER_OF)
+        .map(|q| q.object)
+        .unwrap();
+    let column = |s: oxrdf::TermRef<'_>| {
+        ds.iter()
+            .find(|q| {
+                oxrdf::TermRef::from(q.subject) == s &&
+                    q.predicate == raw::FOR_COLUMN
+            })
+            .map(|q| q.object.to_string())
+    };
+    assert_eq!(column(member.into()), column(parent));
 }

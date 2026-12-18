@@ -14,8 +14,8 @@ use {
         emit::{CellValue, Header, SourceEmitter},
         iri::{ColumnNumber, ViewNumber},
         lexical::decimal_lexical,
+        temporal::{Separator, UtcDateTime, Written},
     },
-    chrono::{NaiveDate, NaiveDateTime, NaiveTime},
     std::collections::HashMap,
     tokio::io::{AsyncBufReadExt, AsyncRead, BufReader},
 };
@@ -112,24 +112,16 @@ impl PgKind {
                     _ => None,
                 }
             },
-            Self::Date => {
-                NaiveDate::parse_from_str(&text, "%Y-%m-%d")
-                    .ok()
-                    .map(CellValue::Date)
-            },
+            Self::Date => Written::new(&text).date().map(CellValue::Date),
             Self::Timestamp => {
-                NaiveDateTime::parse_from_str(&text, "%Y-%m-%d %H:%M:%S%.f")
-                    .ok()
+                Written::new(&text)
+                    .date_time(Separator::Whitespace)
                     .map(CellValue::DateTime)
             },
             Self::TimestampTz => {
                 timestamp_tz(&text).map(CellValue::DateTimeUtc)
             },
-            Self::Time => {
-                NaiveTime::parse_from_str(&text, "%H:%M:%S%.f")
-                    .ok()
-                    .map(CellValue::Time)
-            },
+            Self::Time => Written::new(&text).time().map(CellValue::Time),
             Self::Bytea => {
                 text.strip_prefix("\\x")
                     .and_then(|h| hex::decode(h).ok())
@@ -143,7 +135,7 @@ impl PgKind {
 
 /// `2026-12-07 09:30:00+01`, `…+05:30` or `…+05:30:15`, as `pg_dump` writes
 /// a `timestamp with time zone`, normalised to UTC.
-fn timestamp_tz(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+fn timestamp_tz(s: &str) -> Option<UtcDateTime> {
     let at = s.rfind(['+', '-']).filter(|&i| i >= 19)?;
     let (stamp, zone) = s.split_at(at);
     let zone = match zone.len() {
@@ -152,12 +144,7 @@ fn timestamp_tz(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         9 if zone.ends_with(":00") => zone[..6].to_owned(),
         _ => return None,
     };
-    chrono::DateTime::parse_from_str(
-        &format!("{stamp}{zone}"),
-        "%Y-%m-%d %H:%M:%S%.f%:z",
-    )
-    .ok()
-    .map(|d| d.to_utc())
+    Written::new(&format!("{stamp}{zone}")).offset_date_time()
 }
 
 /// A `CREATE TABLE` statement's columns, in order, keyed by unquoted name.
@@ -465,7 +452,7 @@ fn unescape(field: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use {super::*, crate::temporal::XsdLexical};
 
     #[test]
     fn column_definitions_and_copy_lines_parse() {
@@ -513,7 +500,7 @@ mod tests {
         );
         assert!(
             matches!(cell("timestamp with time zone", "2026-12-07 09:30:00+01"),
-            CellValue::DateTimeUtc(d) if d.to_rfc3339() == "2026-12-07T08:30:00+00:00")
+            CellValue::DateTimeUtc(d) if d.xsd_lexical() == "2026-12-07T08:30:00Z")
         );
         assert!(matches!(
             cell("date", "2026-12-07"),
@@ -538,5 +525,269 @@ mod tests {
             b"--\n-- PostgreSQL database dump\n--\n"
         ));
         assert!(!has_signature(b"CREATE TABLE x (id int);\n"));
+    }
+
+    /// The literal lexical form of a typed value; `None` when it stays text.
+    fn lexical(declared: &str, text: &str) -> Option<String> {
+        match PgKind::of(declared).cell(text.into()) {
+            CellValue::Text(_) => None,
+            c => Some(c.literal().unwrap().value().to_owned()),
+        }
+    }
+
+    fn check(declared: &str, cases: &[(&str, Option<&str>)]) {
+        for (text, expected) in cases {
+            assert_eq!(
+                lexical(declared, text).as_deref(),
+                *expected,
+                "{declared}: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn timestamp_lexical_forms_and_leniency_are_pinned() {
+        check("timestamp", &[
+            ("2026-12-07 09:30:00", Some("2026-12-07T09:30:00")),
+            (
+                "2026-12-07 09:30:00.5",
+                Some("2026-12-07T09:30:00.500"),
+            ),
+            (
+                "2026-12-07 09:30:00.125",
+                Some("2026-12-07T09:30:00.125"),
+            ),
+            (
+                "2026-12-07 09:30:00.1234",
+                Some("2026-12-07T09:30:00.123400"),
+            ),
+            (
+                "2026-12-07 09:30:00.1234567",
+                Some("2026-12-07T09:30:00.123456700"),
+            ),
+            (
+                "2026-12-07 09:30:00.123456789123",
+                Some("2026-12-07T09:30:00.123456789"),
+            ),
+            (
+                "2026-12-07 09:30:00.000",
+                Some("2026-12-07T09:30:00"),
+            ),
+            ("2026-12-07 09:30:00.", None),
+            ("2026-12-07T09:30:00", None),
+            ("2026-12-0709:30:00", Some("2026-12-07T09:30:00")),
+            (
+                "2026-12-07 \t 09:30:00",
+                Some("2026-12-07T09:30:00"),
+            ),
+            (
+                " 2026-12-07 09:30:00",
+                Some("2026-12-07T09:30:00"),
+            ),
+            ("2026-12-07 09:30:00 ", None),
+            ("2026-1-2 3:4:5", Some("2026-01-02T03:04:05")),
+            ("2026- 1- 2 3: 4: 5", Some("2026-01-02T03:04:05")),
+            ("2026 -01-02 03:04:05", None),
+            ("26-12-07 09:30:00", Some("0026-12-07T09:30:00")),
+            ("0000-01-01 00:00:00", Some("0000-01-01T00:00:00")),
+            (
+                "-0044-03-15 12:00:00",
+                Some("-0044-03-15T12:00:00"),
+            ),
+            ("-44-03-15 12:00:00", Some("-0044-03-15T12:00:00")),
+            (
+                "+2026-12-07 09:30:00",
+                Some("2026-12-07T09:30:00"),
+            ),
+            (
+                "9999-12-31 23:59:59.999999",
+                Some("9999-12-31T23:59:59.999999"),
+            ),
+            ("12026-01-01 00:00:00", None),
+            ("2026-02-30 00:00:00", None),
+            ("2026-13-01 00:00:00", None),
+            ("2026-12-07 24:00:00", None),
+            ("2026-12-07 09:60:00", None),
+            ("2026-12-07 09:30:61", None),
+            ("0000-00-00 00:00:00", None),
+            ("2026-12-07 009:30:00", None),
+            ("2026-12-07 09:30", None),
+            ("2026-12-07 09:30:00+01", None),
+            ("2026-12-07 09:30:00 .5", None),
+            ("2026-12-07", None),
+            ("0044-03-15 12:00:00 BC", None),
+            ("infinity", None),
+        ]);
+    }
+
+    #[test]
+    fn date_and_time_lexical_forms_and_leniency_are_pinned() {
+        check("date", &[
+            ("2026-12-07", Some("2026-12-07")),
+            ("2026-1-2", Some("2026-01-02")),
+            (" 2026-12-07", Some("2026-12-07")),
+            ("2026- 12- 07", Some("2026-12-07")),
+            ("26-12-07", Some("0026-12-07")),
+            ("-0044-03-15", Some("-0044-03-15")),
+            ("+2026-12-07", Some("2026-12-07")),
+            ("2024-02-29", Some("2024-02-29")),
+            ("2026-02-29", None),
+            ("2026-12-07 ", None),
+            ("2026-12-007", None),
+            ("2026/12/07", None),
+            ("0044-03-15 BC", None),
+            ("12026-01-01", None),
+        ]);
+        check("time", &[
+            ("09:30:00", Some("09:30:00")),
+            ("9:3:5", Some("09:03:05")),
+            (" 09: 30: 00", Some("09:30:00")),
+            ("09:30:00.25", Some("09:30:00.250")),
+            ("09:30:00.000001", Some("09:30:00.000001")),
+            ("09:30:00.000000001", Some("09:30:00.000000001")),
+            ("09:30:00.0", Some("09:30:00")),
+            ("23:59:59.9999999999", Some("23:59:59.999999999")),
+            ("24:00:00", None),
+            ("09:30", None),
+            ("09:30:00 ", None),
+            ("-09:30:00", None),
+            ("09:30:00+01", None),
+        ]);
+    }
+
+    #[test]
+    fn timestamp_with_time_zone_is_normalised_to_utc() {
+        check("timestamp with time zone", &[
+            (
+                "2026-12-07 09:30:00+01",
+                Some("2026-12-07T08:30:00Z"),
+            ),
+            (
+                "2026-12-07 09:30:00-08",
+                Some("2026-12-07T17:30:00Z"),
+            ),
+            (
+                "2026-12-07 09:30:00+05:30",
+                Some("2026-12-07T04:00:00Z"),
+            ),
+            (
+                "2026-12-07 09:30:00-00:30",
+                Some("2026-12-07T10:00:00Z"),
+            ),
+            (
+                "2026-12-07 09:30:00+05:30:00",
+                Some("2026-12-07T04:00:00Z"),
+            ),
+            ("2026-12-07 09:30:00+05:30:15", None),
+            (
+                "2026-12-07 09:30:00+05 30",
+                Some("2026-12-07T04:00:00Z"),
+            ),
+            ("2026-12-07 09:30:00+0530", None),
+            (
+                "2026-12-07 09:30:00 +01",
+                Some("2026-12-07T08:30:00Z"),
+            ),
+            (
+                "2026-12-07 09:30:00.125+00",
+                Some("2026-12-07T09:30:00.125Z"),
+            ),
+            (
+                "2026-12-07 09:30:00.5+00",
+                Some("2026-12-07T09:30:00.500Z"),
+            ),
+            (
+                "2026-12-07 00:30:00+01",
+                Some("2026-12-06T23:30:00Z"),
+            ),
+            ("2026-1-2 3:4:5+00", None),
+            (
+                "2026-01-02 03:04:5.00+00",
+                Some("2026-01-02T03:04:05Z"),
+            ),
+            (
+                "0001-01-01 00:00:00+01",
+                Some("0000-12-31T23:00:00Z"),
+            ),
+            (
+                "-0044-03-15 12:00:00+00",
+                Some("-0044-03-15T12:00:00Z"),
+            ),
+            ("2026-12-07 09:30:00+24", None),
+            (
+                "2026-12-07 09:30:00+23:59",
+                Some("2026-12-06T09:31:00Z"),
+            ),
+            ("2026-12-07 09:30:00+01:60", None),
+            ("2026-12-07 09:30:00", None),
+            ("2026-12-07T09:30:00+01", None),
+            ("0044-03-15 12:00:00+00 BC", None),
+            ("infinity", None),
+        ]);
+    }
+
+    /// A leap second and a year outside `-9999..=9999` are values the
+    /// type cannot represent, so they stay text.
+    #[test]
+    fn leap_seconds_and_years_beyond_four_digits_stay_text() {
+        check("timestamp", &[
+            ("2016-12-31 23:59:60", None),
+            ("2016-12-31 23:59:60.5", None),
+            ("+12026-01-01 00:00:00", None),
+            ("-12026-01-01 00:00:00", None),
+            (
+                "-9999-01-01 00:00:00",
+                Some("-9999-01-01T00:00:00"),
+            ),
+        ]);
+        check("date", &[
+            ("+12026-01-01", None),
+            ("-12026-01-01", None),
+            ("+9999-12-31", Some("9999-12-31")),
+        ]);
+        check("time", &[("23:59:60", None)]);
+        check("timestamp with time zone", &[
+            ("2016-12-31 23:59:60+00", None),
+            ("9999-12-31 23:59:59-01", None),
+            (
+                "9999-12-31 23:59:59+00",
+                Some("9999-12-31T23:59:59Z"),
+            ),
+        ]);
+    }
+
+    /// A typed cell in a header row names its column by this text.
+    #[test]
+    fn header_text_of_dates_and_times_is_pinned() {
+        let header =
+            |t: &str, v: &str| PgKind::of(t).cell(v.into()).header_text();
+        assert_eq!(header("date", "2026-1-2"), "2026-01-02");
+        assert_eq!(header("date", "-0044-03-15"), "-0044-03-15");
+        assert_eq!(
+            header("timestamp", "2026-12-07 09:30:00"),
+            "2026-12-07 09:30:00"
+        );
+        assert_eq!(
+            header("timestamp", "2026-12-07 09:30:00.5"),
+            "2026-12-07 09:30:00.500"
+        );
+        assert_eq!(
+            header("timestamp", "-0044-03-15 12:00:00.000001"),
+            "-0044-03-15 12:00:00.000001"
+        );
+        assert_eq!(
+            header("timestamptz", "2026-12-07 09:30:00+01"),
+            "2026-12-07T08:30:00+00:00"
+        );
+        assert_eq!(
+            header("timestamptz", "2026-12-07 09:30:00.5+01"),
+            "2026-12-07T08:30:00.500+00:00"
+        );
+        assert_eq!(header("time", "9:3:5"), "09:03:05");
+        assert_eq!(header("time", "09:30:00.25"), "09:30:00.250");
+        assert_eq!(
+            header("time", "09:30:00.000000001"),
+            "09:30:00.000000001"
+        );
     }
 }

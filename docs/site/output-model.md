@@ -26,7 +26,7 @@ graphs; N-Triples writes their union.
 | the file | `raw:CsvFile`, `raw:TsvFile` or `raw:XlsxFile`, and always `raw:File`, `raw:Source`, `dcat:Distribution`, `prov:Entity` |
 | a worksheet or the CSV body | `raw:View` (`raw:viewNumber`, sheet name as `rdfs:label`) |
 | a column | `raw:Column` (`raw:columnNumber`, header text as `rdfs:label`) |
-| a data row | `raw:Row` (`raw:viewRowNumber`, 0-based) |
+| a data row | `raw:Row` (`raw:viewRowNumber`, 0-based, and `raw:rowDigest`; see [Row digests](#row-digests-and-changes)) |
 | a cell with a value | `raw:Value` (`raw:valueOf`, `raw:forColumn`, `raw:literalValue`) |
 | an empty cell, empty or whitespace-only text, or a [null marker](#empty-text-and-null-markers) | nothing |
 | an error cell (`#N/A`) | `raw:NullValue` with `raw:sourceText` |
@@ -111,8 +111,8 @@ a part therefore gives a new source.
     without stays a zone-less `xsd:dateTime`;
   - strings become `xsd:string`, and binary becomes `xsd:hexBinary`;
   - a Parquet null is an explicit source null, so it becomes a `raw:NullValue`;
-  - nested lists, structs and maps are captured as their display text
-    (`[x, y]`) until the raw model supports nesting.
+  - lists, structs and maps keep their structure as
+    [nested values](#nested-values).
 - **Avro and ORC keep their schema too.** An Avro object container file is one
   `raw:AvroFile`, an ORC file one `raw:OrcFile`, each with one view whose
   columns are the schema's top-level fields. Values map as for Parquet:
@@ -132,9 +132,26 @@ a part therefore gives a new source.
   | `local-timestamp-*` | `timestamp` | zone-less `xsd:dateTime` |
   | `null` (a union's null branch) | null | `raw:NullValue` |
   | other unions | `uniontype` | the selected branch's value, typed as above |
-  | `array`, `map`, `record` | `list`, `map`, `struct` | display text, until the raw model supports nesting |
+  | `array`, `map`, `record` | `list`, `map`, `struct` | [nested values](#nested-values) |
 
   Avro `duration` is captured as display text.
+- **JSON keeps JSON's types.** A `.json`, `.jsonl` or `.ndjson` file is one
+  `raw:File` with one view whose columns are its objects' top-level keys
+  (see [JSON and JSON Lines](formats.md#json-and-json-lines)):
+
+  | JSON | Literal |
+  | --- | --- |
+  | string | `xsd:string` |
+  | integer within 64 bits | `xsd:integer` |
+  | larger integer, number with a fraction | `xsd:decimal`, its lexical form as written |
+  | number with an exponent | `xsd:double` |
+  | `true`, `false` | `xsd:boolean` |
+  | `null` | `raw:NullValue` |
+  | array, object | [nested values](#nested-values) (list, struct) |
+- **XML is text.** A `.xml` file is one `raw:File` with a view per record
+  element (see [XML](formats.md#xml)). Every literal is `xsd:string`;
+  elements with attributes or children are struct values and repeated
+  elements list values.
 - **Empty text and null markers are no value.** See
   [below](#empty-text-and-null-markers).
 - **Header rows are labels.** The first row of a CSV/TSV file or worksheet
@@ -404,6 +421,85 @@ case for a filled-down formula, the column itself gets that `raw:formulaR1C1`.
 The column is then a derivation rule (`total = qty × price`) rather than a list
 of numbers.
 
+## Nested values
+
+A Parquet, Avro or ORC list, struct or map, a JSON array or object,
+and a nested XML element is a composite value: a
+`raw:ListValue`, `raw:StructValue` or `raw:MapValue` without a
+`raw:literalValue`. Its members are ordinary values, each typed by its own
+source type, possibly composite themselves:
+
+```turtle
+<value> a raw:ListValue ; raw:valueOf <row> ; raw:forColumn <scores> .
+<value/member/0> a raw:Value ; raw:isMemberOf <value> ; raw:memberIndex 0 ;
+    raw:literalValue 1 ; raw:valueOf <row> ; raw:forColumn <scores> .
+```
+
+- **Lists** order their members by `raw:memberIndex`, from 0.
+- **Structs** name their members by `raw:memberKey`, the field name.
+- **Maps** key their members by `raw:memberKey`, the key as a typed literal.
+- Every member shares its composite's `raw:valueOf` row and `raw:forColumn`
+  column, so one pattern finds every value of a column, nested or not.
+- An empty list or map is a composite without members, which is content; a
+  null list is a `raw:NullValue`.
+
+## Row digests and changes
+
+Every data row of every view carries `raw:rowDigest`: the SHA-256, as 64
+lowercase hex characters, of the row's captured values in a canonical form.
+It is computed over the literals triplify emits, not over the file's bytes,
+so quoting, line endings, header text and the order of rows do not change
+it, and the same content always gives the same digest. The form is defined by
+the [EKGF Raw Data Ontology](https://ekgf.org/ekg-ontologies/spec/main/ekg-raw/index.html)
+(version 1): the UTF-8 bytes of one line per value, in ascending column
+number,
+
+```text
+<column number> TAB <literal or null> LF
+```
+
+- the column number is decimal, without leading zeros;
+- the literal is the value's `raw:literalValue` in canonical N-Triples
+  syntax, with the datatype always written, also `xsd:string`:
+  `"Ann"^^<http://www.w3.org/2001/XMLSchema#string>`. `\b`, `\t`, `\n`,
+  `\f`, `\r`, `"` and `\\` are escaped with a backslash, other control
+  characters as `\u00XX` (uppercase hex);
+- a `raw:NullValue` is `null`;
+- empty cells, empty text and null markers are not values and add nothing.
+
+Triplify does not compare captures. Comparison happens in the store: load the
+captures of two versions of a file as named graphs, and with a
+[key rule](../mapping/#keyed-rows) the same row has the same IRI in both. Each
+capture is identified by its source graph, which the run graph states is a
+`dcat:Dataset` that `prov:wasGeneratedBy` the run. Replace `<urn:old>` and `<urn:new>` with
+the two graph IRIs:
+
+```sparql
+PREFIX raw: <https://ekgf.org/ontology/raw#>
+SELECT ?change ?key ?row WHERE {
+  {
+    GRAPH <urn:new> { ?row raw:rowKey ?key }
+    FILTER NOT EXISTS { GRAPH <urn:old> { ?row raw:rowKey ?key } }
+    BIND ("added" AS ?change)
+  } UNION {
+    GRAPH <urn:old> { ?row raw:rowKey ?key }
+    FILTER NOT EXISTS { GRAPH <urn:new> { ?row raw:rowKey ?key } }
+    BIND ("removed" AS ?change)
+  } UNION {
+    GRAPH <urn:old> { ?row raw:rowKey ?key ; raw:rowDigest ?before }
+    GRAPH <urn:new> { ?row raw:rowKey ?key ; raw:rowDigest ?after }
+    FILTER (?before != ?after)
+    BIND ("changed" AS ?change)
+  }
+}
+ORDER BY ?key
+```
+
+The graph IRIs are constants because a variable bound outside the `UNION`
+is not visible inside a branch's `FILTER NOT EXISTS`. Rows without a key
+have positional IRIs that differ between versions, so their digests show
+which content is unchanged but not which row changed.
+
 ## Identifiers
 
 Every resource has a canonical *name*. Its IRI is the name-based UUIDv8 with
@@ -430,6 +526,8 @@ Integers are decimal with no leading zeros.
 | column (1-based) | `source/<sha256>/view/<v>/column/<c>` |
 | row (0-based) | `source/<sha256>/view/<v>/row/<r>` |
 | value | `source/<sha256>/view/<v>/row/<r>/column/<c>` |
+| list member (0-based) | `<value>/member/<i>` |
+| struct field or map entry | `<value>/key/<form-urlencoded key>` |
 | part file (1-based) | `source/<sha256>/part/<p>` |
 | its checksum | `source/<sha256>/part/<p>/checksum` |
 | its Hive partition (1-based depth) | `source/<sha256>/part/<p>/partition/<l>` |

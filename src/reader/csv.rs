@@ -1,5 +1,9 @@
 //! CSV / TSV: every field is an `xsd:string`, empty fields are absent.
 //!
+//! Each file's dialect (encoding, delimiter, quote) is read from its first
+//! bytes, recorded as its `csvw:dialect`, and its text decoded to UTF-8; text
+//! invalid in its encoding fails the source (see [`crate::dialect`]).
+//!
 //! A partitioned dataset's parts are read in order into one view. With a
 //! header row, every part repeats it: the first part's names the columns,
 //! and every other part's must be identical, byte for byte.
@@ -7,19 +11,39 @@
 use {
     super::{PartInput, TableBuilder},
     crate::{
+        dialect::{CsvDialect, CsvOptions, Decoding, Delimiter},
         emit::{CellValue, Header, SourceEmitter},
         iri::ViewNumber,
         s3::S3Store,
     },
+    anyhow::Context as _,
     futures::StreamExt,
     std::sync::Arc,
+    tokio::io::AsyncReadExt as _,
 };
 
-const BOM: &[u8] = b"\xEF\xBB\xBF";
+/// Which delimited format, by extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    /// `.csv`: the delimiter is read from the file.
+    Csv,
+    /// `.tsv`: tab-delimited.
+    Tsv,
+}
+
+impl Format {
+    fn default_delimiter(self) -> Delimiter {
+        match self {
+            Self::Csv => Delimiter::COMMA,
+            Self::Tsv => Delimiter::TAB,
+        }
+    }
+}
 
 pub async fn read(
     parts: &[PartInput],
-    delimiter: u8,
+    format: Format,
+    options: CsvOptions,
     store: &Arc<S3Store>,
     mut emitter: SourceEmitter,
 ) -> anyhow::Result<SourceEmitter> {
@@ -27,7 +51,14 @@ pub async fn read(
         let mut view = emitter.view(ViewNumber(1), None)?;
         let header = view.header();
         let mut table = TableBuilder::new(&mut view, header);
-        let mut cursor = Cursor { delimiter, header, next_row: 0, names: None };
+        let mut cursor = Cursor {
+            format,
+            options,
+            dialect: None,
+            header,
+            next_row: 0,
+            names: None,
+        };
         for part in parts {
             table.set_part(part.node())?;
             cursor.feed(part, store, &mut table).await?;
@@ -45,12 +76,15 @@ pub async fn read(
 
 /// Where the next part's rows go in the view.
 struct Cursor {
-    delimiter: u8,
-    header:    Header,
+    format:   Format,
+    options:  CsvOptions,
+    /// The first part's dialect; every other part must have the same.
+    dialect:  Option<CsvDialect>,
+    header:   Header,
     /// The physical row the next data record is fed as.
-    next_row:  u64,
+    next_row: u64,
     /// The header record of the first part that had one.
-    names:     Option<csv_async::ByteRecord>,
+    names:    Option<csv_async::ByteRecord>,
 }
 
 impl Cursor {
@@ -60,27 +94,53 @@ impl Cursor {
         store: &Arc<S3Store>,
         table: &mut TableBuilder<'_, '_>,
     ) -> anyhow::Result<()> {
-        let input = part.open_text(store).await?;
+        let mut input = part.open_text(store).await?;
+        let mut head = Vec::with_capacity(CsvDialect::HEAD_BYTES);
+        (&mut input)
+            .take(CsvDialect::HEAD_BYTES as u64)
+            .read_to_end(&mut head)
+            .await
+            .with_context(|| format!("cannot read {}", part.label()))?;
+        let dialect = CsvDialect::sniff(
+            &head,
+            self.format.default_delimiter(),
+            self.format == Format::Csv,
+            self.options,
+        )
+        .with_context(|| part.label())?;
+        match self.dialect {
+            None => self.dialect = Some(dialect),
+            Some(first) => {
+                anyhow::ensure!(
+                    first == dialect,
+                    "{}: dialect {dialect:?} differs from the first part's \
+                     {first:?}",
+                    part.label()
+                )
+            },
+        }
+        dialect.describe(
+            part.file(),
+            part.dialect(),
+            self.header == Header::FirstRow,
+            table.view().out(),
+        );
+        let text = Decoding::new(
+            std::io::Cursor::new(head).chain(input),
+            dialect.encoding,
+        );
         let mut reader = csv_async::AsyncReaderBuilder::new()
-            .delimiter(self.delimiter)
+            .delimiter(dialect.delimiter.byte())
+            .quote(dialect.quote)
             .has_headers(false)
             .flexible(true)
-            .create_reader(input);
+            .create_reader(text);
         let mut records = reader.byte_records();
         let mut first = true;
         while let Some(record) = records.next().await {
-            let mut record = record?;
+            let record = record.with_context(|| part.label())?;
             if first {
                 first = false;
-                if let Some(f) = record.get(0).and_then(|f| f.strip_prefix(BOM))
-                {
-                    let mut stripped = csv_async::ByteRecord::new();
-                    stripped.push_field(f);
-                    for field in record.iter().skip(1) {
-                        stripped.push_field(field);
-                    }
-                    record = stripped;
-                }
                 if self.header == Header::FirstRow {
                     match &self.names {
                         None => self.names = Some(record.clone()),
@@ -102,7 +162,9 @@ impl Cursor {
                 if field.is_empty() {
                     continue;
                 }
-                let text = String::from_utf8_lossy(field).into_owned();
+                // Decoded text is valid UTF-8, and the delimiter and quote
+                // are ASCII, so every field is too.
+                let text = std::str::from_utf8(field)?.to_owned();
                 table.cell(
                     self.next_row,
                     u32::try_from(col)?,

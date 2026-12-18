@@ -16,6 +16,8 @@ pub mod raw {
         SOURCE = "Source", FILE = "File", XLSX_FILE = "XlsxFile",
         VIEW = "View", COLUMN = "Column", ROW = "Row", VALUE = "Value",
         NULL_VALUE = "NullValue",
+        LIST_VALUE = "ListValue", STRUCT_VALUE = "StructValue", MAP_VALUE = "MapValue",
+        IS_MEMBER_OF = "isMemberOf", MEMBER_INDEX = "memberIndex", MEMBER_KEY = "memberKey",
         HAS_VIEW = "hasView", IS_VIEW_IN = "isViewIn",
         HAS_COLUMN = "hasColumn", IS_COLUMN_IN_VIEW = "isColumnInView",
         IS_ROW_IN_VIEW = "isRowInView", VALUE_OF = "valueOf",
@@ -41,6 +43,7 @@ pub mod raw {
         SUGGESTED_FALSE_TEXT = "suggestedFalseText",
         SUGGESTED_VALUE = "suggestedValue",
         NORMALIZED_VALUE = "normalizedValue", ROW_KEY = "rowKey",
+        ROW_DIGEST = "rowDigest",
         FORMULA = "formula", FORMULA_R1C1 = "formulaR1C1",
         COUNT = "count", NULL_COUNT = "nullCount", UNIQUE = "unique",
         TOP = "top", FREQ = "freq", INFERRED_DATATYPE = "inferredDatatype",
@@ -103,12 +106,21 @@ pub mod dcat {
         DISTRIBUTION_P = "distribution", MEDIA_TYPE = "mediaType",
         BYTE_SIZE = "byteSize", DOWNLOAD_URL = "downloadURL",
         COMPRESS_FORMAT = "compressFormat", ACCESS_URL = "accessURL",
+        PACKAGE_FORMAT = "packageFormat",
     }
 }
 
 pub mod dcterms {
     terms! { "http://purl.org/dc/terms/";
         MODIFIED = "modified", TITLE = "title", IDENTIFIER = "identifier",
+        IS_PART_OF = "isPartOf",
+    }
+}
+
+pub mod csvw {
+    terms! { "http://www.w3.org/ns/csvw#";
+        DIALECT_CLASS = "Dialect", DIALECT = "dialect", DELIMITER = "delimiter",
+        QUOTE_CHAR = "quoteChar", ENCODING = "encoding", HEADER = "header",
     }
 }
 

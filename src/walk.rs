@@ -2,6 +2,7 @@
 
 use {
     crate::{
+        archive::ArchiveCandidate,
         location::Location,
         partition::DatasetCandidate,
         reader::SqlDialect,
@@ -27,6 +28,9 @@ pub enum Candidate {
     /// A directory of part files, captured as one view; see
     /// [`crate::partition`].
     Dataset(DatasetCandidate),
+    /// A zip or tar archive, whose supported members are sources; see
+    /// [`crate::archive`].
+    Archive(ArchiveCandidate),
 }
 
 impl std::fmt::Display for Candidate {
@@ -34,6 +38,7 @@ impl std::fmt::Display for Candidate {
         match self {
             Self::File { location, .. } => write!(f, "{location}"),
             Self::Dataset(d) => write!(f, "{}", d.root),
+            Self::Archive(a) => write!(f, "{a}"),
         }
     }
 }
@@ -88,6 +93,12 @@ impl Walker {
                             }
                         }
                         for object in objects {
+                            if let Some(a) = ArchiveCandidate::detect(
+                                &Location::S3(object.clone()),
+                            ) {
+                                candidates.push(Candidate::Archive(a));
+                                continue;
+                            }
                             let Some(mut kind) =
                                 SourceKind::from_name(object.file_name())
                             else {
@@ -188,6 +199,15 @@ impl Walker {
                     .is_some_and(|n| n.starts_with("~$"))
                 {
                     return Continue;
+                }
+                if let Some(a) =
+                    ArchiveCandidate::detect(&Location::Local(path.clone()))
+                {
+                    return if tx.blocking_send(Candidate::Archive(a)).is_err() {
+                        Quit
+                    } else {
+                        Continue
+                    };
                 }
                 let Some(mut kind) = SourceKind::from_path(&path) else {
                     return Continue

@@ -1,7 +1,11 @@
 //! Triplify: capture any tabular data as raw RDF first, map later.
 
 #[cfg(feature = "standalone")]
+pub mod archive;
+#[cfg(feature = "standalone")]
 pub mod checksum;
+pub mod compression;
+pub mod dialect;
 pub mod emit;
 #[cfg(feature = "standalone")]
 pub mod encode;
@@ -14,6 +18,8 @@ pub mod iri;
 pub mod lexical;
 #[cfg(feature = "standalone")]
 pub mod location;
+#[cfg(feature = "standalone")]
+pub mod manifest;
 pub mod mapping;
 pub mod metadata;
 pub mod null;
@@ -22,10 +28,12 @@ pub mod partition;
 pub mod profile;
 #[cfg(feature = "standalone")]
 pub mod reader;
+pub mod row_digest;
 #[cfg(feature = "standalone")]
 pub mod s3;
 pub mod source;
 pub mod suggest;
+pub mod temporal;
 #[cfg(feature = "standalone")]
 pub mod triplify;
 pub mod vocab;

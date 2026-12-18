@@ -4,22 +4,27 @@
 mod arrow;
 mod avro;
 mod csv;
+mod json;
 mod mysql_dump;
 mod orc;
 mod parquet;
 mod pg_dump;
 mod ranged;
 mod spreadsheet;
+mod xml;
 
 use {
     crate::{
+        dialect::CsvOptions,
         emit::{CellValue, Header, Node, SourceEmitter, ViewEmitter},
         formula::{Formula, R1C1},
-        iri::{ColumnNumber, ContentDigest, FileIris as _, RowNumber},
+        iri::{ColumnNumber, ContentDigest, FileIris, RowNumber},
         s3::{S3Store, S3Url},
         source::{Input, Origin, Source, SourceKind},
+        temporal::XsdLexical as _,
     },
     anyhow::Context as _,
+    oxrdf::NamedNode,
     std::{
         collections::{BTreeMap, BTreeSet},
         sync::Arc,
@@ -37,6 +42,9 @@ pub enum SqlDialect {
 }
 
 impl SqlDialect {
+    /// How many leading bytes of a compressed file are decompressed for
+    /// [`Self::HEAD_BYTES`] of content.
+    const COMPRESSED_HEAD_BYTES: u64 = 64 * 1024;
     /// How many leading bytes [`Self::sniff`] looks at.
     pub const HEAD_BYTES: u64 = 4096;
 
@@ -51,14 +59,36 @@ impl SqlDialect {
         }
     }
 
+    /// The dump format of a file whose first stored bytes are `raw`, if any;
+    /// a compressed file's head is decompressed first.
+    fn sniff_stored(name: &str, raw: &[u8]) -> Option<Self> {
+        match crate::compression::Compression::of_name(name) {
+            Some((c, _)) => {
+                Self::sniff(&c.head(raw, Self::HEAD_BYTES as usize))
+            },
+            None => Self::sniff(raw),
+        }
+    }
+
+    fn stored_head_bytes(name: &str) -> u64 {
+        if crate::compression::Compression::of_name(name).is_some() {
+            Self::COMPRESSED_HEAD_BYTES
+        } else {
+            Self::HEAD_BYTES
+        }
+    }
+
     /// The dump format of the local file at `path`, if any.
     pub fn of_file(path: &std::path::Path) -> Option<Self> {
         use std::io::Read as _;
-        let mut head = Vec::with_capacity(4096);
+        let name = path.file_name()?.to_str()?;
+        let mut head = Vec::new();
         std::fs::File::open(path)
-            .and_then(|f| f.take(Self::HEAD_BYTES).read_to_end(&mut head))
+            .and_then(|f| {
+                f.take(Self::stored_head_bytes(name)).read_to_end(&mut head)
+            })
             .ok()?;
-        Self::sniff(&head)
+        Self::sniff_stored(name, &head)
     }
 
     /// The dump format of the S3 object at `url`, read from its first bytes.
@@ -67,7 +97,7 @@ impl SqlDialect {
         url: &S3Url,
     ) -> anyhow::Result<Option<Self>> {
         let meta = store.head(url).await?;
-        let end = meta.size.min(Self::HEAD_BYTES);
+        let end = meta.size.min(Self::stored_head_bytes(url.file_name()));
         if end == 0 {
             return Ok(None);
         }
@@ -77,7 +107,7 @@ impl SqlDialect {
             .collect()
             .await?
             .into_bytes();
-        Ok(Self::sniff(&head))
+        Ok(Self::sniff_stored(url.file_name(), &head))
     }
 
     pub fn kind(self) -> SourceKind {
@@ -93,19 +123,21 @@ pub async fn read(
     input: &Input,
     emitter: SourceEmitter,
     store: &Arc<S3Store>,
+    options: CsvOptions,
 ) -> anyhow::Result<SourceEmitter> {
     match input {
-        Input::File(source) => read_file(source, emitter, store).await,
+        Input::File(source) => read_file(source, emitter, store, options).await,
         Input::Dataset(dataset) => {
             let parts = dataset
                 .parts()
                 .iter()
                 .map(|p| {
-                    let node = Arc::new(emitter.iris().part(p.number()).file());
-                    PartInput::new(p.source().clone(), Some(node))
+                    let iris = emitter.iris().part(p.number());
+                    let node = Arc::new(iris.file());
+                    PartInput::new(p.source().clone(), Some(node), &iris)
                 })
                 .collect::<Vec<_>>();
-            read_parts(dataset.kind(), parts, emitter, store).await
+            read_parts(dataset.kind(), parts, emitter, store, options).await
         },
     }
 }
@@ -116,10 +148,15 @@ async fn read_parts(
     parts: Vec<PartInput>,
     emitter: SourceEmitter,
     store: &Arc<S3Store>,
+    options: CsvOptions,
 ) -> anyhow::Result<SourceEmitter> {
     match kind {
-        SourceKind::Csv => csv::read(&parts, b',', store, emitter).await,
-        SourceKind::Tsv => csv::read(&parts, b'\t', store, emitter).await,
+        SourceKind::Csv => {
+            csv::read(&parts, csv::Format::Csv, options, store, emitter).await
+        },
+        SourceKind::Tsv => {
+            csv::read(&parts, csv::Format::Tsv, options, store, emitter).await
+        },
         SourceKind::Parquet => {
             parquet::read(parts, Arc::clone(store), emitter).await
         },
@@ -131,34 +168,26 @@ async fn read_file(
     source: &Source,
     emitter: SourceEmitter,
     store: &Arc<S3Store>,
+    options: CsvOptions,
 ) -> anyhow::Result<SourceEmitter> {
     match (source.kind(), source.origin()) {
         (SourceKind::Csv | SourceKind::Tsv | SourceKind::Parquet, _) => {
-            let part = PartInput::new(source.clone(), None);
-            read_parts(source.kind(), vec![part], emitter, store).await
+            let part = PartInput::new(source.clone(), None, emitter.iris());
+            read_parts(source.kind(), vec![part], emitter, store, options).await
         },
-        (SourceKind::PgDump, Origin::Local { path, .. }) => {
-            let file = tokio::fs::File::open(path).await?;
-            pg_dump::read(file, emitter).await
+        (SourceKind::PgDump, _) => {
+            pg_dump::read(open_stream(source, store).await?, emitter).await
         },
-        (SourceKind::PgDump, Origin::S3 { url, meta }) => {
-            let body = store.get(url, meta, None).await?.into_async_read();
-            let body = Verified::new(body, source.digest());
-            pg_dump::read(body, emitter).await
-        },
-        (SourceKind::MysqlDump, Origin::Local { path, .. }) => {
-            let file = tokio::fs::File::open(path).await?;
-            mysql_dump::read(file, emitter).await
-        },
-        (SourceKind::MysqlDump, Origin::S3 { url, meta }) => {
-            let body = store.get(url, meta, None).await?.into_async_read();
-            let body = Verified::new(body, source.digest());
-            mysql_dump::read(body, emitter).await
+        (SourceKind::MysqlDump, _) => {
+            mysql_dump::read(open_stream(source, store).await?, emitter).await
         },
         (SourceKind::Sql, _) => {
             anyhow::bail!("{}: not a recognised SQL dump", source.display())
         },
-        (SourceKind::Orc, Origin::Local { path, .. }) => {
+        (
+            SourceKind::Orc,
+            Origin::Local { path, .. } | Origin::Member { path, .. },
+        ) => {
             let file = std::fs::File::open(path)
                 .with_context(|| format!("cannot open {}", path.display()))?;
             orc::read(file, emitter).await
@@ -171,7 +200,10 @@ async fn read_file(
             );
             orc::read(ranges, emitter).await
         },
-        (SourceKind::Avro, Origin::Local { path, .. }) => {
+        (
+            SourceKind::Avro,
+            Origin::Local { path, .. } | Origin::Member { path, .. },
+        ) => {
             let file = std::fs::File::open(path)
                 .with_context(|| format!("cannot open {}", path.display()))?;
             avro::read(std::io::BufReader::new(file), emitter).await
@@ -182,9 +214,20 @@ async fn read_file(
             let body = tokio_util::io::SyncIoBridge::new(body);
             avro::read(std::io::BufReader::new(body), emitter).await
         },
+        (SourceKind::Json | SourceKind::JsonLines, _) => {
+            let layout = match source.kind() {
+                SourceKind::JsonLines => json::Layout::Lines,
+                _ => json::Layout::Document,
+            };
+            let input = open_blocking(source, store).await?;
+            layout.read(input, emitter).await
+        },
+        (SourceKind::Xml, _) => {
+            xml::read(|| open_blocking(source, store), emitter).await
+        },
         (
             SourceKind::Xlsx | SourceKind::Xls | SourceKind::Ods,
-            Origin::Local { path, .. },
+            Origin::Local { path, .. } | Origin::Member { path, .. },
         ) => {
             spreadsheet::read(spreadsheet::Input::Path(path.clone()), emitter)
                 .await
@@ -206,16 +249,47 @@ async fn read_file(
     }
 }
 
+/// A source's content as a blocking, buffered stream, for readers that run
+/// on a blocking thread: [`open_stream`] bridged to synchronous reads.
+async fn open_blocking(
+    source: &Source,
+    store: &S3Store,
+) -> anyhow::Result<Box<dyn std::io::BufRead + Send>> {
+    const BUFFER: usize = 256 * 1024;
+    // The shared stream opener verifies S3 content, reads archive members
+    // and decompresses `.gz`/`.zst` files; bridged here for blocking reads.
+    let stream = open_stream(source, store).await?;
+    Ok(Box::new(std::io::BufReader::with_capacity(
+        BUFFER,
+        tokio_util::io::SyncIoBridge::new(stream),
+    )))
+}
+
 /// One file read into a view: a whole source, or a part of a partitioned
 /// dataset with the node its rows name in `raw:fromPart`.
 #[derive(Debug, Clone)]
 pub(crate) struct PartInput {
-    source: Source,
-    node:   Option<Node>,
+    source:  Source,
+    /// The part's node in a partitioned dataset; none for a single file.
+    node:    Option<Node>,
+    /// The file's own node and its dialect's.
+    file:    NamedNode,
+    dialect: NamedNode,
 }
 
 impl PartInput {
-    fn new(source: Source, node: Option<Node>) -> Self { Self { source, node } }
+    fn new(source: Source, node: Option<Node>, iris: &impl FileIris) -> Self {
+        Self {
+            source,
+            node,
+            file: iris.file(),
+            dialect: iris.dialect(),
+        }
+    }
+
+    fn file(&self) -> &NamedNode { &self.file }
+
+    fn dialect(&self) -> &NamedNode { &self.dialect }
 
     fn source(&self) -> &Source { &self.source }
 
@@ -230,17 +304,7 @@ impl PartInput {
         &self,
         store: &S3Store,
     ) -> anyhow::Result<Box<dyn AsyncRead + Unpin + Send>> {
-        Ok(match self.source.origin() {
-            Origin::Local { path, .. } => {
-                Box::new(tokio::fs::File::open(path).await.with_context(
-                    || format!("cannot open {}", path.display()),
-                )?)
-            },
-            Origin::S3 { url, meta } => {
-                let body = store.get(url, meta, None).await?.into_async_read();
-                Box::new(Verified::new(body, self.source.digest()))
-            },
-        })
+        open_stream(&self.source, store).await
     }
 }
 
@@ -348,6 +412,23 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
     }
 
     pub fn view(&mut self) -> &mut ViewEmitter<'e> { self.view }
+
+    /// Declare the next column now, labelled `label`, for formats without a
+    /// header row whose columns appear as the data is read (JSON keys, XML
+    /// element names). Returns its 0-based physical column for
+    /// [`Self::cell`].
+    pub fn declare_column(&mut self, label: &str) -> anyhow::Result<u32> {
+        anyhow::ensure!(
+            self.header_mode == Header::Absent,
+            "columns are declared on the fly only without a header row"
+        );
+        let number = ColumnNumber(
+            self.header.keys().next_back().copied().unwrap_or(0) + 1,
+        );
+        self.header.insert(number.0, label.to_owned());
+        self.view.column(number, Some(label));
+        Ok(number.0 - 1)
+    }
 
     /// `row` and `column` are 0-based physical positions.
     pub fn cell(
@@ -492,15 +573,50 @@ impl CellValue {
             Self::Integer(i) => i.to_string(),
             Self::Double(d) => d.to_string(),
             Self::Boolean(b) => b.to_string(),
-            Self::DateTime(dt) => dt.to_string(),
-            Self::Date(d) => d.to_string(),
-            Self::DateTimeUtc(dt) => dt.to_rfc3339(),
+            Self::DateTime(dt) => {
+                format!(
+                    "{} {}",
+                    dt.date().xsd_lexical(),
+                    dt.time().xsd_lexical()
+                )
+            },
+            Self::Date(d) => d.xsd_lexical(),
+            Self::DateTimeUtc(dt) => {
+                format!("{}+00:00", dt.civil().xsd_lexical())
+            },
             Self::Decimal(s) => s.clone(),
-            Self::Time(t) => t.to_string(),
+            Self::Time(t) => t.xsd_lexical(),
             Self::Binary(b) => hex::encode_upper(b),
             Self::Null { source_text } => {
                 source_text.clone().unwrap_or_default()
             },
+            // Header rows come from CSV and workbooks, whose cells are
+            // never composite.
+            Self::List(_) | Self::Struct(_) | Self::Map(_) => String::new(),
         }
     }
+}
+
+/// A source's content as a stream: S3 content is verified against the
+/// digest its IRIs were minted from, and a compressed file is decompressed.
+async fn open_stream(
+    source: &Source,
+    store: &S3Store,
+) -> anyhow::Result<Box<dyn AsyncRead + Unpin + Send>> {
+    let raw: Box<dyn AsyncRead + Unpin + Send> =
+        match source.origin() {
+            Origin::Local { path, .. } | Origin::Member { path, .. } => {
+                Box::new(tokio::fs::File::open(path).await.with_context(
+                    || format!("cannot open {}", path.display()),
+                )?)
+            },
+            Origin::S3 { url, meta } => {
+                let body = store.get(url, meta, None).await?.into_async_read();
+                Box::new(Verified::new(body, source.digest()))
+            },
+        };
+    Ok(match source.compression() {
+        Some(c) => c.decoder(raw),
+        None => raw,
+    })
 }
