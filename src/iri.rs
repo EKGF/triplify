@@ -28,6 +28,9 @@
 //! source/<sha256>/part/<p>/checksum
 //! source/<sha256>/part/<p>/s3/<kind>/<percent-encoded key>
 //! source/<sha256>/part/<p>/partition/<l>        l ≥ 1
+//! archive/<sha256>                              a zip or tar holding sources
+//! archive/<sha256>/checksum
+//! archive/<sha256>/s3/<kind>/<percent-encoded key>
 //! agent/triplify/<semver>
 //! source/<sha256>/mapped                        with --mapping
 //! mapping/<source>/table/<id>/sheet/<name>/key/<key>
@@ -134,13 +137,35 @@ fn urn(uuid: Uuid) -> NamedNode {
 }
 
 /// SHA-256 identity of a source's bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentDigest([u8; 32]);
 
 impl ContentDigest {
     pub fn new(bytes: [u8; 32]) -> Self { Self(bytes) }
 
     pub fn hex(&self) -> String { hex::encode(self.0) }
+}
+
+/// Text that is not a SHA-256 in lowercase hex.
+#[derive(Debug, thiserror::Error)]
+#[error("not a lowercase hex SHA-256 (64 characters 0-9a-f): {0:?}")]
+pub struct InvalidContentDigest(String);
+
+impl std::str::FromStr for ContentDigest {
+    type Err = InvalidContentDigest;
+
+    /// Exactly 64 lowercase hex digits, as [`ContentDigest::hex`] writes.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let invalid = || InvalidContentDigest(s.to_owned());
+        if s.len() != 64 ||
+            !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(invalid());
+        }
+        let mut bytes = [0u8; 32];
+        hex::decode_to_slice(s, &mut bytes).map_err(|_| invalid())?;
+        Ok(Self(bytes))
+    }
 }
 
 impl fmt::Display for ContentDigest {
@@ -217,6 +242,9 @@ pub trait FileIris {
 
     fn checksum(&self) -> NamedNode { self.file_name().child("checksum").iri() }
 
+    /// The `csvw:Dialect` of a delimited text file.
+    fn dialect(&self) -> NamedNode { self.file_name().child("dialect").iri() }
+
     /// An S3 tag (`kind` = `tag`) or user metadata entry (`metadata`),
     /// named by its key: `<file>/s3/<kind>/<percent-encoded key>`.
     fn s3_entry(&self, kind: &str, key: &str) -> NamedNode {
@@ -227,6 +255,23 @@ pub trait FileIris {
 }
 
 impl FileIris for SourceIris {
+    fn file_name(&self) -> &ResourceName { &self.name }
+}
+
+/// Mints the IRIs of a zip or tar archive whose members are sources,
+/// from the SHA-256 of the archive's stored bytes.
+#[derive(Debug, Clone)]
+pub struct ArchiveIris {
+    name: ResourceName,
+}
+
+impl ArchiveIris {
+    pub fn new(digest: ContentDigest) -> Self {
+        Self { name: ResourceName(format!("archive/{digest}")) }
+    }
+}
+
+impl FileIris for ArchiveIris {
     fn file_name(&self) -> &ResourceName { &self.name }
 }
 
@@ -278,6 +323,30 @@ impl ViewIris {
 
     pub fn value(&self, r: RowNumber, c: ColumnNumber) -> NamedNode {
         self.rows.iri_with2(r.0, "/column/", u64::from(c.0))
+    }
+
+    /// The name of a value, under which its members are named; its IRI is
+    /// [`Self::value`].
+    pub fn value_name(&self, r: RowNumber, c: ColumnNumber) -> ValueName {
+        ValueName(self.name.child("row").child(r.0).child("column").child(c.0))
+    }
+}
+
+/// The name of a value or of a member of a composite value:
+/// `<value>/member/<index>` for a list member, `<value>/key/<key>` for a
+/// struct field or map entry (the key form-urlencoded).
+#[derive(Debug, Clone)]
+pub struct ValueName(ResourceName);
+
+impl ValueName {
+    pub fn iri(&self) -> NamedNode { self.0.iri() }
+
+    pub fn member_index(&self, index: usize) -> Self {
+        Self(self.0.child("member").child(index))
+    }
+
+    pub fn member_key(&self, key: &str) -> Self {
+        Self(self.0.child("key").child(encoded(key)))
     }
 }
 
@@ -373,6 +442,15 @@ impl Default for RunIri {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_name_is_the_name_of_its_value_iri() {
+        let view = SourceIris::new(ContentDigest([7; 32])).view(ViewNumber(1));
+        let (r, c) = (RowNumber(3), ColumnNumber(2));
+        assert_eq!(view.value_name(r, c).iri(), view.value(r, c));
+        let n = view.value_name(r, c);
+        assert_ne!(n.member_index(0).iri(), n.member_key("0").iri());
+    }
 
     #[test]
     fn rfc9562_appendix_b2_test_vector() {

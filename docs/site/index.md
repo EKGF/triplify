@@ -34,7 +34,7 @@ triplify ./dumps -o raw.nq.gz
 
 Triplify walks the files and directories you give it, honouring
 `.gitignore`, and captures every table it can read as RDF. It reads local files and Amazon S3 objects or prefixes: CSV, TSV,
-XLSX, XLSM, XLSB, XLS, ODS, Parquet, Avro and ORC files, PostgreSQL `pg_dump` files, and MySQL `mysqldump` and MariaDB `mariadb-dump` files, and partitioned datasets
+XLSX, XLSM, XLSB, XLS, ODS, Parquet, Avro, ORC, JSON, JSON Lines and XML files, PostgreSQL `pg_dump` files, and MySQL `mysqldump` and MariaDB `mariadb-dump` files, and partitioned datasets
 (see [Input formats](formats.md)). The output follows the
 [EKGF Raw Data Ontology](https://ekgf.org/ekg-ontologies/spec/main/ekg-raw/index.html):
 sources, views, columns, rows and values, exactly as they physically are.

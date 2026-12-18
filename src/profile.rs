@@ -21,9 +21,10 @@ use {
     crate::{
         emit::CellValue,
         lexical::{decimal_lexical, double_lexical, parse_date_time},
+        temporal::{Written, XsdLexical},
         vocab::xsd,
     },
-    chrono::{NaiveDate, NaiveDateTime, NaiveTime},
+    jiff::civil::{Date, DateTime, Time},
     oxrdf::{Literal, NamedNodeRef},
     std::collections::HashMap,
 };
@@ -75,8 +76,8 @@ struct Reading {
     /// Numeric value and decimal lexical form, when decimal-conforming.
     decimal:   Option<(f64, String)>,
     double:    Option<f64>,
-    date:      Option<NaiveDate>,
-    date_time: Option<NaiveDateTime>,
+    date:      Option<Date>,
+    date_time: Option<DateTime>,
 }
 
 impl Reading {
@@ -99,18 +100,21 @@ impl Reading {
             CellValue::Boolean(b) => r.boolean = Some(*b),
             CellValue::DateTime(dt) => {
                 r.date_time = Some(*dt);
-                if dt.time() == NaiveTime::MIN {
+                if dt.time() == Time::midnight() {
                     r.date = Some(dt.date());
                 }
             },
             CellValue::Decimal(s) => r.read_numeric_text(s),
             CellValue::Date(d) => r.date = Some(*d),
-            CellValue::DateTimeUtc(dt) => r.date_time = Some(dt.naive_utc()),
+            CellValue::DateTimeUtc(dt) => r.date_time = Some(dt.civil()),
             CellValue::Double(_) |
             CellValue::Duration(_) |
             CellValue::Time(_) |
             CellValue::Binary(_) |
-            CellValue::Null { .. } => {},
+            CellValue::Null { .. } |
+            CellValue::List(_) |
+            CellValue::Struct(_) |
+            CellValue::Map(_) => {},
         }
         r
     }
@@ -147,7 +151,7 @@ impl Reading {
         } else if double_lexical(s) {
             self.double = s.parse::<f64>().ok().filter(|f| f.is_finite());
         }
-        if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") &&
+        if let Some(d) = Written::new(s).date() &&
             s.len() == 10
         {
             self.date = Some(d);
@@ -243,8 +247,8 @@ pub struct ColumnProfiler {
     integer:     Extremes<i128>,
     decimal:     Extremes<f64>,
     double:      Extremes<f64>,
-    date:        Extremes<NaiveDate>,
-    date_time:   Extremes<NaiveDateTime>,
+    date:        Extremes<Date>,
+    date_time:   Extremes<DateTime>,
     samples:     Option<Vec<Sample>>,
     samples_cut: bool,
 }
@@ -303,18 +307,12 @@ impl ColumnProfiler {
         }
         if let Some(d) = r.date {
             self.date.push(d, || {
-                Literal::new_typed_literal(
-                    d.format("%Y-%m-%d").to_string(),
-                    xsd::DATE,
-                )
+                Literal::new_typed_literal(d.xsd_lexical(), xsd::DATE)
             });
         }
         if let Some(dt) = r.date_time {
             self.date_time.push(dt, || {
-                Literal::new_typed_literal(
-                    dt.format("%Y-%m-%dT%H:%M:%S%.f").to_string(),
-                    xsd::DATE_TIME,
-                )
+                Literal::new_typed_literal(dt.xsd_lexical(), xsd::DATE_TIME)
             });
         }
     }
@@ -529,10 +527,68 @@ mod tests {
 
     #[test]
     fn spreadsheet_midnight_conforms_to_date() {
-        let dt = NaiveDate::from_ymd_opt(2026, 1, 2)
-            .unwrap()
-            .and_time(NaiveTime::MIN);
+        let dt = DateTime::constant(2026, 1, 2, 0, 0, 0, 0);
         let p = profile(&[CellValue::DateTime(dt)]);
         assert_eq!(p.datatype, Some((xsd::DATE, 1)));
+    }
+
+    /// The least and greatest literal of a column of text cells.
+    fn extremes(cells: &[&str]) -> (String, String) {
+        let cells: Vec<CellValue> = cells.iter().map(|s| text(s)).collect();
+        let (min, max) = profile(&cells).extremes.unwrap();
+        (min.value().to_owned(), max.value().to_owned())
+    }
+
+    #[test]
+    fn date_time_extremes_are_utc_with_pinned_lexical_forms() {
+        let p = profile(&[
+            text("2026-12-07T09:30:00+01:00"),
+            text("2026-12-07 08:45:00.5"),
+        ]);
+        assert_eq!(p.datatype, Some((xsd::DATE_TIME, 2)));
+        assert_eq!(
+            extremes(&["2026-12-07T09:30:00+01:00", "2026-12-07 08:45:00.5"]),
+            (
+                "2026-12-07T08:30:00".into(),
+                "2026-12-07T08:45:00.500".into()
+            )
+        );
+        assert_eq!(
+            extremes(&[
+                "2026-12-07T00:15:00.000001+05:30",
+                "2026-12-07T00:00:00.123456789Z",
+                "0000-01-01T00:00:00+00:01",
+            ]),
+            (
+                "-0001-12-31T23:59:00".into(),
+                "2026-12-07T00:00:00.123456789".into()
+            )
+        );
+        assert_eq!(
+            extremes(&["-0044-03-15T12:00:00", "2026-1-2T3:4:5.000000"]),
+            (
+                "-0044-03-15T12:00:00".into(),
+                "2026-01-02T03:04:05".into()
+            )
+        );
+    }
+
+    #[test]
+    fn date_extremes_have_pinned_lexical_forms() {
+        assert_eq!(
+            extremes(&["2026-12-07", "+2026-1-01", "-044-03-15"]),
+            ("-0044-03-15".into(), "2026-12-07".into())
+        );
+        let p = profile(&[text("2026-12-07"), text("2026-1-2")]);
+        assert_eq!(p.datatype, None);
+    }
+
+    /// A leap second is not on the `xsd:dateTime` clock.
+    #[test]
+    fn a_leap_second_is_not_a_date_time() {
+        let p = profile(&[text("2016-12-31T23:59:59.5Z")]);
+        assert_eq!(p.datatype, Some((xsd::DATE_TIME, 1)));
+        let p = profile(&[text("2016-12-31T23:59:60Z")]);
+        assert_eq!(p.datatype, None);
     }
 }

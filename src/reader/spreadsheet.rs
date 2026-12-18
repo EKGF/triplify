@@ -7,6 +7,7 @@ use {
         emit::{CellValue, SourceEmitter},
         formula::Formula,
         iri::ViewNumber,
+        temporal::{SinceEpoch, Written},
     },
     anyhow::Context,
     calamine::{
@@ -198,15 +199,138 @@ impl CellValue {
             // Excel durations are fractional days; keep the serial number.
             return Self::Double(dt.as_f64());
         }
-        match dt.as_datetime() {
-            Some(ndt) => Self::DateTime(ndt),
-            None => Self::Double(dt.as_f64()),
-        }
+        // calamine counts whole milliseconds; its value crosses to the
+        // cell model as that count, not as a date type.
+        dt.as_datetime()
+            .map(|wall_clock| wall_clock.and_utc().timestamp_millis())
+            .and_then(|millis| SinceEpoch::ticks(millis, 1_000).date_time())
+            .map_or_else(|| Self::Double(dt.as_f64()), Self::DateTime)
     }
 
     fn iso_date_time(s: &str) -> Self {
-        s.parse::<chrono::NaiveDateTime>()
-            .map(Self::DateTime)
-            .unwrap_or_else(|_| Self::Text(s.to_owned()))
+        Written::new(s)
+            .spaced_date_time()
+            .map_or_else(|| Self::Text(s.to_owned()), Self::DateTime)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        calamine::{ExcelDateTime, ExcelDateTimeType},
+    };
+
+    /// The literal lexical form of a typed value; `None` when it stays text.
+    fn lexical(cell: CellValue) -> Option<String> {
+        match cell {
+            CellValue::Text(_) => None,
+            c => Some(c.literal().unwrap().value().to_owned()),
+        }
+    }
+
+    #[test]
+    fn iso_date_time_lexical_forms_and_leniency_are_pinned() {
+        let cases: &[(&str, Option<&str>)] = &[
+            ("2026-12-07T09:30:00", Some("2026-12-07T09:30:00")),
+            (
+                "2026-12-07T09:30:00.5",
+                Some("2026-12-07T09:30:00.500"),
+            ),
+            (
+                "2026-12-07T09:30:00.000250",
+                Some("2026-12-07T09:30:00.000250"),
+            ),
+            (
+                "2026-12-07T09:30:00 ",
+                Some("2026-12-07T09:30:00"),
+            ),
+            (
+                "2026-12-07 T09:30:00",
+                Some("2026-12-07T09:30:00"),
+            ),
+            (
+                " 2026 - 12 - 07 T 09 : 30 : 00",
+                Some("2026-12-07T09:30:00"),
+            ),
+            ("2026-1-2T3:4:5", Some("2026-01-02T03:04:05")),
+            (
+                "-0044-03-15T12:00:00",
+                Some("-0044-03-15T12:00:00"),
+            ),
+            ("2026-12-07 09:30:00", None),
+            ("2026-12-07t09:30:00", None),
+            ("2026-12-07T09:30:00Z", None),
+            ("2026-12-07T09:30:00+01:00", None),
+            ("2026-12-07T09:30:00. 5", None),
+            ("2026-12-07T09:30:00.5 x", None),
+            ("2026-12-07T09:30", None),
+            ("2026-12-07T24:00:00", None),
+            ("2026-02-30T00:00:00", None),
+            ("2026-12-07", None),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                lexical(CellValue::iso_date_time(text)).as_deref(),
+                *expected,
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn excel_serial_date_times_have_pinned_lexical_forms() {
+        let cases: &[(f64, bool, &str)] = &[
+            (46_363.0, false, "2026-12-07T00:00:00"),
+            (
+                46_363.395_833_333_336,
+                false,
+                "2026-12-07T09:30:00",
+            ),
+            (
+                46_363.999_999_99,
+                false,
+                "2026-12-07T23:59:59.999",
+            ),
+            (46_363.000_011_6, false, "2026-12-07T00:00:01.002"),
+            (61.0, false, "1900-03-01T00:00:00"),
+            (60.0, false, "1900-02-28T00:00:00"),
+            (59.0, false, "1900-02-28T00:00:00"),
+            (1.0, false, "1900-01-01T00:00:00"),
+            (0.5, false, "1899-12-31T12:00:00"),
+            (0.0, true, "1904-01-01T00:00:00"),
+            (44_901.25, true, "2026-12-07T06:00:00"),
+            (2_958_465.0, false, "9999-12-31T00:00:00"),
+        ];
+        for (serial, is_1904, expected) in cases {
+            let dt = ExcelDateTime::new(
+                *serial,
+                ExcelDateTimeType::DateTime,
+                *is_1904,
+            );
+            assert_eq!(
+                lexical(CellValue::excel_date_time(&dt)).as_deref(),
+                Some(*expected),
+                "{serial}"
+            );
+        }
+    }
+
+    #[test]
+    fn excel_durations_keep_the_serial_number() {
+        let dt = ExcelDateTime::new(1.5, ExcelDateTimeType::TimeDelta, false);
+        assert_eq!(
+            CellValue::excel_date_time(&dt),
+            CellValue::Double(1.5)
+        );
+    }
+
+    /// A leap second is not a date-time the cell model can hold.
+    #[test]
+    fn leap_seconds_stay_text() {
+        assert_eq!(
+            lexical(CellValue::iso_date_time("2016-12-31T23:59:60")),
+            None
+        );
     }
 }
