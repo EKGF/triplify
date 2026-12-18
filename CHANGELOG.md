@@ -8,6 +8,14 @@
   structs and maps are `raw:ListValue`, `raw:StructValue` and `raw:MapValue`
   composites whose members (`raw:isMemberOf`, with `raw:memberIndex` or
   `raw:memberKey`) keep their own types, instead of display text.
+- **JSON and JSON Lines.** `.json`, `.jsonl` and `.ndjson` files are one
+  view whose columns are the objects' top-level keys in order of first
+  appearance. Each JSON Lines line, each object of a top-level JSON array, or
+  a top-level JSON object is a row; any other top-level value is one row in
+  a `value` column. Values keep JSON's types and lexical numbers; arrays and
+  objects are nested list and struct values. Invalid UTF-8, duplicate keys
+  and non-object lines fail the source.
+
 
 ### Features
 

@@ -13,7 +13,6 @@ These are plans, not current features.
 
 ## Source formats
 
-- **JSON Lines**, for NoSQL and API dumps, on the nested value model.
 - **Direct JDBC/ODBC table dumps.** Full table scans only, no views.
 
 ## Modelling

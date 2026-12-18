@@ -1,6 +1,6 @@
 ---
 title: "Input formats"
-description: "Every input format Triplify reads: CSV, TSV, Excel, OpenDocument, Parquet, Avro, ORC, PostgreSQL and MySQL/MariaDB dumps, and partitioned datasets."
+description: "Every input format Triplify reads: CSV, TSV, Excel, OpenDocument, Parquet, Avro, ORC, JSON, JSON Lines, PostgreSQL and MySQL/MariaDB dumps, and partitioned datasets."
 permalink: /formats/
 nav_order: 3
 grapharch:
@@ -26,6 +26,8 @@ every supported file; a directory that Spark or Hive wrote as one table is a
 | Apache ORC | `.orc` | `raw:OrcFile` | file | the schema's types |
 | PostgreSQL dump (`pg_dump`, plain SQL) | `.sql` | `raw:PostgresDumpFile` | table | the `CREATE TABLE` types |
 | MySQL / MariaDB dump (`mysqldump`, `mariadb-dump`) | `.sql` | `raw:MysqlDumpFile` | table | the `CREATE TABLE` types |
+| JSON | `.json` | `raw:File` | file | JSON's types |
+| JSON Lines | `.jsonl`, `.ndjson` | `raw:File` | file | JSON's types |
 | Partitioned dataset of Parquet, CSV or TSV parts | a directory | `raw:PartitionedDataset` | dataset | as its part format |
 
 All of them work from local files and from S3 objects or prefixes.
@@ -43,6 +45,11 @@ when the source itself states it:
 - **Parquet, Avro and ORC** keep the types their schemas define, including
   decimals, dates, times and timestamps (instants in UTC). Nested records,
   lists and maps keep their structure as nested values.
+- **JSON and JSON Lines** keep JSON's types: strings are text, integers
+  `xsd:integer` (`xsd:decimal` beyond 64 bits), other numbers keep their
+  lexical form as `xsd:decimal`, or are `xsd:double` when written with an
+  exponent, `true`/`false` are booleans, and arrays and objects are nested
+  list and struct values.
 - **SQL dumps** type each value by its column's `CREATE TABLE` type and record
   that type verbatim as `raw:sourceType`. A value the type cannot represent,
   such as `infinity` or a zero date, stays text.
@@ -56,73 +63,8 @@ each format's types to XSD datatypes.
   [null marker](output-model.md#empty-text-and-null-markers) such as `NULL`
   or `\N` produce no value at all.
 - A null that the format itself states becomes a `raw:NullValue`: a Parquet,
-  Avro or ORC null, a SQL dump's `NULL` or `\N`, or a spreadsheet error cell
+  Avro or ORC null, a JSON `null`, a SQL dump's `NULL` or `\N`, or a spreadsheet error cell
   such as `#N/A`.
-
-## Encodings and delimiters
-
-Each CSV and TSV file's dialect is read from its first 64 KiB and recorded on
-the file with the W3C [CSV on the Web](https://www.w3.org/ns/csvw) vocabulary:
-
-```turtle
-<file> csvw:dialect <file/dialect> .
-<file/dialect> a csvw:Dialect ;
-    csvw:encoding "windows-1252" ;
-    csvw:delimiter ";" ;
-    csvw:quoteChar "\"" ;
-    csvw:header true .
-```
-
-- **Encoding.** A byte-order mark names UTF-8 or UTF-16 (LE or BE).
-  Without one, text is UTF-8 unless `--encoding` names another, such as
-  `windows-1252` or `latin1` (any [WHATWG label](https://encoding.spec.whatwg.org/#names-and-labels)).
-  Text that is invalid in its encoding **fails the source** and names the
-  byte offset. Triplify never replaces bytes it cannot decode, because that
-  would silently change the captured values.
-- **Delimiter.** A `.csv` file's delimiter is whichever of `,` `;` tab and
-  `|` every sampled record contains equally often, at least once; quoted
-  text does not count. Without such a candidate, for example in a
-  single-column file, it is `,`. `.tsv` files are tab-delimited.
-  `--delimiter` sets it for every file.
-- **Partitioned datasets.** Every part must have the first part's dialect.
-
-## Compressed files
-
-CSV, TSV and SQL dump files can be gzip- or zstd-compressed, as
-`orders.csv.gz` or `db.sql.zst`. Triplify captures the file as it is stored:
-its size and SHA-256 are those of the compressed bytes, and it records
-`dcat:compressFormat` (`application/gzip` or `application/zstd`) beside the
-`dcat:mediaType` of its content. The content is decompressed as it is read,
-including files of several concatenated members. A compressed SQL file is a
-dump when its decompressed start says so.
-
-Parquet, Avro, ORC and workbooks are read with random access, so compressed
-copies of them, such as `book.xlsx.gz`, are not sources. Their own formats
-compress internally.
-
-## Archives
-
-Zip (`.zip`), tar (`.tar`) and gzip-compressed tar (`.tar.gz`, `.tgz`)
-archives, local or on S3, are opened and every member of a supported format
-is captured as its own source, exactly like the same file on disk: same
-reader, same named graph, same deduplication by content. Directories,
-`__MACOSX/` entries, `._name` resource forks, `~$name` lock files and
-unsupported members (`notes.txt`, nested archives) are skipped. Zip64 and
-deflate are supported.
-
-A member is described as a file with its own size, media type and SHA-256,
-`raw:fileName` set to its name and `dcterms:title` to its path in the
-archive. It has no `dcat:downloadURL` of its own; instead it is
-`dcterms:isPartOf` the archive, which is described in the same graph as a
-`dcat:Distribution` with `dcat:packageFormat` (`application/zip` or
-`application/x-tar`), `dcat:compressFormat` `application/gzip` for
-`.tar.gz`, its size, SHA-256, file name and location. The archive's IRI is
-minted from the SHA-256 of its stored bytes.
-
-Members are extracted to a temporary directory that is removed after the
-run; that path never appears in the output. S3 archives are downloaded to
-it first. A corrupt archive, a member path that is absolute or contains
-`..`, or an encrypted zip member fails the whole archive, naming it.
 
 ## Detection and codecs
 
@@ -136,6 +78,30 @@ batches of record rows, and every compression codec is supported (Snappy, Zstd,
 LZ4, Gzip, Brotli). Avro and ORC files are read in the same Arrow batches.
 Avro supports the null, deflate, Snappy, Zstandard and bzip2 codecs (not xz);
 ORC supports every codec (Zlib, Snappy, LZO, LZ4, Zstd).
+
+## JSON and JSON Lines
+
+A JSON or JSON Lines file is one view. Its columns are the top-level keys of
+its objects, in the order each key first appears in the file, labelled with
+the key; a key one object does not have is no value in that row, like an
+empty CSV field.
+
+- **JSON Lines** (`.jsonl`, `.ndjson`): every non-blank line is one JSON
+  object and one row. A line that is not an object fails the source, naming
+  the line.
+- **JSON** (`.json`): a top-level array whose elements are objects is one row
+  per element, read as a stream; if its first element is an object, every
+  element must be. A top-level object is one row. Any other top-level value
+  (a string, number, boolean, `null`, or an array whose first element is not
+  an object) is one row with one column, `value`, holding the whole value.
+
+Arrays are `raw:ListValue`s and objects `raw:StructValue`s whose members
+keep their keys in source order, recursively. Both formats are streamed: a
+JSON Lines file holds one line in memory at a time, a JSON array of objects
+one element. JSON must be UTF-8 (RFC 8259); a leading byte order mark is
+skipped. Invalid UTF-8, a duplicate key in one object, invalid JSON,
+content after the top-level value and nesting deeper than 256 levels fail
+the source, naming the byte offset (and the line, for JSON Lines).
 
 ## Partitioned datasets
 

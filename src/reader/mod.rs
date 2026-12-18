@@ -4,6 +4,7 @@
 mod arrow;
 mod avro;
 mod csv;
+mod json;
 mod mysql_dump;
 mod orc;
 mod parquet;
@@ -212,6 +213,14 @@ async fn read_file(
             let body = tokio_util::io::SyncIoBridge::new(body);
             avro::read(std::io::BufReader::new(body), emitter).await
         },
+        (SourceKind::Json | SourceKind::JsonLines, _) => {
+            let layout = match source.kind() {
+                SourceKind::JsonLines => json::Layout::Lines,
+                _ => json::Layout::Document,
+            };
+            let input = open_blocking(source, store).await?;
+            layout.read(input, emitter).await
+        },
         (
             SourceKind::Xlsx | SourceKind::Xls | SourceKind::Ods,
             Origin::Local { path, .. } | Origin::Member { path, .. },
@@ -234,6 +243,22 @@ async fn read_file(
             spreadsheet::read(spreadsheet::Input::Bytes(bytes), emitter).await
         },
     }
+}
+
+/// A source's content as a blocking, buffered stream, for readers that run
+/// on a blocking thread: [`open_stream`] bridged to synchronous reads.
+async fn open_blocking(
+    source: &Source,
+    store: &S3Store,
+) -> anyhow::Result<Box<dyn std::io::BufRead + Send>> {
+    const BUFFER: usize = 256 * 1024;
+    // The shared stream opener verifies S3 content, reads archive members
+    // and decompresses `.gz`/`.zst` files; bridged here for blocking reads.
+    let stream = open_stream(source, store).await?;
+    Ok(Box::new(std::io::BufReader::with_capacity(
+        BUFFER,
+        tokio_util::io::SyncIoBridge::new(stream),
+    )))
 }
 
 /// One file read into a view: a whole source, or a part of a partitioned
@@ -383,6 +408,23 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
     }
 
     pub fn view(&mut self) -> &mut ViewEmitter<'e> { self.view }
+
+    /// Declare the next column now, labelled `label`, for formats without a
+    /// header row whose columns appear as the data is read (JSON keys, XML
+    /// element names). Returns its 0-based physical column for
+    /// [`Self::cell`].
+    pub fn declare_column(&mut self, label: &str) -> anyhow::Result<u32> {
+        anyhow::ensure!(
+            self.header_mode == Header::Absent,
+            "columns are declared on the fly only without a header row"
+        );
+        let number = ColumnNumber(
+            self.header.keys().next_back().copied().unwrap_or(0) + 1,
+        );
+        self.header.insert(number.0, label.to_owned());
+        self.view.column(number, Some(label));
+        Ok(number.0 - 1)
+    }
 
     /// `row` and `column` are 0-based physical positions.
     pub fn cell(
