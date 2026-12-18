@@ -189,7 +189,7 @@ pub enum CellValue {
 
 impl CellValue {
     /// The `raw:` class of a value holding this cell.
-    fn class(&self) -> NamedNodeRef<'static> {
+    pub(crate) fn class(&self) -> NamedNodeRef<'static> {
         match self {
             Self::Null { .. } => raw::NULL_VALUE,
             Self::List(_) => raw::LIST_VALUE,

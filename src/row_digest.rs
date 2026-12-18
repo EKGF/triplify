@@ -89,6 +89,14 @@ impl CanonicalLine {
                 write_quoted(out, text);
                 write_datatype(out, xsd::STRING.as_str());
             },
+            // Version 1 writes a composite as its class IRI; its members are
+            // not part of the digest. It is never written as `null`, which
+            // would make a list indistinguishable from a null.
+            composite if composite.is_composite() => {
+                out.push(b'<');
+                out.extend_from_slice(composite.class().as_str().as_bytes());
+                out.push(b'>');
+            },
             other => {
                 match other.literal() {
                     Some(literal) => write_literal(out, literal.as_ref()),
@@ -158,6 +166,18 @@ mod tests {
     use super::*;
 
     fn text(s: &str) -> CellValue { CellValue::Text(s.to_owned()) }
+
+    #[test]
+    fn a_composite_is_its_class_not_null() {
+        let null = CellValue::Null { source_text: None };
+        let list = CellValue::List(vec![text("a")]);
+        let empty = CellValue::List(Vec::new());
+        let strukt = CellValue::Struct(vec![("a".into(), text("a"))]);
+        assert_ne!(digest(&[(1, &list)]), digest(&[(1, &null)]));
+        assert_ne!(digest(&[(1, &list)]), digest(&[(1, &strukt)]));
+        // Members are not part of version 1.
+        assert_eq!(digest(&[(1, &list)]), digest(&[(1, &empty)]));
+    }
 
     fn digest(cells: &[(u32, &CellValue)]) -> RowDigest {
         let cells: Vec<_> =
