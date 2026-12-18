@@ -137,13 +137,35 @@ fn urn(uuid: Uuid) -> NamedNode {
 }
 
 /// SHA-256 identity of a source's bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentDigest([u8; 32]);
 
 impl ContentDigest {
     pub fn new(bytes: [u8; 32]) -> Self { Self(bytes) }
 
     pub fn hex(&self) -> String { hex::encode(self.0) }
+}
+
+/// Text that is not a SHA-256 in lowercase hex.
+#[derive(Debug, thiserror::Error)]
+#[error("not a lowercase hex SHA-256 (64 characters 0-9a-f): {0:?}")]
+pub struct InvalidContentDigest(String);
+
+impl std::str::FromStr for ContentDigest {
+    type Err = InvalidContentDigest;
+
+    /// Exactly 64 lowercase hex digits, as [`ContentDigest::hex`] writes.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let invalid = || InvalidContentDigest(s.to_owned());
+        if s.len() != 64 ||
+            !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(invalid());
+        }
+        let mut bytes = [0u8; 32];
+        hex::decode_to_slice(s, &mut bytes).map_err(|_| invalid())?;
+        Ok(Self(bytes))
+    }
 }
 
 impl fmt::Display for ContentDigest {

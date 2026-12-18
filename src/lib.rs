@@ -16,6 +16,8 @@ pub mod iri;
 pub mod lexical;
 #[cfg(feature = "standalone")]
 pub mod location;
+#[cfg(feature = "standalone")]
+pub mod manifest;
 pub mod mapping;
 pub mod metadata;
 pub mod null;
