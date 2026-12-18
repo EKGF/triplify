@@ -411,13 +411,13 @@ impl Source {
 
 /// Core physical file metadata shared by standalone and embedded captures.
 pub(crate) struct FileDescription<'a> {
-    pub(crate) kind:     SourceKind,
-    pub(crate) size:     u64,
-    pub(crate) digest:   ContentDigest,
-    pub(crate) location: Option<&'a NamedNode>,
-    pub(crate) name:     Option<&'a str>,
-    pub(crate) modified: Option<jiff::Timestamp>,
-    pub(crate) git_blob: Option<&'a str>,
+    pub(crate) kind:        SourceKind,
+    pub(crate) size:        u64,
+    pub(crate) digest:      ContentDigest,
+    pub(crate) location:    Option<&'a NamedNode>,
+    pub(crate) name:        Option<&'a str>,
+    pub(crate) modified:    Option<jiff::Timestamp>,
+    pub(crate) git_blob:    Option<&'a str>,
     pub(crate) compression: Option<crate::compression::Compression>,
 }
 
