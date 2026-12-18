@@ -43,12 +43,16 @@ pub enum SourceKind {
     PgDump,
     /// A MySQL `mysqldump` or MariaDB `mariadb-dump` file.
     MysqlDump,
+    /// One JSON text (RFC 8259).
+    Json,
+    /// JSON Lines (newline-delimited JSON): one object per line.
+    JsonLines,
 }
 
 impl SourceKind {
     pub const EXTENSIONS: &[&str] = &[
         "csv", "tsv", "tab", "xlsx", "xlsm", "xlsb", "xls", "ods", "parquet",
-        "avro", "orc", "sql",
+        "avro", "orc", "sql", "json", "jsonl", "ndjson",
     ];
 
     pub fn from_path(path: &Path) -> Option<Self> {
@@ -69,6 +73,8 @@ impl SourceKind {
             "avro" => Self::Avro,
             "orc" => Self::Orc,
             "sql" => Self::Sql,
+            "json" => Self::Json,
+            "jsonl" | "ndjson" => Self::JsonLines,
             _ => return None,
         })
     }
@@ -92,6 +98,8 @@ impl SourceKind {
             Self::Avro => "application/avro",
             Self::Orc => "application/vnd.apache.orc",
             Self::Sql | Self::PgDump | Self::MysqlDump => "application/sql",
+            Self::Json => "application/json",
+            Self::JsonLines => "application/jsonl",
         }
     }
 
@@ -105,7 +113,12 @@ impl SourceKind {
             Self::Orc => raw::ORC_FILE,
             Self::PgDump => raw::POSTGRES_DUMP_FILE,
             Self::MysqlDump => raw::MYSQL_DUMP_FILE,
-            Self::Xls | Self::Ods | Self::Sql => raw::FILE,
+            // No raw: classes for these formats yet.
+            Self::Xls |
+            Self::Ods |
+            Self::Sql |
+            Self::Json |
+            Self::JsonLines => raw::FILE,
         }
     }
 }

@@ -4,6 +4,7 @@
 mod arrow;
 mod avro;
 mod csv;
+mod json;
 mod mysql_dump;
 mod orc;
 mod parquet;
@@ -182,6 +183,14 @@ async fn read_file(
             let body = tokio_util::io::SyncIoBridge::new(body);
             avro::read(std::io::BufReader::new(body), emitter).await
         },
+        (SourceKind::Json | SourceKind::JsonLines, origin) => {
+            let layout = match source.kind() {
+                SourceKind::JsonLines => json::Layout::Lines,
+                _ => json::Layout::Document,
+            };
+            let input = open_blocking(source, origin, store).await?;
+            layout.read(input, emitter).await
+        },
         (
             SourceKind::Xlsx | SourceKind::Xls | SourceKind::Ods,
             Origin::Local { path, .. },
@@ -204,6 +213,29 @@ async fn read_file(
             spreadsheet::read(spreadsheet::Input::Bytes(bytes), emitter).await
         },
     }
+}
+
+/// A source's bytes as a blocking, buffered stream, for readers that run on
+/// a blocking thread; S3 content is verified against its digest.
+async fn open_blocking(
+    source: &Source,
+    origin: &Origin,
+    store: &S3Store,
+) -> anyhow::Result<Box<dyn std::io::BufRead + Send>> {
+    const BUFFER: usize = 256 * 1024;
+    Ok(match origin {
+        Origin::Local { path, .. } => {
+            let file = std::fs::File::open(path)
+                .with_context(|| format!("cannot open {}", path.display()))?;
+            Box::new(std::io::BufReader::with_capacity(BUFFER, file))
+        },
+        Origin::S3 { url, meta } => {
+            let body = store.get(url, meta, None).await?.into_async_read();
+            let body = Verified::new(body, source.digest());
+            let body = tokio_util::io::SyncIoBridge::new(body);
+            Box::new(std::io::BufReader::with_capacity(BUFFER, body))
+        },
+    })
 }
 
 /// One file read into a view: a whole source, or a part of a partitioned
@@ -348,6 +380,23 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
     }
 
     pub fn view(&mut self) -> &mut ViewEmitter<'e> { self.view }
+
+    /// Declare the next column now, labelled `label`, for formats without a
+    /// header row whose columns appear as the data is read (JSON keys, XML
+    /// element names). Returns its 0-based physical column for
+    /// [`Self::cell`].
+    pub fn declare_column(&mut self, label: &str) -> anyhow::Result<u32> {
+        anyhow::ensure!(
+            self.header_mode == Header::Absent,
+            "columns are declared on the fly only without a header row"
+        );
+        let number = ColumnNumber(
+            self.header.keys().next_back().copied().unwrap_or(0) + 1,
+        );
+        self.header.insert(number.0, label.to_owned());
+        self.view.column(number, Some(label));
+        Ok(number.0 - 1)
+    }
 
     /// `row` and `column` are 0-based physical positions.
     pub fn cell(

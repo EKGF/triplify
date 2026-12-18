@@ -135,6 +135,19 @@ a part therefore gives a new source.
   | `array`, `map`, `record` | `list`, `map`, `struct` | [nested values](#nested-values) |
 
   Avro `duration` is captured as display text.
+- **JSON keeps JSON's types.** A `.json`, `.jsonl` or `.ndjson` file is one
+  `raw:File` with one view whose columns are its objects' top-level keys
+  (see [JSON and JSON Lines](formats.md#json-and-json-lines)):
+
+  | JSON | Literal |
+  | --- | --- |
+  | string | `xsd:string` |
+  | integer within 64 bits | `xsd:integer` |
+  | larger integer, number with a fraction | `xsd:decimal`, its lexical form as written |
+  | number with an exponent | `xsd:double` |
+  | `true`, `false` | `xsd:boolean` |
+  | `null` | `raw:NullValue` |
+  | array, object | [nested values](#nested-values) (list, struct) |
 - **Empty text and null markers are no value.** See
   [below](#empty-text-and-null-markers).
 - **Header rows are labels.** The first row of a CSV/TSV file or worksheet
@@ -406,7 +419,8 @@ of numbers.
 
 ## Nested values
 
-A Parquet, Avro or ORC list, struct or map is a composite value: a
+A Parquet, Avro or ORC list, struct or map, and a JSON array or object,
+is a composite value: a
 `raw:ListValue`, `raw:StructValue` or `raw:MapValue` without a
 `raw:literalValue`. Its members are ordinary values, each typed by its own
 source type, possibly composite themselves:
