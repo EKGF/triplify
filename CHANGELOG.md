@@ -1,7 +1,6 @@
 # Changelog
 
-## Unreleased
-
+## 0.3.5 (2026-12-18)
 ### Features
 
 - **`.triplifyignore` files**, in `.gitignore` syntax, list files that are
