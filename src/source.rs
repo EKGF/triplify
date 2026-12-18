@@ -4,6 +4,7 @@ use {
     crate::{
         emit::{GraphEmitter, Node},
         iri::{ContentDigest, FileIris},
+        temporal::XsdLexical,
         vocab::{dcat, dcterms, prov, raw, rdf, spdx, xsd},
     },
     oxrdf::{Literal, NamedNode},
@@ -116,7 +117,7 @@ impl SourceKind {
 pub enum Origin {
     Local {
         path:     PathBuf,
-        modified: Option<chrono::DateTime<chrono::Utc>>,
+        modified: Option<jiff::Timestamp>,
         git:      Option<GitOrigin>,
     },
     S3 {
@@ -272,7 +273,10 @@ impl Source {
             .with_context(|| format!("cannot resolve {}", path.display()))?;
         let meta = tokio::fs::metadata(&path).await?;
         let size = meta.len();
-        let modified = meta.modified().ok().map(chrono::DateTime::from);
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| jiff::Timestamp::try_from(t).ok());
         let file = tokio::fs::File::open(&path).await?;
         let (digest, git_blob) = Fingerprint::new(size).read(file).await?;
         let git = GitOrigin::discover(path.clone()).await;
@@ -386,7 +390,7 @@ pub(crate) struct FileDescription<'a> {
     pub(crate) digest:   ContentDigest,
     pub(crate) location: Option<&'a NamedNode>,
     pub(crate) name:     Option<&'a str>,
-    pub(crate) modified: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) modified: Option<jiff::Timestamp>,
     pub(crate) git_blob: Option<&'a str>,
 }
 
@@ -439,7 +443,7 @@ impl FileDescription<'_> {
             out.quad(
                 s.clone(),
                 dcterms::MODIFIED,
-                Literal::new_typed_literal(m.to_rfc3339(), xsd::DATE_TIME),
+                Literal::new_typed_literal(m.xsd_lexical(), xsd::DATE_TIME),
             );
         }
         let ck: Node = Arc::new(iris.checksum());
@@ -551,7 +555,7 @@ fn describe_s3(
         out.quad(
             s.clone(),
             raw::S3_OBJECT_LOCK_RETAIN_UNTIL,
-            Literal::new_typed_literal(t.to_rfc3339(), xsd::DATE_TIME),
+            Literal::new_typed_literal(t.xsd_lexical(), xsd::DATE_TIME),
         );
     }
     let entries = [
@@ -584,13 +588,16 @@ fn describe_s3(
 
 #[cfg(test)]
 mod tests {
+    use crate::temporal::XsdLexical;
+
     /// The lexical form of `dcterms:modified`, `prov:startedAtTime` and the
     /// S3 times: UTC as `+00:00`, with 0, 3, 6 or 9 fraction digits.
     #[test]
     fn instants_have_pinned_lexical_forms() {
-        let at = |secs: i64, nanos: u32| {
-            chrono::DateTime::from_timestamp(secs, nanos)
-                .map(|t| t.to_rfc3339())
+        let at = |secs: i64, nanos: i32| {
+            jiff::Timestamp::new(secs, nanos)
+                .ok()
+                .map(|t| t.xsd_lexical())
         };
         let some = |s: &str| Some(s.to_owned());
         assert_eq!(at(0, 0), some("1970-01-01T00:00:00+00:00"));
@@ -623,10 +630,12 @@ mod tests {
             at(-62_167_219_200, 0),
             some("0000-01-01T00:00:00+00:00")
         );
+        // The last instant every UTC offset can still show as year 9999.
         assert_eq!(
-            at(253_402_300_799, 0),
-            some("9999-12-31T23:59:59+00:00")
+            at(253_402_207_200, 999_999_999),
+            some("9999-12-30T22:00:00.999999999+00:00")
         );
+        assert_eq!(at(253_402_207_201, 0), None);
         assert_eq!(at(i64::MAX, 0), None);
     }
 
@@ -635,7 +644,7 @@ mod tests {
         let t = std::time::UNIX_EPOCH +
             std::time::Duration::new(1_796_635_800, 250_000_000);
         assert_eq!(
-            chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339(),
+            jiff::Timestamp::try_from(t).unwrap().xsd_lexical(),
             "2026-12-07T09:30:00.250+00:00"
         );
     }

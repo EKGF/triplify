@@ -3,7 +3,10 @@
 //! zeros (`00123`, an identifier pattern) are not numbers, `INF`/`NaN` are
 //! not doubles, and dates are ISO 8601 only.
 
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use {
+    crate::temporal::{Separator, Written},
+    jiff::civil::DateTime,
+};
 
 pub struct DecimalLexical {
     pub integer_only: bool,
@@ -45,7 +48,7 @@ pub fn double_lexical(s: &str) -> bool {
 
 /// `YYYY-MM-DDThh:mm:ss[.f]` with optional `Z`/offset (normalised to UTC);
 /// a space separator, as in SQL dumps, is accepted too.
-pub fn parse_date_time(s: &str) -> Option<NaiveDateTime> {
+pub fn parse_date_time(s: &str) -> Option<DateTime> {
     if s.len() < 19 {
         return None;
     }
@@ -56,15 +59,16 @@ pub fn parse_date_time(s: &str) -> Option<NaiveDateTime> {
     } else {
         s.to_owned()
     };
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&normalised) {
-        return Some(dt.naive_utc());
-    }
-    NaiveDateTime::parse_from_str(&normalised, "%Y-%m-%dT%H:%M:%S%.f").ok()
+    let written = Written::new(&normalised);
+    written
+        .rfc3339()
+        .map(|instant| instant.civil())
+        .or_else(|| written.date_time(Separator::T))
 }
 
 /// `YYYY-MM-DD`, a valid calendar date.
 pub fn is_date(s: &str) -> bool {
-    s.len() == 10 && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+    s.len() == 10 && Written::new(s).date().is_some()
 }
 
 /// `hh:mm:ss[.f]`, optionally with `Z` or a `±hh:mm` offset.
@@ -72,7 +76,7 @@ pub fn is_time(s: &str) -> bool {
     let (clock, zone) = split_zone(s);
     clock.len() >= 8 &&
         clock.as_bytes()[2] == b':' &&
-        NaiveTime::parse_from_str(clock, "%H:%M:%S%.f").is_ok() &&
+        Written::new(clock).time().is_some() &&
         zone.is_none_or(is_zone)
 }
 
@@ -105,11 +109,9 @@ fn is_zone(z: &str) -> bool {
         (z.len() == 6 &&
             matches!(z.as_bytes()[0], b'+' | b'-') &&
             z.as_bytes()[3] == b':' &&
-            NaiveTime::parse_from_str(
-                &format!("{}:00", &z[1..]),
-                "%H:%M:%S",
-            )
-            .is_ok())
+            Written::new(&format!("{}:00", &z[1..]))
+                .whole_time()
+                .is_some())
 }
 
 #[cfg(test)]
@@ -261,12 +263,12 @@ mod tests {
         }
     }
 
-    /// Chrono recognised leap seconds.
+    /// XSD has no leap second: `:60` is not a time.
     #[test]
-    fn leap_seconds() {
-        assert!(is_time("23:59:60"));
-        assert!(is_time("23:59:60Z"));
-        assert!(parse_date_time("2016-12-31T23:59:60Z").is_some());
-        assert!(parse_date_time("2016-12-31 23:59:60").is_some());
+    fn leap_seconds_are_not_times() {
+        assert!(!is_time("23:59:60"));
+        assert!(!is_time("23:59:60Z"));
+        assert!(parse_date_time("2016-12-31T23:59:60Z").is_none());
+        assert!(parse_date_time("2016-12-31 23:59:60").is_none());
     }
 }

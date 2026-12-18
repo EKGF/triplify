@@ -14,8 +14,8 @@ use {
         emit::{CellValue, Header, SourceEmitter},
         iri::{ColumnNumber, ViewNumber},
         lexical::decimal_lexical,
+        temporal::{Separator, UtcDateTime, Written},
     },
-    chrono::{NaiveDate, NaiveDateTime, NaiveTime},
     std::collections::HashMap,
     tokio::io::{AsyncBufReadExt, AsyncRead, BufReader},
 };
@@ -112,24 +112,16 @@ impl PgKind {
                     _ => None,
                 }
             },
-            Self::Date => {
-                NaiveDate::parse_from_str(&text, "%Y-%m-%d")
-                    .ok()
-                    .map(CellValue::Date)
-            },
+            Self::Date => Written::new(&text).date().map(CellValue::Date),
             Self::Timestamp => {
-                NaiveDateTime::parse_from_str(&text, "%Y-%m-%d %H:%M:%S%.f")
-                    .ok()
+                Written::new(&text)
+                    .date_time(Separator::Whitespace)
                     .map(CellValue::DateTime)
             },
             Self::TimestampTz => {
                 timestamp_tz(&text).map(CellValue::DateTimeUtc)
             },
-            Self::Time => {
-                NaiveTime::parse_from_str(&text, "%H:%M:%S%.f")
-                    .ok()
-                    .map(CellValue::Time)
-            },
+            Self::Time => Written::new(&text).time().map(CellValue::Time),
             Self::Bytea => {
                 text.strip_prefix("\\x")
                     .and_then(|h| hex::decode(h).ok())
@@ -143,7 +135,7 @@ impl PgKind {
 
 /// `2026-12-07 09:30:00+01`, `…+05:30` or `…+05:30:15`, as `pg_dump` writes
 /// a `timestamp with time zone`, normalised to UTC.
-fn timestamp_tz(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+fn timestamp_tz(s: &str) -> Option<UtcDateTime> {
     let at = s.rfind(['+', '-']).filter(|&i| i >= 19)?;
     let (stamp, zone) = s.split_at(at);
     let zone = match zone.len() {
@@ -152,12 +144,7 @@ fn timestamp_tz(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         9 if zone.ends_with(":00") => zone[..6].to_owned(),
         _ => return None,
     };
-    chrono::DateTime::parse_from_str(
-        &format!("{stamp}{zone}"),
-        "%Y-%m-%d %H:%M:%S%.f%:z",
-    )
-    .ok()
-    .map(|d| d.to_utc())
+    Written::new(&format!("{stamp}{zone}")).offset_date_time()
 }
 
 /// A `CREATE TABLE` statement's columns, in order, keyed by unquoted name.
@@ -465,7 +452,7 @@ fn unescape(field: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use {super::*, crate::temporal::XsdLexical};
 
     #[test]
     fn column_definitions_and_copy_lines_parse() {
@@ -513,7 +500,7 @@ mod tests {
         );
         assert!(
             matches!(cell("timestamp with time zone", "2026-12-07 09:30:00+01"),
-            CellValue::DateTimeUtc(d) if d.to_rfc3339() == "2026-12-07T08:30:00+00:00")
+            CellValue::DateTimeUtc(d) if d.xsd_lexical() == "2026-12-07T08:30:00Z")
         );
         assert!(matches!(
             cell("date", "2026-12-07"),
@@ -739,38 +726,32 @@ mod tests {
         ]);
     }
 
-    /// Chrono carried leap seconds and five-digit years through to the
-    /// literal.
+    /// A leap second and a year outside `-9999..=9999` are values the
+    /// type cannot represent, so they stay text.
     #[test]
-    fn leap_seconds_and_years_beyond_four_digits() {
+    fn leap_seconds_and_years_beyond_four_digits_stay_text() {
         check("timestamp", &[
-            ("2016-12-31 23:59:60", Some("2016-12-31T23:59:60")),
+            ("2016-12-31 23:59:60", None),
+            ("2016-12-31 23:59:60.5", None),
+            ("+12026-01-01 00:00:00", None),
+            ("-12026-01-01 00:00:00", None),
             (
-                "2016-12-31 23:59:60.5",
-                Some("2016-12-31T23:59:60.500"),
-            ),
-            (
-                "+12026-01-01 00:00:00",
-                Some("+12026-01-01T00:00:00"),
-            ),
-            (
-                "-12026-01-01 00:00:00",
-                Some("-12026-01-01T00:00:00"),
+                "-9999-01-01 00:00:00",
+                Some("-9999-01-01T00:00:00"),
             ),
         ]);
         check("date", &[
-            ("+12026-01-01", Some("+12026-01-01")),
-            ("-12026-01-01", Some("-12026-01-01")),
+            ("+12026-01-01", None),
+            ("-12026-01-01", None),
+            ("+9999-12-31", Some("9999-12-31")),
         ]);
-        check("time", &[("23:59:60", Some("23:59:60"))]);
+        check("time", &[("23:59:60", None)]);
         check("timestamp with time zone", &[
+            ("2016-12-31 23:59:60+00", None),
+            ("9999-12-31 23:59:59-01", None),
             (
-                "2016-12-31 23:59:60+00",
-                Some("2016-12-31T23:59:60Z"),
-            ),
-            (
-                "9999-12-31 23:59:59-01",
-                Some("+10000-01-01T00:59:59Z"),
+                "9999-12-31 23:59:59+00",
+                Some("9999-12-31T23:59:59Z"),
             ),
         ]);
     }

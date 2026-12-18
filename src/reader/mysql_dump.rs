@@ -21,8 +21,8 @@ use {
         emit::{CellValue, Header, SourceEmitter},
         iri::{ColumnNumber, ViewNumber},
         lexical::decimal_lexical,
+        temporal::{Separator, UtcDateTime, Written},
     },
-    chrono::{NaiveDate, NaiveDateTime, NaiveTime},
     std::collections::{HashMap, HashSet},
     tokio::io::{AsyncBufReadExt, AsyncRead, BufReader},
 };
@@ -106,9 +106,7 @@ impl MyKind {
             },
             SqlValue::Bare(text) => text,
         };
-        let stamp = |s: &str| {
-            NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f").ok()
-        };
+        let stamp = |s: &str| Written::new(s).date_time(Separator::Whitespace);
         let typed = match self {
             Self::Integer | Self::Year => {
                 text.parse().ok().map(CellValue::Integer)
@@ -122,21 +120,14 @@ impl MyKind {
                     .filter(|f| f.is_finite())
                     .map(CellValue::Double)
             },
-            Self::Date => {
-                NaiveDate::parse_from_str(&text, "%Y-%m-%d")
-                    .ok()
-                    .map(CellValue::Date)
-            },
+            Self::Date => Written::new(&text).date().map(CellValue::Date),
             Self::DateTime => stamp(&text).map(CellValue::DateTime),
             Self::Timestamp if utc => {
-                stamp(&text).map(|d| CellValue::DateTimeUtc(d.and_utc()))
+                stamp(&text)
+                    .map(|d| CellValue::DateTimeUtc(UtcDateTime::new(d)))
             },
             Self::Timestamp => stamp(&text).map(CellValue::DateTime),
-            Self::Time => {
-                NaiveTime::parse_from_str(&text, "%H:%M:%S%.f")
-                    .ok()
-                    .map(CellValue::Time)
-            },
+            Self::Time => Written::new(&text).time().map(CellValue::Time),
             Self::Binary | Self::Text => None,
         };
         typed.unwrap_or(CellValue::Text(text))
@@ -909,20 +900,18 @@ mod tests {
         }
     }
 
-    /// Chrono carried leap seconds through to the literal.
+    /// A leap second is a value the type cannot represent, so it stays
+    /// text.
     #[test]
-    fn leap_seconds() {
+    fn leap_seconds_stay_text() {
         assert_eq!(
-            lexical("datetime", "2016-12-31 23:59:60", true).as_deref(),
-            Some("2016-12-31T23:59:60")
+            lexical("datetime", "2016-12-31 23:59:60", true),
+            None
         );
         assert_eq!(
-            lexical("timestamp", "2016-12-31 23:59:60", true).as_deref(),
-            Some("2016-12-31T23:59:60Z")
+            lexical("timestamp", "2016-12-31 23:59:60", true),
+            None
         );
-        assert_eq!(
-            lexical("time", "23:59:60", true).as_deref(),
-            Some("23:59:60")
-        );
+        assert_eq!(lexical("time", "23:59:60", true), None);
     }
 }

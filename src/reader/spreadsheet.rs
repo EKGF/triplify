@@ -7,6 +7,7 @@ use {
         emit::{CellValue, SourceEmitter},
         formula::Formula,
         iri::ViewNumber,
+        temporal::{SinceEpoch, Written},
     },
     anyhow::Context,
     calamine::{
@@ -198,16 +199,18 @@ impl CellValue {
             // Excel durations are fractional days; keep the serial number.
             return Self::Double(dt.as_f64());
         }
-        match dt.as_datetime() {
-            Some(ndt) => Self::DateTime(ndt),
-            None => Self::Double(dt.as_f64()),
-        }
+        // calamine counts whole milliseconds; its value crosses to the
+        // cell model as that count, not as a date type.
+        dt.as_datetime()
+            .map(|wall_clock| wall_clock.and_utc().timestamp_millis())
+            .and_then(|millis| SinceEpoch::ticks(millis, 1_000).date_time())
+            .map_or_else(|| Self::Double(dt.as_f64()), Self::DateTime)
     }
 
     fn iso_date_time(s: &str) -> Self {
-        s.parse::<chrono::NaiveDateTime>()
-            .map(Self::DateTime)
-            .unwrap_or_else(|_| Self::Text(s.to_owned()))
+        Written::new(s)
+            .spaced_date_time()
+            .map_or_else(|| Self::Text(s.to_owned()), Self::DateTime)
     }
 }
 
@@ -322,12 +325,12 @@ mod tests {
         );
     }
 
-    /// Chrono carried leap seconds through to the literal.
+    /// A leap second is not a date-time the cell model can hold.
     #[test]
-    fn leap_seconds() {
+    fn leap_seconds_stay_text() {
         assert_eq!(
-            lexical(CellValue::iso_date_time("2016-12-31T23:59:60")).as_deref(),
-            Some("2016-12-31T23:59:60")
+            lexical(CellValue::iso_date_time("2016-12-31T23:59:60")),
+            None
         );
     }
 }

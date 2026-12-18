@@ -13,6 +13,7 @@ use {
     crate::{
         emit::{CellValue, Header, Node, SourceEmitter},
         iri::ViewNumber,
+        temporal::{SinceEpoch, UtcDateTime},
     },
     anyhow::Context,
     arrow_array::{
@@ -50,7 +51,6 @@ use {
     },
     arrow_cast::display::{ArrayFormatter, FormatOptions},
     arrow_schema::{DataType, Field, SchemaRef, TimeUnit},
-    chrono::{NaiveDateTime, TimeZone, Utc},
     std::sync::Arc,
 };
 
@@ -283,55 +283,66 @@ impl Column {
             },
             DataType::Date32 => {
                 CellValue::Date(
-                    a.as_primitive::<Date32Type>()
-                        .value_as_date(i)
+                    SinceEpoch::date(a.as_primitive::<Date32Type>().value(i))
                         .context("Date32 out of range")?,
                 )
             },
             DataType::Date64 => {
+                // Milliseconds since the epoch; the date is the day they
+                // fall on.
                 CellValue::Date(
-                    a.as_primitive::<Date64Type>()
-                        .value_as_date(i)
-                        .context("Date64 out of range")?,
+                    SinceEpoch::ticks(
+                        a.as_primitive::<Date64Type>().value(i),
+                        1_000,
+                    )
+                    .date_time()
+                    .context("Date64 out of range")?
+                    .date(),
                 )
             },
             DataType::Timestamp(unit, tz) => {
-                let naive = match unit {
+                let count = match unit {
                     TimeUnit::Second => {
-                        a.as_primitive::<TimestampSecondType>()
-                            .value_as_datetime(i)
+                        a.as_primitive::<TimestampSecondType>().value(i)
                     },
                     TimeUnit::Millisecond => {
-                        a.as_primitive::<TimestampMillisecondType>()
-                            .value_as_datetime(i)
+                        a.as_primitive::<TimestampMillisecondType>().value(i)
                     },
                     TimeUnit::Microsecond => {
-                        a.as_primitive::<TimestampMicrosecondType>()
-                            .value_as_datetime(i)
+                        a.as_primitive::<TimestampMicrosecondType>().value(i)
                     },
                     TimeUnit::Nanosecond => {
-                        a.as_primitive::<TimestampNanosecondType>()
-                            .value_as_datetime(i)
+                        a.as_primitive::<TimestampNanosecondType>().value(i)
                     },
+                };
+                let wall_clock = SinceEpoch::ticks(count, per_second(unit))
+                    .date_time()
+                    .context("timestamp out of range")?;
+                // A declared timezone makes the value a UTC instant;
+                // without one it is a zone-less wall clock.
+                if tz.is_some() {
+                    CellValue::DateTimeUtc(UtcDateTime::new(wall_clock))
+                } else {
+                    CellValue::DateTime(wall_clock)
                 }
-                .context("timestamp out of range")?;
-                timestamp(naive, tz.is_some())
             },
-            DataType::Time32(TimeUnit::Second) => {
-                time(a.as_primitive::<Time32SecondType>().value_as_time(i))?
+            DataType::Time32(unit) => {
+                let count = match unit {
+                    TimeUnit::Second => {
+                        a.as_primitive::<Time32SecondType>().value(i)
+                    },
+                    _ => a.as_primitive::<Time32MillisecondType>().value(i),
+                };
+                time(i64::from(count), unit)?
             },
-            DataType::Time32(_) => {
-                time(
-                    a.as_primitive::<Time32MillisecondType>().value_as_time(i),
-                )?
-            },
-            DataType::Time64(TimeUnit::Nanosecond) => {
-                time(a.as_primitive::<Time64NanosecondType>().value_as_time(i))?
-            },
-            DataType::Time64(_) => {
-                time(
-                    a.as_primitive::<Time64MicrosecondType>().value_as_time(i),
-                )?
+            DataType::Time64(unit) => {
+                let count = match unit {
+                    TimeUnit::Nanosecond => {
+                        a.as_primitive::<Time64NanosecondType>().value(i)
+                    },
+                    _ => a.as_primitive::<Time64MicrosecondType>().value(i),
+                };
+                time(count, unit)?
             },
             DataType::Decimal32(..) => {
                 CellValue::Decimal(
@@ -366,18 +377,22 @@ impl Column {
 
 fn int(v: impl Into<i64>) -> CellValue { CellValue::Integer(v.into()) }
 
-/// Arrow stores timestamps as UTC instants when a timezone is declared, and
-/// as zone-less wall-clock values otherwise.
-fn timestamp(naive: NaiveDateTime, zoned: bool) -> CellValue {
-    if zoned {
-        CellValue::DateTimeUtc(Utc.from_utc_datetime(&naive))
-    } else {
-        CellValue::DateTime(naive)
+/// How many of a unit make a second.
+const fn per_second(unit: &TimeUnit) -> u32 {
+    match unit {
+        TimeUnit::Second => 1,
+        TimeUnit::Millisecond => 1_000,
+        TimeUnit::Microsecond => 1_000_000,
+        TimeUnit::Nanosecond => 1_000_000_000,
     }
 }
 
-fn time(t: Option<chrono::NaiveTime>) -> anyhow::Result<CellValue> {
-    Ok(CellValue::Time(t.context("time out of range")?))
+/// A time of day stored as a count of `unit`s since midnight.
+fn time(count: i64, unit: &TimeUnit) -> anyhow::Result<CellValue> {
+    SinceEpoch::ticks(count, per_second(unit))
+        .time()
+        .map(CellValue::Time)
+        .context("time out of range")
 }
 
 #[cfg(test)]
@@ -544,12 +559,18 @@ mod tests {
         assert_eq!(ns(-1), None);
     }
 
-    /// Chrono carried five-digit years through to the literal.
+    /// The cell model holds years `-9999..=9999`; a value beyond them
+    /// fails the read.
     #[test]
-    fn years_beyond_four_digits() {
+    fn years_beyond_four_digits_are_out_of_range() {
         let d32 = |v: i32| lexical(Arc::new(Date32Array::from(vec![v])));
-        assert_eq!(d32(2_932_897), some("+10000-01-01"));
+        assert_eq!(d32(2_932_897), None);
+        assert_eq!(d32(-4_371_587), some("-9999-01-01"));
+        assert_eq!(d32(-4_371_588), None);
+        assert_eq!(d32(i32::MAX), None);
+        assert_eq!(d32(i32::MIN), None);
         let s = |v: i64| lexical(Arc::new(TimestampSecondArray::from(vec![v])));
-        assert_eq!(s(253_402_300_800), some("+10000-01-01T00:00:00"));
+        assert_eq!(s(253_402_300_800), None);
+        assert_eq!(s(i64::MIN), None);
     }
 }
