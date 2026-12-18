@@ -86,6 +86,20 @@ the file with the W3C [CSV on the Web](https://www.w3.org/ns/csvw) vocabulary:
   `--delimiter` sets it for every file.
 - **Partitioned datasets.** Every part must have the first part's dialect.
 
+## Compressed files
+
+CSV, TSV and SQL dump files can be gzip- or zstd-compressed, as
+`orders.csv.gz` or `db.sql.zst`. Triplify captures the file as it is stored:
+its size and SHA-256 are those of the compressed bytes, and it records
+`dcat:compressFormat` (`application/gzip` or `application/zstd`) beside the
+`dcat:mediaType` of its content. The content is decompressed as it is read,
+including files of several concatenated members. A compressed SQL file is a
+dump when its decompressed start says so.
+
+Parquet, Avro, ORC and workbooks are read with random access, so compressed
+copies of them, such as `book.xlsx.gz`, are not sources. Their own formats
+compress internally.
+
 ## Detection and codecs
 
 `.sql` files that are not `pg_dump`, `mysqldump` or `mariadb-dump` output,

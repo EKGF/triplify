@@ -151,6 +151,7 @@ impl DelimitedSource {
             name: Some(&self.name),
             modified: None,
             git_blob: Some(&git_blob),
+            compression: None,
         }
         .emit(&source, &iris, &mut out);
         dialect.describe(&iris.file(), &iris.dialect(), true, &mut out);

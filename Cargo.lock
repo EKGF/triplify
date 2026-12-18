@@ -1342,6 +1342,8 @@ dependencies = [
  "compression-core",
  "flate2",
  "memchr",
+ "zstd 0.14.4",
+ "zstd-safe 8.3.0",
 ]
 
 [[package]]
@@ -5087,6 +5089,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "zstd 0.13.5",
 ]
 
 [[package]]

@@ -2,6 +2,7 @@
 
 #[cfg(feature = "standalone")]
 pub mod checksum;
+pub mod compression;
 pub mod dialect;
 pub mod emit;
 #[cfg(feature = "standalone")]

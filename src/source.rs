@@ -56,8 +56,14 @@ impl SourceKind {
         Self::from_name(path.file_name()?.to_str()?)
     }
 
-    /// Detect the format from a file or object name's extension.
+    /// Detect the format from a file or object name's extension, looking
+    /// through a compression extension for formats read as a stream
+    /// (`orders.csv.gz`).
     pub fn from_name(name: &str) -> Option<Self> {
+        if let Some((_, stem)) = crate::compression::Compression::of_name(name)
+        {
+            return Self::from_name(stem).filter(|k| k.is_compressible());
+        }
         let (_, ext) = name.rsplit_once('.')?;
         let ext = ext.to_ascii_lowercase();
         Some(match ext.as_str() {
@@ -72,6 +78,14 @@ impl SourceKind {
             "sql" => Self::Sql,
             _ => return None,
         })
+    }
+
+    /// Whether this format is read as a stream, so it can be compressed.
+    pub fn is_compressible(self) -> bool {
+        matches!(
+            self,
+            Self::Csv | Self::Tsv | Self::Sql | Self::PgDump | Self::MysqlDump
+        )
     }
 
     /// Whether parts of this format can form a partitioned dataset.
@@ -318,6 +332,17 @@ impl Source {
 
     pub fn kind(&self) -> SourceKind { self.kind }
 
+    /// How the file is compressed, from its name (`orders.csv.gz`).
+    pub fn compression(&self) -> Option<crate::compression::Compression> {
+        let name = match &self.origin {
+            Origin::Local { path, .. } => {
+                path.file_name()?.to_str()?.to_owned()
+            },
+            Origin::S3 { url, .. } => url.file_name().to_owned(),
+        };
+        crate::compression::Compression::of_name(&name).map(|(c, _)| c)
+    }
+
     pub fn digest(&self) -> ContentDigest { self.digest }
 
     pub fn size(&self) -> u64 { self.size }
@@ -369,6 +394,7 @@ impl Source {
             name: name.as_deref(),
             modified,
             git_blob: self.git_blob.as_deref(),
+            compression: self.compression(),
         }
         .emit(&s, iris, out);
         match &self.origin {
@@ -385,13 +411,14 @@ impl Source {
 
 /// Core physical file metadata shared by standalone and embedded captures.
 pub(crate) struct FileDescription<'a> {
-    pub(crate) kind:     SourceKind,
-    pub(crate) size:     u64,
-    pub(crate) digest:   ContentDigest,
-    pub(crate) location: Option<&'a NamedNode>,
-    pub(crate) name:     Option<&'a str>,
-    pub(crate) modified: Option<jiff::Timestamp>,
-    pub(crate) git_blob: Option<&'a str>,
+    pub(crate) kind:        SourceKind,
+    pub(crate) size:        u64,
+    pub(crate) digest:      ContentDigest,
+    pub(crate) location:    Option<&'a NamedNode>,
+    pub(crate) name:        Option<&'a str>,
+    pub(crate) modified:    Option<jiff::Timestamp>,
+    pub(crate) git_blob:    Option<&'a str>,
+    pub(crate) compression: Option<crate::compression::Compression>,
 }
 
 impl FileDescription<'_> {
@@ -431,6 +458,16 @@ impl FileDescription<'_> {
                 self.kind.media_type()
             )),
         );
+        if let Some(c) = self.compression {
+            out.quad(
+                s.clone(),
+                dcat::COMPRESS_FORMAT,
+                NamedNode::new_unchecked(format!(
+                    "https://www.iana.org/assignments/media-types/{}",
+                    c.media_type()
+                )),
+            );
+        }
         out.quad(
             s.clone(),
             dcat::BYTE_SIZE,
