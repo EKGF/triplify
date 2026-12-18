@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 (2026-12-18)
 ### Dependencies
 
 - **`jiff` replaces `chrono`.** Triplify no longer depends on `chrono`
