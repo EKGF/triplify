@@ -148,6 +148,10 @@ a part therefore gives a new source.
   | `true`, `false` | `xsd:boolean` |
   | `null` | `raw:NullValue` |
   | array, object | [nested values](#nested-values) (list, struct) |
+- **XML is text.** A `.xml` file is one `raw:File` with a view per record
+  element (see [XML](formats.md#xml)). Every literal is `xsd:string`;
+  elements with attributes or children are struct values and repeated
+  elements list values.
 - **Empty text and null markers are no value.** See
   [below](#empty-text-and-null-markers).
 - **Header rows are labels.** The first row of a CSV/TSV file or worksheet
@@ -419,8 +423,8 @@ of numbers.
 
 ## Nested values
 
-A Parquet, Avro or ORC list, struct or map, and a JSON array or object,
-is a composite value: a
+A Parquet, Avro or ORC list, struct or map, a JSON array or object,
+and a nested XML element is a composite value: a
 `raw:ListValue`, `raw:StructValue` or `raw:MapValue` without a
 `raw:literalValue`. Its members are ordinary values, each typed by its own
 source type, possibly composite themselves:

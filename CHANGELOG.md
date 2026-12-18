@@ -15,6 +15,11 @@
   a `value` column. Values keep JSON's types and lexical numbers; arrays and
   objects are nested list and struct values. Invalid UTF-8, duplicate keys
   and non-object lines fail the source.
+- **XML.** A `.xml` file has one view per record element (the root's
+  children, grouped by name). Attributes (`@name`), child elements and text
+  (`#text`) are columns; nested elements are struct values, repeated ones
+  list values. UTF-8 and UTF-16 (with a byte order mark) are read; external
+  DTDs and non-predefined entities fail the source.
 
 ## 0.3.2 (2026-12-17)
 ### Documentation
