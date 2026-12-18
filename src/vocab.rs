@@ -105,7 +105,8 @@ pub mod dcat {
         DATASET = "Dataset", DISTRIBUTION = "Distribution",
         DISTRIBUTION_P = "distribution", MEDIA_TYPE = "mediaType",
         BYTE_SIZE = "byteSize", DOWNLOAD_URL = "downloadURL",
-        COMPRESS_FORMAT = "compressFormat", PACKAGE_FORMAT = "packageFormat",
+        COMPRESS_FORMAT = "compressFormat", ACCESS_URL = "accessURL",
+        PACKAGE_FORMAT = "packageFormat",
     }
 }
 

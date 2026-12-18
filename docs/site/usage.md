@@ -24,7 +24,9 @@ Arguments:
   [PATHS]...  Files, directories (walked, honouring .gitignore), S3 objects (s3://bucket/key) or S3 prefixes (s3://bucket/prefix/) [default: .]
 
 Options:
-  -o, --output <OUTPUT>            Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout
+  -o, --output <OUTPUT>            Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout. An http:// or https:// URL is an RDF store's dataset endpoint: the output is POSTed to it as N-Quads (Graph Store Protocol) once the run succeeded. Credentials: user:password@ in the URL, or a bearer token in TRIPLIFY_GSP_TOKEN
+      --gsp-graph <IRI>            With a store output: POST N-Triples into this one named graph (?graph=IRI, graphs merged) instead of N-Quads
+      --gsp-stream                 With a store output: POST while the run writes (no temporary file). A failed run then aborts the request, and a store that does not load a request atomically may keep part of it
       --canonical                  Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in memory)
       --profile                    Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
       --no-header                  CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet, Avro and ORC always use their schema
@@ -34,7 +36,7 @@ Options:
       --mapping <FILE>             Opt-in mapping file (TOML): mint row IRIs from key columns, strip configured prefixes from text values (as raw:normalizedValue), and map selected columns to predicates and linked resources in a separate mapped graph. Raw capture stays complete. See https://ekgf.org/triplify/mapping/
       --skip-known <MANIFEST>      Skip every source whose content SHA-256 is listed in this manifest (local file or s3://bucket/key): one lowercase hex SHA-256 per line; blank lines and lines starting with # are ignored, anything else fails the run. A partitioned dataset is matched by its dataset digest. Local files are still read once to fingerprint them; S3 objects with a full-object SHA-256 are skipped without reading
       --write-manifest <MANIFEST>  After a run in which every source succeeded, write the manifest (local file, replaced atomically, or s3://bucket/key): the --skip-known digests plus those of every source captured. Give the same file as --skip-known to keep one growing manifest. A failed run writes nothing
-      --checksum <CHECKSUM>        End the output with the SHA-256 of all its preceding bytes, in the run's provenance graph: a final gzip member for .gz output, final lines otherwise. Verify with `head -c <checksumByteCount> FILE | sha256sum` [default: trailer] [possible values: trailer, none]
+      --checksum <CHECKSUM>        End the output with the SHA-256 of all its preceding bytes, in the run's provenance graph: a final gzip member for .gz output, final lines otherwise. Verify with `head -c <checksumByteCount> FILE | sha256sum`. Defaults to trailer, or to none for a store output, which cannot have one [possible values: trailer, none]
   -v, --verbose...                 Increase logging verbosity
   -q, --quiet...                   Decrease logging verbosity
   -h, --help                       Print help
@@ -80,6 +82,56 @@ The output file name selects the syntax. Add `.gz` to compress it with gzip.
 
 Any other extension is an error. Output always streams, except with
 `--canonical`.
+
+An `http://` or `https://` output is an RDF store: see
+[Loading into a store](#loading-into-a-store).
+
+## Loading into a store
+
+Give the store's dataset endpoint as the output, and triplify loads the
+output into it with one `POST` of the
+[SPARQL 1.1 Graph Store HTTP Protocol](https://www.w3.org/TR/sparql11-http-rdf-update/).
+The body is N-Quads (`Content-Type: application/n-quads`), so every named
+graph is kept: one per source, plus the run's provenance graph.
+
+| Store | Output URL |
+| --- | --- |
+| Oxigraph | `http://localhost:7878/store` |
+| Apache Jena Fuseki | `http://localhost:3030/<dataset>` (without `?default`) |
+| GraphDB | `http://localhost:7200/repositories/<repository>/statements` |
+
+```sh
+triplify ./dumps -o http://localhost:7878/store
+TRIPLIFY_GSP_TOKEN=... triplify ./dumps -o https://graphdb.example/repositories/raw/statements
+triplify ./dumps -o 'https://loader:secret@fuseki.example/raw'
+```
+
+- **One graph.** For a store that accepts only triples per graph, add
+  `--gsp-graph <IRI>`: the body is then N-Triples, all graphs merged, posted
+  to `?graph=<IRI>` (Oxigraph `/store`, Fuseki `/<dataset>/data`, GraphDB
+  `/repositories/<repository>/rdf-graphs/service`). The URL must not already
+  have a `graph` or `default` parameter.
+- **Credentials.** `user:password@` in the URL is sent as HTTP Basic
+  authentication; a token in `TRIPLIFY_GSP_TOKEN` as `Authorization: Bearer`.
+  Giving both is an error. Credentials are never logged, and are left out of
+  the run graph.
+- **Only after success.** By default the output is written to a temporary
+  file (in `TMPDIR`) and posted, with its `Content-Length`, only once the
+  whole run has succeeded: a failed source means no request at all. This
+  costs disk space for one copy of the output.
+- **`--gsp-stream`** posts while the run writes, as a chunked request, in
+  bounded memory and without the temporary file. If the run then fails, the
+  request is aborted before its end; a store that loads each request in one
+  transaction rejects it, but one that does not may keep part of the
+  output.
+- **Errors.** Any status other than 2xx fails the run, with the status and
+  the first KiB of the response.
+- **No checksum.** There is no file, so `--checksum` defaults to `none`, and
+  `--checksum trailer` is an error. In the run graph the output is a
+  `dcat:Distribution` with the endpoint as `dcat:accessURL` and no
+  `dcat:downloadURL`.
+- **No compression.** The body is sent uncompressed; `--canonical` works as
+  for files.
 
 ## Amazon S3
 

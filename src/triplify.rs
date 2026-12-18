@@ -421,6 +421,10 @@ impl Triplify {
         if let Some(url) = self.output.download_url() {
             out.quad(output.clone(), dcat::DOWNLOAD_URL, url);
         }
+        // Loaded into a store: no file to download, only the endpoint.
+        if let Some(url) = self.output.access_url() {
+            out.quad(output.clone(), dcat::ACCESS_URL, url);
+        }
         for Produced { source, graph, mapped, .. } in produced {
             out.quad(
                 graph.clone(),

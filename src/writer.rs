@@ -2,6 +2,8 @@
 //!
 //! Format follows the output file name: `.nq`, `.nt`, `.trig`, each
 //! optionally followed by `.gz`. `.nt` writes the union of all graphs.
+//! An `http(s)://` output is an RDF store, loaded over the Graph Store
+//! Protocol (see [`crate::gsp`]).
 //! With `canonical`, output is RDFC-1.0 canonical N-Quads/N-Triples; that
 //! needs the whole dataset in memory, everything else streams.
 
@@ -16,6 +18,7 @@ use {
         },
         emit::QuadBatch,
         encode::Encoding,
+        gsp::{GspEndpoint, GspTarget, GspUpload},
         location::Location,
         s3::{S3Store, S3Upload, S3Url},
     },
@@ -41,7 +44,8 @@ const PREFIXES: &[(&str, &str)] = &[
     ("spdx", "http://spdx.org/rdf/terms#"),
 ];
 
-type Sink = Pin<Box<dyn AsyncWrite + Send>>;
+/// Where the writer puts bytes.
+pub type Sink = Pin<Box<dyn AsyncWrite + Send>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Syntax {
@@ -67,6 +71,81 @@ pub enum Target {
     Stdout,
     File(PathBuf),
     S3(S3Url),
+    /// An RDF store, over the Graph Store Protocol.
+    Store(GspTarget),
+}
+
+/// What `-o` names: a file or S3 object, or an RDF store endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Destination {
+    Location(Location),
+    Store(GspEndpoint),
+}
+
+impl std::str::FromStr for Destination {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if GspEndpoint::looks_like(s) {
+            Ok(Self::Store(s.parse()?))
+        } else {
+            Ok(Self::Location(s.parse()?))
+        }
+    }
+}
+
+/// An output being uploaded: published only when the run succeeded.
+enum Upload {
+    S3(S3Upload),
+    Store(Box<GspUpload>),
+}
+
+impl Upload {
+    async fn start(
+        target: &Target,
+        store: &S3Store,
+        content_type: &'static str,
+    ) -> anyhow::Result<Option<Self>> {
+        Ok(match target {
+            Target::S3(url) => {
+                Some(Self::S3(
+                    S3Upload::start(store, url, content_type).await?,
+                ))
+            },
+            Target::Store(t) => {
+                Some(Self::Store(Box::new(
+                    GspUpload::start(t, content_type).await?,
+                )))
+            },
+            Target::Stdout | Target::File(_) => None,
+        })
+    }
+
+    fn writer(&mut self) -> Sink {
+        match self {
+            Self::S3(u) => Box::pin(u.writer()),
+            Self::Store(u) => u.writer(),
+        }
+    }
+
+    async fn commit(self) -> anyhow::Result<()> {
+        match self {
+            Self::S3(u) => u.commit().await,
+            Self::Store(u) => u.commit().await,
+        }
+    }
+
+    /// Discard the output; returns an error worth reporting instead of
+    /// the writer's own, if the destination gave one.
+    async fn abort(self) -> Option<anyhow::Error> {
+        match self {
+            Self::S3(u) => {
+                u.abort().await;
+                None
+            },
+            Self::Store(u) => u.abort().await,
+        }
+    }
 }
 
 /// Fully resolved output: where, which syntax, compressed, canonical.
@@ -84,6 +163,7 @@ fn self_target(t: &Target) -> String {
         Target::Stdout => "stdout".into(),
         Target::File(p) => p.display().to_string(),
         Target::S3(u) => u.to_string(),
+        Target::Store(t) => t.endpoint().to_string(),
     }
 }
 
@@ -141,6 +221,46 @@ impl Output {
         })
     }
 
+    /// Load the output into an RDF store: N-Quads to its dataset endpoint,
+    /// or N-Triples into one graph when the target names one. No checksum
+    /// trailer: there is no file to verify.
+    pub fn to_store(target: GspTarget, canonical: bool) -> Self {
+        let syntax = if target.has_graph() {
+            Syntax::NTriples
+        } else {
+            Syntax::NQuads
+        };
+        Self {
+            target: Target::Store(target),
+            syntax,
+            gzip: false,
+            canonical,
+            checksum: ChecksumMode::None,
+        }
+    }
+
+    fn is_store(&self) -> bool { matches!(self.target, Target::Store(_)) }
+
+    /// Apply `--checksum`: unset means a trailer for files and stdout and
+    /// none for a store; a trailer requested for a store is an error.
+    pub fn with_requested_checksum(
+        self,
+        requested: Option<ChecksumMode>,
+    ) -> anyhow::Result<Self> {
+        let mode = match requested {
+            Some(ChecksumMode::Trailer) if self.is_store() => {
+                anyhow::bail!(
+                    "--checksum trailer needs a file: an RDF store output has \
+                     none to verify"
+                )
+            },
+            Some(mode) => mode,
+            None if self.is_store() => ChecksumMode::None,
+            None => ChecksumMode::Trailer,
+        };
+        Ok(self.with_checksum(mode))
+    }
+
     /// Whether to end the output with a checksum of its own leading bytes.
     pub fn with_checksum(mut self, checksum: ChecksumMode) -> Self {
         self.checksum = checksum;
@@ -148,10 +268,10 @@ impl Output {
     }
 
     /// Where the output can be fetched: a `file:` or `s3:` IRI, or nothing
-    /// for stdout.
+    /// for stdout and a store.
     pub fn download_url(&self) -> Option<NamedNode> {
         let url = match &self.target {
-            Target::Stdout => return None,
+            Target::Stdout | Target::Store(_) => return None,
             Target::File(p) => {
                 url::Url::from_file_path(std::path::absolute(p).ok()?)
                     .ok()
@@ -160,6 +280,15 @@ impl Output {
             Target::S3(u) => u.to_string(),
         };
         NamedNode::new(url).ok()
+    }
+
+    /// The store endpoint the output was loaded through (credentials
+    /// removed), for a store output.
+    pub fn access_url(&self) -> Option<NamedNode> {
+        match &self.target {
+            Target::Store(t) => Some(t.endpoint().access_url()),
+            _ => None,
+        }
     }
 
     /// The IANA media type of the RDF syntax, before any compression.
@@ -183,13 +312,10 @@ impl Output {
         }
     }
 
-    async fn sink(
-        &self,
-        upload: Option<tokio::io::DuplexStream>,
-    ) -> anyhow::Result<Sink> {
+    async fn sink(&self, upload: Option<Sink>) -> anyhow::Result<Sink> {
         let raw: Sink = match &self.target {
-            Target::S3(_) => {
-                Box::pin(upload.context("S3 output without an upload")?)
+            Target::S3(_) | Target::Store(_) => {
+                upload.context("upload output without an upload")?
             },
             // Unbuffered stdout costs one write system call per quad.
             Target::Stdout => {
@@ -220,10 +346,11 @@ impl Output {
         }
     }
 
-    /// Consume all batches; returns the number of quads received. An S3
-    /// output is published only if everything was written and `verdict`
-    /// says the run succeeded; otherwise its upload is aborted, so a failed
-    /// run never creates the object (or its S3 event).
+    /// Consume all batches; returns the number of quads received. An S3 or
+    /// store output is published only if everything was written and
+    /// `verdict` says the run succeeded; otherwise its upload is aborted, so
+    /// a failed run never creates the object (or its S3 event) and never
+    /// posts to the store (unless streamed: see [`crate::gsp`]).
     pub async fn run(
         self,
         rx: flume::Receiver<QuadBatch>,
@@ -231,13 +358,13 @@ impl Output {
         verdict: tokio::sync::oneshot::Receiver<bool>,
         trailer: TrailerIris,
     ) -> anyhow::Result<u64> {
-        let mut upload = match &self.target {
-            Target::S3(url) => {
-                Some(S3Upload::start(&store, url, self.content_type()).await?)
-            },
-            _ => None,
-        };
-        let pipe = upload.as_mut().map(S3Upload::writer);
+        anyhow::ensure!(
+            !(self.is_store() && self.checksum.is_trailer()),
+            "a checksum trailer needs a file, not an RDF store output"
+        );
+        let mut upload =
+            Upload::start(&self.target, &store, self.content_type()).await?;
+        let pipe = upload.as_mut().map(Upload::writer);
         let target = self.target.clone();
         let result = self.write(rx, pipe, trailer).await;
         match (upload, result) {
@@ -254,8 +381,13 @@ impl Output {
                 Ok(count)
             },
             (Some(upload), Err(e)) => {
-                upload.abort().await;
-                Err(e)
+                match upload.abort().await {
+                    Some(cause) => {
+                        tracing::debug!("writer: {e:#}");
+                        Err(cause)
+                    },
+                    None => Err(e),
+                }
             },
             (None, result) => result,
         }
@@ -276,7 +408,7 @@ impl Output {
     async fn write(
         self,
         rx: flume::Receiver<QuadBatch>,
-        pipe: Option<tokio::io::DuplexStream>,
+        pipe: Option<Sink>,
         trailer: TrailerIris,
     ) -> anyhow::Result<u64> {
         let spec = self.trailer_spec(trailer);
@@ -357,7 +489,7 @@ impl Output {
     fn write_encoded_parallel_gzip(
         &self,
         rx: &flume::Receiver<QuadBatch>,
-        pipe: Option<tokio::io::DuplexStream>,
+        pipe: Option<Sink>,
         spec: Option<TrailerSpec>,
     ) -> anyhow::Result<u64> {
         use {
@@ -370,9 +502,9 @@ impl Output {
         };
         let out: Box<dyn std::io::Write + Send> = match &self.target {
             Target::Stdout => Box::new(std::io::stdout()),
-            Target::S3(_) => {
+            Target::S3(_) | Target::Store(_) => {
                 Box::new(tokio_util::io::SyncIoBridge::new(
-                    pipe.context("S3 output without an upload")?,
+                    pipe.context("upload output without an upload")?,
                 ))
             },
             Target::File(p) => {

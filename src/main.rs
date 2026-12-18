@@ -5,12 +5,13 @@ use {
         checksum::ChecksumMode,
         dialect::{CsvOptions, Delimiter, TextEncoding},
         emit::Header,
+        gsp::{BearerToken, GspDelivery, GspGraph, GspTarget},
         location::Location,
         manifest::DigestManifest,
         mapping::Mapping,
         null::NullMarkers,
         s3::S3Store,
-        writer::Output,
+        writer::{Destination, Output},
     },
 };
 
@@ -25,9 +26,24 @@ struct Cli {
     paths: Vec<Location>,
 
     /// Output file or S3 object: .nq, .nt (graphs merged) or .trig,
-    /// optionally .gz. Defaults to N-Quads on stdout.
+    /// optionally .gz. Defaults to N-Quads on stdout. An http:// or
+    /// https:// URL is an RDF store's dataset endpoint: the output is
+    /// POSTed to it as N-Quads (Graph Store Protocol) once the run
+    /// succeeded. Credentials: user:password@ in the URL, or a bearer token
+    /// in TRIPLIFY_GSP_TOKEN.
     #[arg(short, long)]
-    output: Option<Location>,
+    output: Option<Destination>,
+
+    /// With a store output: POST N-Triples into this one named graph
+    /// (?graph=IRI, graphs merged) instead of N-Quads.
+    #[arg(long, value_name = "IRI")]
+    gsp_graph: Option<GspGraph>,
+
+    /// With a store output: POST while the run writes (no temporary file).
+    /// A failed run then aborts the request, and a store that does not load
+    /// a request atomically may keep part of it.
+    #[arg(long)]
+    gsp_stream: bool,
 
     /// Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in
     /// memory).
@@ -93,12 +109,53 @@ struct Cli {
     /// End the output with the SHA-256 of all its preceding bytes, in the
     /// run's provenance graph: a final gzip member for .gz output, final
     /// lines otherwise. Verify with `head -c <checksumByteCount> FILE |
-    /// sha256sum`.
-    #[arg(long, value_enum, default_value_t = ChecksumMode::Trailer)]
-    checksum: ChecksumMode,
+    /// sha256sum`. Defaults to trailer, or to none for a store output,
+    /// which cannot have one.
+    #[arg(long, value_enum)]
+    checksum: Option<ChecksumMode>,
 
     #[command(flatten)]
     verbose: clap_verbosity_flag::Verbosity<clap_verbosity_flag::WarnLevel>,
+}
+
+impl Cli {
+    /// The output `-o` and the store options describe.
+    fn output(&self) -> anyhow::Result<Output> {
+        let store_options = self.gsp_graph.is_some() || self.gsp_stream;
+        let output = match &self.output {
+            Some(Destination::Store(endpoint)) => {
+                let delivery = if self.gsp_stream {
+                    GspDelivery::Streamed
+                } else {
+                    GspDelivery::Buffered
+                };
+                let target = GspTarget::new(
+                    endpoint.clone(),
+                    self.gsp_graph.clone(),
+                    delivery,
+                    BearerToken::from_env()?,
+                )?;
+                Output::to_store(target, self.canonical)
+            },
+            Some(Destination::Location(location)) => {
+                anyhow::ensure!(
+                    !store_options,
+                    "--gsp-graph and --gsp-stream need an http(s):// store \
+                     output"
+                );
+                Output::to(location.clone(), self.canonical)?
+            },
+            None => {
+                anyhow::ensure!(
+                    !store_options,
+                    "--gsp-graph and --gsp-stream need an http(s):// store \
+                     output"
+                );
+                Output::stdout(self.canonical)
+            },
+        };
+        output.with_requested_checksum(self.checksum)
+    }
 }
 
 #[tokio::main]
@@ -119,11 +176,7 @@ async fn main() -> anyhow::Result<()> {
         .without_time()
         .with_target(false)
         .init();
-    let output = match cli.output {
-        Some(location) => Output::to(location, cli.canonical)?,
-        None => Output::stdout(cli.canonical),
-    }
-    .with_checksum(cli.checksum);
+    let output = cli.output()?;
     let nulls = match &cli.null_markers {
         Some(path) => NullMarkers::from_file(path)?,
         None => NullMarkers::default(),

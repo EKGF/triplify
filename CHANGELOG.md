@@ -3,6 +3,18 @@
 ## Unreleased
 ### Features
 
+- **Load into an RDF store (`-o http(s)://…`).** An `http://` or `https://`
+  output is a store's dataset endpoint (Oxigraph `/store`, Fuseki
+  `/<dataset>`, GraphDB `/repositories/<r>/statements`): the output is
+  POSTed to it as N-Quads over the SPARQL 1.1 Graph Store Protocol.
+  `--gsp-graph <IRI>` posts N-Triples into one named graph instead. The
+  output is spooled to a temporary file and posted only after the run
+  succeeded; `--gsp-stream` posts while the run writes. Credentials come
+  from `user:password@` in the URL (Basic) or `TRIPLIFY_GSP_TOKEN`
+  (Bearer). A non-2xx answer fails the run. `--checksum` defaults to `none`
+  for a store, and `trailer` is an error; the run graph gives the endpoint
+  as `dcat:accessURL`.
+
 - **Row digests (`raw:rowDigest`).** Every data row of every view (CSV, TSV,
   workbooks, Parquet, Avro, ORC, SQL dumps) carries the SHA-256 of its
   captured values in the raw ontology's canonical form: one
