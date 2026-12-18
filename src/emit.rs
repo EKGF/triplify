@@ -10,6 +10,7 @@ use {
         null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
         suggest::{ColumnSuggester, Suggestion},
+        temporal::{UtcDateTime, XsdLexical},
         vocab::{prov, raw, rdf, rdfs, xsd},
     },
     oxrdf::{
@@ -160,26 +161,122 @@ pub enum CellValue {
     Double(f64),
     Boolean(bool),
     /// ISO 8601 date-time without zone, as stored by the source.
-    DateTime(chrono::NaiveDateTime),
+    DateTime(jiff::civil::DateTime),
     /// ISO 8601 duration lexical form.
     Duration(String),
     /// A calendar date, as typed by the source (Parquet `DATE`).
-    Date(chrono::NaiveDate),
+    Date(jiff::civil::Date),
     /// An instant, from a source type with a timezone (normalised to UTC).
-    DateTimeUtc(chrono::DateTime<chrono::Utc>),
+    DateTimeUtc(UtcDateTime),
     /// An exact decimal in `xsd:decimal` lexical form.
     Decimal(String),
     /// A time of day without zone.
-    Time(chrono::NaiveTime),
+    Time(jiff::civil::Time),
     /// Raw bytes, emitted as `xsd:hexBinary`.
     Binary(Vec<u8>),
     /// The source explicitly reported "no value" (e.g. `#N/A`), with its text.
     Null {
         source_text: Option<String>,
     },
+    /// An ordered list of values (`raw:ListValue`).
+    List(Vec<CellValue>),
+    /// Named fields (`raw:StructValue`), in source order.
+    Struct(Vec<(String, CellValue)>),
+    /// Entries keyed by a scalar (`raw:MapValue`), in source order.
+    Map(Vec<(CellValue, CellValue)>),
 }
 
 impl CellValue {
+    /// The `raw:` class of a value holding this cell.
+    fn class(&self) -> NamedNodeRef<'static> {
+        match self {
+            Self::Null { .. } => raw::NULL_VALUE,
+            Self::List(_) => raw::LIST_VALUE,
+            Self::Struct(_) => raw::STRUCT_VALUE,
+            Self::Map(_) => raw::MAP_VALUE,
+            _ => raw::VALUE,
+        }
+    }
+
+    pub(crate) fn is_composite(&self) -> bool {
+        matches!(
+            self,
+            Self::List(_) | Self::Struct(_) | Self::Map(_)
+        )
+    }
+
+    /// The members of a composite value, each a value of the same row and
+    /// column that `raw:isMemberOf` it, recursively.
+    fn emit_members(
+        &self,
+        name: &crate::iri::ValueName,
+        node: &Node,
+        row: &Node,
+        column: &Node,
+        out: &mut GraphEmitter,
+    ) {
+        let members: Vec<(
+            crate::iri::ValueName,
+            Literal,
+            NamedNodeRef<'static>,
+            &CellValue,
+        )> = match self {
+            Self::List(items) => {
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let index = Literal::new_typed_literal(
+                            i.to_string(),
+                            xsd::NON_NEGATIVE_INTEGER,
+                        );
+                        (name.member_index(i), index, raw::MEMBER_INDEX, v)
+                    })
+                    .collect()
+            },
+            Self::Struct(fields) => {
+                fields
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            name.member_key(k),
+                            Literal::new_simple_literal(k),
+                            raw::MEMBER_KEY,
+                            v,
+                        )
+                    })
+                    .collect()
+            },
+            Self::Map(entries) => {
+                entries
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        let key = k.literal()?;
+                        Some((
+                            name.member_key(key.value()),
+                            key,
+                            raw::MEMBER_KEY,
+                            v,
+                        ))
+                    })
+                    .collect()
+            },
+            _ => return,
+        };
+        for (member_name, position, position_property, value) in members {
+            let member: Node = Arc::new(member_name.iri());
+            out.quad(member.clone(), rdf::TYPE, value.class());
+            out.quad(member.clone(), raw::IS_MEMBER_OF, node);
+            out.quad(member.clone(), position_property, position);
+            out.quad(member.clone(), raw::VALUE_OF, row);
+            out.quad(member.clone(), raw::FOR_COLUMN, column);
+            if let Some(lit) = value.literal() {
+                out.quad(member.clone(), raw::LITERAL_VALUE, lit);
+            }
+            value.emit_members(&member_name, &member, row, column, out);
+        }
+    }
+
     pub(crate) fn literal(&self) -> Option<Literal> {
         Some(match self {
             Self::Text(s) => Literal::new_simple_literal(s),
@@ -187,30 +284,18 @@ impl CellValue {
             Self::Double(d) => Literal::from(*d),
             Self::Boolean(b) => Literal::from(*b),
             Self::DateTime(dt) => {
-                Literal::new_typed_literal(
-                    dt.format("%Y-%m-%dT%H:%M:%S%.f").to_string(),
-                    xsd::DATE_TIME,
-                )
+                Literal::new_typed_literal(dt.xsd_lexical(), xsd::DATE_TIME)
             },
             Self::Duration(d) => Literal::new_typed_literal(d, xsd::DURATION),
             Self::Date(d) => {
-                Literal::new_typed_literal(
-                    d.format("%Y-%m-%d").to_string(),
-                    xsd::DATE,
-                )
+                Literal::new_typed_literal(d.xsd_lexical(), xsd::DATE)
             },
             Self::DateTimeUtc(dt) => {
-                Literal::new_typed_literal(
-                    dt.format("%Y-%m-%dT%H:%M:%S%.fZ").to_string(),
-                    xsd::DATE_TIME,
-                )
+                Literal::new_typed_literal(dt.xsd_lexical(), xsd::DATE_TIME)
             },
             Self::Decimal(s) => Literal::new_typed_literal(s, xsd::DECIMAL),
             Self::Time(t) => {
-                Literal::new_typed_literal(
-                    t.format("%H:%M:%S%.f").to_string(),
-                    xsd::TIME,
-                )
+                Literal::new_typed_literal(t.xsd_lexical(), xsd::TIME)
             },
             Self::Binary(b) => {
                 Literal::new_typed_literal(
@@ -218,7 +303,10 @@ impl CellValue {
                     xsd::HEX_BINARY,
                 )
             },
-            Self::Null { .. } => return None,
+            Self::Null { .. } |
+            Self::List(_) |
+            Self::Struct(_) |
+            Self::Map(_) => return None,
         })
     }
 }
@@ -810,11 +898,7 @@ impl ViewEmitter<'_> {
         let row_node = self.row_node(row);
         let column_node = self.column_node(column);
         let out = &mut *self.out;
-        let class = match cell {
-            CellValue::Null { .. } => raw::NULL_VALUE,
-            _ => raw::VALUE,
-        };
-        out.quad(value.clone(), rdf::TYPE, class);
+        out.quad(value.clone(), rdf::TYPE, cell.class());
         out.quad(value.clone(), raw::VALUE_OF, &row_node);
         out.quad(value.clone(), raw::FOR_COLUMN, &column_node);
         let literal = cell.literal();
@@ -837,6 +921,10 @@ impl ViewEmitter<'_> {
                 raw::SOURCE_TEXT,
                 Literal::new_simple_literal(t),
             );
+        }
+        if cell.is_composite() {
+            let name = self.iris.value_name(row, column);
+            cell.emit_members(&name, &value, &row_node, &column_node, out);
         }
         if self.mapping.is_some() {
             self.map_value(row_node, column, column_node, value, cell);

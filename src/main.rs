@@ -3,6 +3,7 @@ use {
     triplify::{
         Triplify,
         checksum::ChecksumMode,
+        dialect::{CsvOptions, Delimiter, TextEncoding},
         emit::Header,
         location::Location,
         manifest::DigestManifest,
@@ -52,6 +53,17 @@ struct Cli {
     /// only empty cells as no value.
     #[arg(long, value_name = "FILE")]
     null_markers: Option<std::path::PathBuf>,
+
+    /// The character encoding of CSV/TSV files without a byte-order mark,
+    /// such as windows-1252 or latin1 (default utf-8). Text invalid in the
+    /// encoding fails the source.
+    #[arg(long, value_name = "LABEL")]
+    encoding: Option<TextEncoding>,
+
+    /// The delimiter of CSV files: one character, or `tab`. By default it is
+    /// read from each file (`,` `;` tab `|`); TSV files are tab-delimited.
+    #[arg(long, value_name = "CHAR")]
+    delimiter: Option<Delimiter>,
 
     /// Opt-in mapping file (TOML): mint row IRIs from key columns, strip
     /// configured prefixes from text values (as raw:normalizedValue), and
@@ -129,6 +141,10 @@ async fn main() -> anyhow::Result<()> {
         .with_profile(cli.profile)
         .with_mapping(mapping)
         .with_null_markers(nulls)
+        .with_csv_options(CsvOptions {
+            encoding:  cli.encoding,
+            delimiter: cli.delimiter,
+        })
         .with_header(
             if cli.no_header {
                 Header::Absent
