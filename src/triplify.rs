@@ -3,6 +3,7 @@
 use {
     crate::{
         checksum::TrailerIris,
+        dialect::CsvOptions,
         emit::{GraphEmitter, Header, QuadSender, SourceEmitter},
         iri::{ContentDigest, RunIri, SourceIris},
         location::Location,
@@ -46,6 +47,7 @@ pub struct Triplify {
     profile:     bool,
     header:      Header,
     nulls:       NullMarkers,
+    csv:         CsvOptions,
     mapping:     Option<Mapping>,
 }
 
@@ -79,6 +81,7 @@ impl Triplify {
             profile: false,
             header: Header::FirstRow,
             nulls: NullMarkers::default(),
+            csv: CsvOptions::default(),
             mapping: None,
         }
     }
@@ -92,6 +95,13 @@ impl Triplify {
 
     /// Compute column profiles (counts, inferred datatype, statistics).
     /// Text that means no value (`--null-markers`); empty text always does.
+    /// The character encoding and delimiter of CSV/TSV files, when they
+    /// are not read from the files themselves.
+    pub fn with_csv_options(mut self, csv: CsvOptions) -> Self {
+        self.csv = csv;
+        self
+    }
+
     pub fn with_null_markers(mut self, nulls: NullMarkers) -> Self {
         self.nulls = nulls;
         self
@@ -238,7 +248,8 @@ impl Triplify {
                 .with_mapping(mapping.for_source(&name, source.display()));
         }
         let emitter =
-            crate::reader::read(&source, emitter, &self.store).await?;
+            crate::reader::read(&source, emitter, &self.store, self.csv)
+                .await?;
         emitter.finish_mapping()?;
         let mut out = emitter.into_inner();
         out.flush().await?;

@@ -217,6 +217,9 @@ pub trait FileIris {
 
     fn checksum(&self) -> NamedNode { self.file_name().child("checksum").iri() }
 
+    /// The `csvw:Dialect` of a delimited text file.
+    fn dialect(&self) -> NamedNode { self.file_name().child("dialect").iri() }
+
     /// An S3 tag (`kind` = `tag`) or user metadata entry (`metadata`),
     /// named by its key: `<file>/s3/<kind>/<percent-encoded key>`.
     fn s3_entry(&self, kind: &str, key: &str) -> NamedNode {

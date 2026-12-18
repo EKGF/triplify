@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **CSV text is no longer silently corrupted.** Text that is not valid in the
+  file's encoding fails the source with its byte offset; it used to be
+  replaced with U+FFFD. A byte-order mark selects UTF-8 or UTF-16, and
+  `--encoding windows-1252` (any WHATWG label) reads other encodings.
+- **Semicolon and pipe CSV files are split into columns.** A `.csv` file's
+  delimiter is read from the file (`,` `;` tab `|`), or set with
+  `--delimiter`; such files used to be captured as one column.
+
+### Features
+
+- **`csvw:dialect` on every CSV and TSV file**, with its encoding, delimiter,
+  quote character and whether it has a header row.
+
 ## 0.3.2 (2026-12-17)
 ### Documentation
 
