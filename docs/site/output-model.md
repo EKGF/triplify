@@ -76,7 +76,8 @@ a part therefore gives a new source.
     `xsd:dateTime` (`…Z`);
   - `bytea` becomes `xsd:hexBinary`;
   - other types, such as text, `varchar`, arrays, JSON and enums, stay text, and
-    so does a value its type cannot represent, such as `infinity`;
+    so does a value its type cannot represent, such as `infinity`, a year
+    outside -9999 to 9999 or a leap second (`23:59:60`);
   - `\N` is the format's own null, so it becomes a `raw:NullValue`.
 - **A `mysqldump` file keeps its tables' types.** A MySQL or MariaDB dump
   (`mysqldump`, `mariadb-dump`) is one `raw:MysqlDumpFile` with one view per
@@ -109,6 +110,7 @@ a part therefore gives a new source.
   - `DATE` becomes `xsd:date`, and `TIME` becomes `xsd:time`;
   - a timestamp with a timezone becomes a UTC `xsd:dateTime` (`…Z`), and one
     without stays a zone-less `xsd:dateTime`;
+  - a date or timestamp outside the years -9999 to 9999 fails the read;
   - strings become `xsd:string`, and binary becomes `xsd:hexBinary`;
   - a Parquet null is an explicit source null, so it becomes a `raw:NullValue`;
   - nested lists, structs and maps are captured as their display text

@@ -19,6 +19,7 @@ use {
         iri::{ColumnNumber, ContentDigest, FileIris, RowNumber},
         s3::{S3Store, S3Url},
         source::{Input, Origin, Source, SourceKind},
+        temporal::XsdLexical as _,
     },
     anyhow::Context as _,
     oxrdf::NamedNode,
@@ -517,11 +518,19 @@ impl CellValue {
             Self::Integer(i) => i.to_string(),
             Self::Double(d) => d.to_string(),
             Self::Boolean(b) => b.to_string(),
-            Self::DateTime(dt) => dt.to_string(),
-            Self::Date(d) => d.to_string(),
-            Self::DateTimeUtc(dt) => dt.to_rfc3339(),
+            Self::DateTime(dt) => {
+                format!(
+                    "{} {}",
+                    dt.date().xsd_lexical(),
+                    dt.time().xsd_lexical()
+                )
+            },
+            Self::Date(d) => d.xsd_lexical(),
+            Self::DateTimeUtc(dt) => {
+                format!("{}+00:00", dt.civil().xsd_lexical())
+            },
             Self::Decimal(s) => s.clone(),
-            Self::Time(t) => t.to_string(),
+            Self::Time(t) => t.xsd_lexical(),
             Self::Binary(b) => hex::encode_upper(b),
             Self::Null { source_text } => {
                 source_text.clone().unwrap_or_default()

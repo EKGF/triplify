@@ -17,6 +17,28 @@
 - **`csvw:dialect` on every CSV and TSV file**, with its encoding, delimiter,
   quote character and whether it has a header row.
 
+## 0.3.3 (2026-12-18)
+### Dependencies
+
+- **`jiff` replaces `chrono`.** Triplify no longer depends on `chrono`
+  (RUSTSEC-2026-0543, unmaintained); a build without default features is
+  free of it. The `standalone` feature still pulls it in through Arrow,
+  Parquet, calamine and the AWS SDK. The emitted lexical forms and the text
+  recognised as a date or time are unchanged, with two exceptions that the
+  `jiff` types cannot hold and that were not valid XSD before:
+  - a leap second (`23:59:60`) is no longer a time: it stays text in SQL
+    dumps and spreadsheets, and gets no suggested datatype;
+  - a year outside -9999 to 9999 stays text in SQL dumps, and fails the read
+    of an Arrow-based file (Parquet, Avro, ORC), where it used to be emitted
+    as `+10000-01-01`.
+- **Breaking API changes.** `CellValue::DateTime`, `Date` and `Time` hold
+  `jiff::civil` values, and `CellValue::DateTimeUtc` holds the new
+  `temporal::UtcDateTime`. `lexical::parse_date_time` returns a
+  `jiff::civil::DateTime`. `S3ObjectMeta::last_modified`,
+  `S3ObjectMeta::object_lock_retain_until` and `Origin::Local::modified` are
+  `jiff::Timestamp`s. The new `temporal::XsdLexical` trait gives the XSD
+  lexical form of each.
+
 ## 0.3.2 (2026-12-17)
 ### Documentation
 

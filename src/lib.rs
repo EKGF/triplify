@@ -25,6 +25,7 @@ pub mod reader;
 pub mod s3;
 pub mod source;
 pub mod suggest;
+pub mod temporal;
 #[cfg(feature = "standalone")]
 pub mod triplify;
 pub mod vocab;

@@ -11,6 +11,7 @@ use {
         null::NullMarkers,
         s3::S3Store,
         source::Input,
+        temporal::XsdLexical,
         vocab::{dcat, prov, rdf, xsd},
         walk::{Candidate, Walker},
         writer::Output,
@@ -120,7 +121,7 @@ impl Triplify {
     }
 
     pub async fn run(self) -> anyhow::Result<Summary> {
-        let started = chrono::Utc::now();
+        let started = jiff::Timestamp::now();
         let run = RunIri::new();
         // producers -> [encoder pool] -> writer; bounded for backpressure.
         let (to_writer, rx) = flume::bounded(self.concurrency * 4);
@@ -264,22 +265,22 @@ impl Triplify {
     async fn describe_run(
         &self,
         run: &RunIri,
-        started: chrono::DateTime<chrono::Utc>,
+        started: jiff::Timestamp,
         produced: &[Produced],
         tx: QuadSender,
     ) -> anyhow::Result<()> {
         let mut out = GraphEmitter::new(run.graph().clone(), tx);
         let a = run.node().clone();
         let agent = RunIri::agent();
-        let time = |t: chrono::DateTime<chrono::Utc>| {
-            Literal::new_typed_literal(t.to_rfc3339(), xsd::DATE_TIME)
+        let time = |t: jiff::Timestamp| {
+            Literal::new_typed_literal(t.xsd_lexical(), xsd::DATE_TIME)
         };
         out.quad(a.clone(), rdf::TYPE, prov::ACTIVITY.into_owned());
         out.quad(a.clone(), prov::STARTED_AT_TIME, time(started));
         out.quad(
             a.clone(),
             prov::ENDED_AT_TIME,
-            time(chrono::Utc::now()),
+            time(jiff::Timestamp::now()),
         );
         out.quad(
             a.clone(),
