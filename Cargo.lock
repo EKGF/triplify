@@ -5058,6 +5058,7 @@ dependencies = [
  "clap",
  "clap-verbosity-flag",
  "csv-async",
+ "encoding_rs",
  "flate2",
  "flume 0.12.0",
  "futures",
