@@ -48,12 +48,14 @@ pub enum SourceKind {
     Json,
     /// JSON Lines (newline-delimited JSON): one object per line.
     JsonLines,
+    /// An XML document.
+    Xml,
 }
 
 impl SourceKind {
     pub const EXTENSIONS: &[&str] = &[
         "csv", "tsv", "tab", "xlsx", "xlsm", "xlsb", "xls", "ods", "parquet",
-        "avro", "orc", "sql", "json", "jsonl", "ndjson",
+        "avro", "orc", "sql", "json", "jsonl", "ndjson", "xml",
     ];
 
     pub fn from_path(path: &Path) -> Option<Self> {
@@ -82,6 +84,7 @@ impl SourceKind {
             "sql" => Self::Sql,
             "json" => Self::Json,
             "jsonl" | "ndjson" => Self::JsonLines,
+            "xml" => Self::Xml,
             _ => return None,
         })
     }
@@ -96,7 +99,8 @@ impl SourceKind {
                 Self::PgDump |
                 Self::MysqlDump |
                 Self::Json |
-                Self::JsonLines
+                Self::JsonLines |
+                Self::Xml
         )
     }
 
@@ -121,6 +125,7 @@ impl SourceKind {
             Self::Sql | Self::PgDump | Self::MysqlDump => "application/sql",
             Self::Json => "application/json",
             Self::JsonLines => "application/jsonl",
+            Self::Xml => "application/xml",
         }
     }
 
@@ -139,7 +144,8 @@ impl SourceKind {
             Self::Ods |
             Self::Sql |
             Self::Json |
-            Self::JsonLines => raw::FILE,
+            Self::JsonLines |
+            Self::Xml => raw::FILE,
         }
     }
 }

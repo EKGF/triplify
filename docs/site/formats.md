@@ -1,6 +1,6 @@
 ---
 title: "Input formats"
-description: "Every input format Triplify reads: CSV, TSV, Excel, OpenDocument, Parquet, Avro, ORC, JSON, JSON Lines, PostgreSQL and MySQL/MariaDB dumps, and partitioned datasets."
+description: "Every input format Triplify reads: CSV, TSV, Excel, OpenDocument, Parquet, Avro, ORC, JSON, JSON Lines, XML, PostgreSQL and MySQL/MariaDB dumps, and partitioned datasets."
 permalink: /formats/
 nav_order: 3
 grapharch:
@@ -28,6 +28,7 @@ every supported file; a directory that Spark or Hive wrote as one table is a
 | MySQL / MariaDB dump (`mysqldump`, `mariadb-dump`) | `.sql` | `raw:MysqlDumpFile` | table | the `CREATE TABLE` types |
 | JSON | `.json` | `raw:File` | file | JSON's types |
 | JSON Lines | `.jsonl`, `.ndjson` | `raw:File` | file | JSON's types |
+| XML | `.xml` | `raw:File` | record element | text |
 | Partitioned dataset of Parquet, CSV or TSV parts | a directory | `raw:PartitionedDataset` | dataset | as its part format |
 
 All of them work from local files and from S3 objects or prefixes.
@@ -50,6 +51,8 @@ when the source itself states it:
   lexical form as `xsd:decimal`, or are `xsd:double` when written with an
   exponent, `true`/`false` are booleans, and arrays and objects are nested
   list and struct values.
+- **XML** has no types, so every value is text; nested elements are struct
+  and list values.
 - **SQL dumps** type each value by its column's `CREATE TABLE` type and record
   that type verbatim as `raw:sourceType`. A value the type cannot represent,
   such as `infinity` or a zero date, stays text.
@@ -102,6 +105,35 @@ one element. JSON must be UTF-8 (RFC 8259); a leading byte order mark is
 skipped. Invalid UTF-8, a duplicate key in one object, invalid JSON,
 content after the top-level value and nesting deeper than 256 levels fail
 the source, naming the byte offset (and the line, for JSON Lines).
+
+## XML
+
+An XML document has one view per record element. The record elements are
+the children of the root element: all children with the same name form one
+view, labelled with that name, in order of first appearance. For example,
+`<orders><order>…</order><order>…</order></orders>` is one view, `order`.
+
+- Each record element is a row. Its attributes are columns labelled
+  `@name`, its child elements columns labelled with their name, in order of
+  first appearance across the view, and text directly inside it is column
+  `#text`.
+- A child element with only text is a text value; an empty one is no value.
+  A child with attributes or child elements is a `raw:StructValue` whose
+  members are its attributes (`@name`), its child elements and its text
+  (`#text`, the non-whitespace text runs concatenated), recursively.
+- Same-name children repeated in one element are one `raw:ListValue`, in
+  document order, as a member or a column; a single child is its value.
+- Names are kept as written, namespace prefixes included (`shop:order`),
+  and `xmlns` declarations are attributes like any other.
+- The root element's own attributes and text are not captured.
+
+Documents are streamed with one record in memory at a time; the file is
+read once more for each record element name after the first. XML is read as
+UTF-8, or as UTF-16 with a byte order mark; any other declared encoding
+fails the source. A DOCTYPE with an external subset (`SYSTEM` or `PUBLIC`)
+fails the source, and external DTDs and entities are never fetched; only
+XML's five predefined entities and character references are expanded, so a
+reference to any other entity fails the source too.
 
 ## Partitioned datasets
 
