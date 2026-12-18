@@ -6,6 +6,7 @@ use {
         emit::{GraphEmitter, Header, QuadSender, SourceEmitter},
         iri::{ContentDigest, RunIri, SourceIris},
         location::Location,
+        manifest::DigestManifest,
         mapping::Mapping,
         null::NullMarkers,
         s3::S3Store,
@@ -33,7 +34,10 @@ use {
 pub struct Summary {
     pub sources: u64,
     pub failed:  u64,
+    /// Sources with the same content as another source in this run.
     pub skipped: u64,
+    /// Sources whose digest the `--skip-known` manifest already lists.
+    pub known:   u64,
     pub quads:   u64,
 }
 
@@ -47,10 +51,13 @@ pub struct Triplify {
     header:      Header,
     nulls:       NullMarkers,
     mapping:     Option<Mapping>,
+    known:       Arc<DigestManifest>,
+    manifest:    Option<Location>,
 }
 
 /// The graphs triplified from one source.
 struct Produced {
+    digest: ContentDigest,
     source: NamedNode,
     graph:  NamedNode,
     /// The mapped graph, when a mapping produced triples for this source.
@@ -60,6 +67,7 @@ struct Produced {
 enum Outcome {
     Done(Produced),
     Duplicate,
+    Known,
     Failed,
 }
 
@@ -80,6 +88,8 @@ impl Triplify {
             header: Header::FirstRow,
             nulls: NullMarkers::default(),
             mapping: None,
+            known: Arc::new(DigestManifest::default()),
+            manifest: None,
         }
     }
 
@@ -101,6 +111,20 @@ impl Triplify {
     /// (`--mapping`).
     pub fn with_mapping(mut self, mapping: Option<Mapping>) -> Self {
         self.mapping = mapping;
+        self
+    }
+
+    /// Skip sources whose content digest is in `known` (`--skip-known`).
+    pub fn with_known(mut self, known: DigestManifest) -> Self {
+        self.known = Arc::new(known);
+        self
+    }
+
+    /// After a run in which every source succeeded, write the known digests
+    /// plus those of every source captured to this manifest
+    /// (`--write-manifest`). A failed run writes nothing.
+    pub fn with_manifest_output(mut self, manifest: Option<Location>) -> Self {
+        self.manifest = manifest;
         self
     }
 
@@ -162,6 +186,7 @@ impl Triplify {
                     produced.push(p);
                 },
                 Outcome::Duplicate => summary.skipped += 1,
+                Outcome::Known => summary.known += 1,
                 Outcome::Failed => summary.failed += 1,
             }
         }
@@ -183,6 +208,16 @@ impl Triplify {
         // Publish (an S3 output) only if every source succeeded.
         let _ = verdict.send(summary.failed == 0);
         summary.quads = writer.await??;
+        // Record only a run whose output was published: every source
+        // succeeded, so nothing listed can be missing from some output.
+        if let Some(manifest) = &self.manifest &&
+            summary.failed == 0
+        {
+            let mut digests = DigestManifest::clone(&self.known);
+            digests.extend(produced.iter().map(|p| p.digest));
+            digests.save(manifest, &self.store).await?;
+            info!("wrote {} digest(s) to {manifest}", digests.len());
+        }
         Ok(summary)
     }
 
@@ -194,11 +229,11 @@ impl Triplify {
     ) -> Outcome {
         let path = candidate.to_string();
         match self.triplify_inner(candidate, tx, seen).await {
-            Ok(Some(done)) => {
+            Ok(done @ Outcome::Done(_)) => {
                 info!("triplified {path}");
-                Outcome::Done(done)
+                done
             },
-            Ok(None) => Outcome::Duplicate,
+            Ok(skipped) => skipped,
             Err(e) => {
                 warn!("{path}: {e:#}");
                 Outcome::Failed
@@ -211,8 +246,18 @@ impl Triplify {
         candidate: Candidate,
         tx: QuadSender,
         seen: Arc<Mutex<HashSet<ContentDigest>>>,
-    ) -> anyhow::Result<Option<Produced>> {
+    ) -> anyhow::Result<Outcome> {
+        // S3 objects with a stored full-object SHA-256 are not read here;
+        // local files and other S3 objects are read once to fingerprint.
         let source = Input::open(candidate, &self.store).await?;
+        if self.known.contains(&source.digest()) {
+            info!(
+                "{} is listed in the --skip-known manifest ({}), skipping",
+                source.display(),
+                source.digest()
+            );
+            return Ok(Outcome::Known);
+        }
         let fresh = seen
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned"))?
@@ -223,7 +268,7 @@ impl Triplify {
                  skipping",
                 source.display()
             );
-            return Ok(None);
+            return Ok(Outcome::Duplicate);
         }
         let iris = SourceIris::new(source.digest());
         let mut out = GraphEmitter::new(iris.graph(), tx);
@@ -242,7 +287,8 @@ impl Triplify {
         emitter.finish_mapping()?;
         let mut out = emitter.into_inner();
         out.flush().await?;
-        Ok(Some(Produced {
+        Ok(Outcome::Done(Produced {
+            digest: source.digest(),
             source: iris.source(),
             graph:  iris.graph(),
             mapped: out.used_mapped_graph(),
@@ -309,7 +355,7 @@ impl Triplify {
         if let Some(url) = self.output.download_url() {
             out.quad(output.clone(), dcat::DOWNLOAD_URL, url);
         }
-        for Produced { source, graph, mapped } in produced {
+        for Produced { source, graph, mapped, .. } in produced {
             out.quad(
                 graph.clone(),
                 dcat::DISTRIBUTION_P,

@@ -24,17 +24,19 @@ Arguments:
   [PATHS]...  Files, directories (walked, honouring .gitignore), S3 objects (s3://bucket/key) or S3 prefixes (s3://bucket/prefix/) [default: .]
 
 Options:
-  -o, --output <OUTPUT>      Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout
-      --canonical            Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in memory)
-      --profile              Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
-      --no-header            CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet, Avro and ORC always use their schema
-      --null-markers <FILE>  Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a, #N/A, #NULL!, NaN) with the lines of this text file, matched exactly against whole cells. Matching cells, and empty or whitespace-only ones, are captured as no value. An empty file keeps only empty cells as no value
-      --mapping <FILE>       Opt-in mapping file (TOML): mint row IRIs from key columns, strip configured prefixes from text values (as raw:normalizedValue), and map selected columns to predicates and linked resources in a separate mapped graph. Raw capture stays complete. See https://ekgf.org/triplify/mapping/
-      --checksum <CHECKSUM>  End the output with the SHA-256 of all its preceding bytes, in the run's provenance graph: a final gzip member for .gz output, final lines otherwise. Verify with `head -c <checksumByteCount> FILE | sha256sum` [default: trailer] [possible values: trailer, none]
-  -v, --verbose...           Increase logging verbosity
-  -q, --quiet...             Decrease logging verbosity
-  -h, --help                 Print help
-  -V, --version              Print version
+  -o, --output <OUTPUT>            Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout
+      --canonical                  Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in memory)
+      --profile                    Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
+      --no-header                  CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet, Avro and ORC always use their schema
+      --null-markers <FILE>        Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a, #N/A, #NULL!, NaN) with the lines of this text file, matched exactly against whole cells. Matching cells, and empty or whitespace-only ones, are captured as no value. An empty file keeps only empty cells as no value
+      --mapping <FILE>             Opt-in mapping file (TOML): mint row IRIs from key columns, strip configured prefixes from text values (as raw:normalizedValue), and map selected columns to predicates and linked resources in a separate mapped graph. Raw capture stays complete. See https://ekgf.org/triplify/mapping/
+      --skip-known <MANIFEST>      Skip every source whose content SHA-256 is listed in this manifest (local file or s3://bucket/key): one lowercase hex SHA-256 per line; blank lines and lines starting with # are ignored, anything else fails the run. A partitioned dataset is matched by its dataset digest. Local files are still read once to fingerprint them; S3 objects with a full-object SHA-256 are skipped without reading
+      --write-manifest <MANIFEST>  After a run in which every source succeeded, write the manifest (local file, replaced atomically, or s3://bucket/key): the --skip-known digests plus those of every source captured. Give the same file as --skip-known to keep one growing manifest. A failed run writes nothing
+      --checksum <CHECKSUM>        End the output with the SHA-256 of all its preceding bytes, in the run's provenance graph: a final gzip member for .gz output, final lines otherwise. Verify with `head -c <checksumByteCount> FILE | sha256sum` [default: trailer] [possible values: trailer, none]
+  -v, --verbose...                 Increase logging verbosity
+  -q, --quiet...                   Decrease logging verbosity
+  -h, --help                       Print help
+  -V, --version                    Print version
 ```
 
 ## Inputs
@@ -128,6 +130,41 @@ IAM permissions:
   `s3:GetObjectVersion`, `s3:GetObjectTagging` and `s3:GetObjectVersionTagging`
   for the full metadata;
 - writing needs `s3:PutObject` and `s3:AbortMultipartUpload`.
+
+## Skipping sources already captured
+
+For daily dumps where most files do not change, a manifest of content
+digests lets a re-run skip what an earlier run already triplified.
+
+```sh
+triplify ./dumps/2026-12-18 -o raw-2026-12-18.nq.gz \
+  --skip-known known.txt --write-manifest known.txt
+```
+
+- **Format:** UTF-8 text, one lowercase hex SHA-256 per line. Blank lines and
+  lines starting with `#` are ignored. Any other line fails the run at
+  startup, naming the line number. A missing `--skip-known` file is an
+  error: create an empty file, or leave the flag out, for the first run.
+- **`--skip-known <MANIFEST>`** skips every source whose content SHA-256 is
+  listed. A skipped source gets no graph and is not a failure; it is logged
+  at info level (`-v`). The output then holds only the run's provenance
+  graph plus the graphs of new or changed sources.
+- **`--write-manifest <MANIFEST>`** writes, after the run, the
+  `--skip-known` digests plus the digest of every source captured. It is
+  written only if every source succeeded, the same rule as publishing an S3
+  output, so a digest is never recorded for data that no output holds. A
+  local file is replaced atomically (temporary file and rename); an S3
+  object is published only when its upload completes. Give the same path to
+  both flags to keep one growing manifest.
+- **Partitioned datasets** are matched by their dataset digest (over every
+  part's path and content), so a dataset is skipped only if no part was
+  added, removed or changed.
+- **What still gets read:** local files are read once to compute their
+  SHA-256, so skipping saves the parsing and the output, not that read. S3
+  objects with a full-object SHA-256 checksum are skipped from a `HEAD`
+  request alone, without reading their content. Other S3 objects are read
+  once to hash them.
+- Both manifests can be local files or `s3://bucket/key` objects.
 
 ## Canonical output
 

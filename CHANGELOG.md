@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+### Features
+
+- **Skip sources already captured (`--skip-known <MANIFEST>`,
+  `--write-manifest <MANIFEST>`).** A manifest lists content SHA-256 digests,
+  one lowercase hex digest per line (`#` comments and blank lines allowed,
+  anything else fails with its line number). Listed sources are skipped,
+  logged and counted in `Summary::known`; partitioned datasets match by
+  dataset digest. `--write-manifest` atomically writes the known digests plus
+  those of every captured source, only when every source succeeded. Either
+  can be a local file or an S3 object. S3 objects with a full-object
+  SHA-256 are skipped without reading their content.
+
 ## 0.3.2 (2026-12-17)
 ### Documentation
 
