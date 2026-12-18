@@ -137,7 +137,10 @@ async fn read_file(
             let part = PartInput::new(source.clone(), None);
             read_parts(source.kind(), vec![part], emitter, store).await
         },
-        (SourceKind::PgDump, Origin::Local { path, .. }) => {
+        (
+            SourceKind::PgDump,
+            Origin::Local { path, .. } | Origin::Member { path, .. },
+        ) => {
             let file = tokio::fs::File::open(path).await?;
             pg_dump::read(file, emitter).await
         },
@@ -146,7 +149,10 @@ async fn read_file(
             let body = Verified::new(body, source.digest());
             pg_dump::read(body, emitter).await
         },
-        (SourceKind::MysqlDump, Origin::Local { path, .. }) => {
+        (
+            SourceKind::MysqlDump,
+            Origin::Local { path, .. } | Origin::Member { path, .. },
+        ) => {
             let file = tokio::fs::File::open(path).await?;
             mysql_dump::read(file, emitter).await
         },
@@ -158,7 +164,10 @@ async fn read_file(
         (SourceKind::Sql, _) => {
             anyhow::bail!("{}: not a recognised SQL dump", source.display())
         },
-        (SourceKind::Orc, Origin::Local { path, .. }) => {
+        (
+            SourceKind::Orc,
+            Origin::Local { path, .. } | Origin::Member { path, .. },
+        ) => {
             let file = std::fs::File::open(path)
                 .with_context(|| format!("cannot open {}", path.display()))?;
             orc::read(file, emitter).await
@@ -171,7 +180,10 @@ async fn read_file(
             );
             orc::read(ranges, emitter).await
         },
-        (SourceKind::Avro, Origin::Local { path, .. }) => {
+        (
+            SourceKind::Avro,
+            Origin::Local { path, .. } | Origin::Member { path, .. },
+        ) => {
             let file = std::fs::File::open(path)
                 .with_context(|| format!("cannot open {}", path.display()))?;
             avro::read(std::io::BufReader::new(file), emitter).await
@@ -184,7 +196,7 @@ async fn read_file(
         },
         (
             SourceKind::Xlsx | SourceKind::Xls | SourceKind::Ods,
-            Origin::Local { path, .. },
+            Origin::Local { path, .. } | Origin::Member { path, .. },
         ) => {
             spreadsheet::read(spreadsheet::Input::Path(path.clone()), emitter)
                 .await
@@ -231,7 +243,7 @@ impl PartInput {
         store: &S3Store,
     ) -> anyhow::Result<Box<dyn AsyncRead + Unpin + Send>> {
         Ok(match self.source.origin() {
-            Origin::Local { path, .. } => {
+            Origin::Local { path, .. } | Origin::Member { path, .. } => {
                 Box::new(tokio::fs::File::open(path).await.with_context(
                     || format!("cannot open {}", path.display()),
                 )?)

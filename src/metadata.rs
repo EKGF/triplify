@@ -118,6 +118,7 @@ impl DelimitedSource {
             digest,
             location: Some(&self.location),
             name: Some(&self.name),
+            title: None,
             modified: None,
             git_blob: Some(&git_blob),
         }

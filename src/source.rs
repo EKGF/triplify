@@ -123,6 +123,13 @@ pub enum Origin {
         url:  S3Url,
         meta: Box<S3ObjectMeta>,
     },
+    /// A member of a zip or tar archive, extracted to a run-scoped temporary
+    /// file for reading. The temporary path is never described.
+    Member {
+        /// The extracted temporary file, read like a local file.
+        path:   PathBuf,
+        member: Box<crate::archive::ArchiveMember>,
+    },
 }
 
 #[cfg(feature = "standalone")]
@@ -161,6 +168,9 @@ impl Input {
             },
             Candidate::Dataset(d) => {
                 Self::Dataset(PartitionedDataset::open(d, store).await?)
+            },
+            Candidate::Archive(a) => {
+                anyhow::bail!("{a}: an archive is opened member by member")
             },
         })
     }
@@ -240,10 +250,15 @@ impl Fingerprint {
             }
             self.observe(&buf[..n]);
         }
-        Ok((
+        Ok(self.finish())
+    }
+
+    /// The SHA-256 and git blob id of everything observed.
+    pub(crate) fn finish(self) -> (ContentDigest, String) {
+        (
             ContentDigest::new(self.sha256.finalize().into()),
             hex::encode(self.blob.finalize()),
-        ))
+        )
     }
 }
 
@@ -310,6 +325,25 @@ impl Source {
         })
     }
 
+    /// A source that is a member of an archive, already extracted and
+    /// fingerprinted.
+    pub(crate) fn member(
+        path: PathBuf,
+        member: crate::archive::ArchiveMember,
+        kind: SourceKind,
+        size: u64,
+        digest: ContentDigest,
+        git_blob: String,
+    ) -> Self {
+        Self {
+            origin: Origin::Member { path, member: Box::new(member) },
+            kind,
+            size,
+            digest,
+            git_blob: Some(git_blob),
+        }
+    }
+
     pub fn origin(&self) -> &Origin { &self.origin }
 
     pub fn kind(&self) -> SourceKind { self.kind }
@@ -325,6 +359,9 @@ impl Source {
                 path.file_name().map(|n| n.to_string_lossy().into_owned())
             },
             Origin::S3 { url, .. } => Some(url.file_name().to_owned()),
+            Origin::Member { member, .. } => {
+                Some(member.path().file_name().to_owned())
+            },
         }
     }
 
@@ -333,12 +370,17 @@ impl Source {
         match &self.origin {
             Origin::Local { path, .. } => path.display().to_string(),
             Origin::S3 { url, .. } => url.to_string(),
+            Origin::Member { member, .. } => member.to_string(),
         }
     }
 
     /// Emit the `raw:File` / `dcat:Distribution` description of this file,
     /// as the whole source or as one part of a partitioned dataset.
     pub fn describe(&self, iris: &impl FileIris, out: &mut GraphEmitter) {
+        if let Origin::Member { member, .. } = &self.origin {
+            self.describe_member(member, iris, out);
+            return;
+        }
         let (name, location, modified) = match &self.origin {
             Origin::Local { path, modified, .. } => {
                 (
@@ -354,6 +396,7 @@ impl Source {
                     meta.last_modified,
                 )
             },
+            Origin::Member { .. } => unreachable!("described above"),
         };
         let location = location.and_then(|iri| NamedNode::new(iri).ok());
         let s: Node = Arc::new(iris.file());
@@ -363,6 +406,7 @@ impl Source {
             digest: self.digest,
             location: location.as_ref(),
             name: name.as_deref(),
+            title: None,
             modified,
             git_blob: self.git_blob.as_deref(),
         }
@@ -375,7 +419,33 @@ impl Source {
             },
             Origin::Local { git: None, .. } => {},
             Origin::S3 { url, meta } => describe_s3(&s, url, meta, iris, out),
+            Origin::Member { .. } => {},
         }
+    }
+
+    /// A member of an archive: a file with no location of its own, titled
+    /// by its path in the archive and part of the archive, which is
+    /// described alongside.
+    fn describe_member(
+        &self,
+        member: &crate::archive::ArchiveMember,
+        iris: &impl FileIris,
+        out: &mut GraphEmitter,
+    ) {
+        let s: Node = Arc::new(iris.file());
+        FileDescription {
+            kind:     self.kind,
+            size:     self.size,
+            digest:   self.digest,
+            location: None,
+            name:     Some(member.path().file_name()),
+            title:    Some(member.path().as_str()),
+            modified: None,
+            git_blob: self.git_blob.as_deref(),
+        }
+        .emit(&s, iris, out);
+        let archive = member.archive().describe(out);
+        out.quad(s, dcterms::IS_PART_OF, archive);
     }
 }
 
@@ -386,6 +456,8 @@ pub(crate) struct FileDescription<'a> {
     pub(crate) digest:   ContentDigest,
     pub(crate) location: Option<&'a NamedNode>,
     pub(crate) name:     Option<&'a str>,
+    /// The `dcterms:title`, when it is not the file name.
+    pub(crate) title:    Option<&'a str>,
     pub(crate) modified: Option<chrono::DateTime<chrono::Utc>>,
     pub(crate) git_blob: Option<&'a str>,
 }
@@ -408,10 +480,12 @@ impl FileDescription<'_> {
                 raw::FILE_NAME,
                 Literal::new_simple_literal(name),
             );
+        }
+        if let Some(title) = self.title.or(self.name) {
             out.quad(
                 s.clone(),
                 dcterms::TITLE,
-                Literal::new_simple_literal(name),
+                Literal::new_simple_literal(title),
             );
         }
         if let Some(iri) = self.location {
@@ -463,7 +537,7 @@ impl FileDescription<'_> {
 
 #[cfg(feature = "standalone")]
 /// The S3 object's own metadata, as S3 reported it.
-fn describe_s3(
+pub(crate) fn describe_s3(
     s: &Node,
     url: &S3Url,
     m: &S3ObjectMeta,

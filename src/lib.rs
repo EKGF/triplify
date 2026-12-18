@@ -1,6 +1,8 @@
 //! Triplify: capture any tabular data as raw RDF first, map later.
 
 #[cfg(feature = "standalone")]
+pub mod archive;
+#[cfg(feature = "standalone")]
 pub mod checksum;
 pub mod emit;
 #[cfg(feature = "standalone")]
