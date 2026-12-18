@@ -8,6 +8,8 @@ pub mod encode;
 pub mod formula;
 #[cfg(feature = "standalone")]
 pub mod git;
+#[cfg(feature = "standalone")]
+pub mod gsp;
 pub mod iri;
 pub mod lexical;
 #[cfg(feature = "standalone")]
