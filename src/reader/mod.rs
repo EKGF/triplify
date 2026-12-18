@@ -182,7 +182,10 @@ async fn read_file(
         (SourceKind::Sql, _) => {
             anyhow::bail!("{}: not a recognised SQL dump", source.display())
         },
-        (SourceKind::Orc, Origin::Local { path, .. }) => {
+        (
+            SourceKind::Orc,
+            Origin::Local { path, .. } | Origin::Member { path, .. },
+        ) => {
             let file = std::fs::File::open(path)
                 .with_context(|| format!("cannot open {}", path.display()))?;
             orc::read(file, emitter).await
@@ -195,7 +198,10 @@ async fn read_file(
             );
             orc::read(ranges, emitter).await
         },
-        (SourceKind::Avro, Origin::Local { path, .. }) => {
+        (
+            SourceKind::Avro,
+            Origin::Local { path, .. } | Origin::Member { path, .. },
+        ) => {
             let file = std::fs::File::open(path)
                 .with_context(|| format!("cannot open {}", path.display()))?;
             avro::read(std::io::BufReader::new(file), emitter).await
@@ -208,7 +214,7 @@ async fn read_file(
         },
         (
             SourceKind::Xlsx | SourceKind::Xls | SourceKind::Ods,
-            Origin::Local { path, .. },
+            Origin::Local { path, .. } | Origin::Member { path, .. },
         ) => {
             spreadsheet::read(spreadsheet::Input::Path(path.clone()), emitter)
                 .await
@@ -550,7 +556,7 @@ async fn open_stream(
 ) -> anyhow::Result<Box<dyn AsyncRead + Unpin + Send>> {
     let raw: Box<dyn AsyncRead + Unpin + Send> =
         match source.origin() {
-            Origin::Local { path, .. } => {
+            Origin::Local { path, .. } | Origin::Member { path, .. } => {
                 Box::new(tokio::fs::File::open(path).await.with_context(
                     || format!("cannot open {}", path.display()),
                 )?)

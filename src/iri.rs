@@ -28,6 +28,9 @@
 //! source/<sha256>/part/<p>/checksum
 //! source/<sha256>/part/<p>/s3/<kind>/<percent-encoded key>
 //! source/<sha256>/part/<p>/partition/<l>        l ≥ 1
+//! archive/<sha256>                              a zip or tar holding sources
+//! archive/<sha256>/checksum
+//! archive/<sha256>/s3/<kind>/<percent-encoded key>
 //! agent/triplify/<semver>
 //! source/<sha256>/mapped                        with --mapping
 //! mapping/<source>/table/<id>/sheet/<name>/key/<key>
@@ -230,6 +233,23 @@ pub trait FileIris {
 }
 
 impl FileIris for SourceIris {
+    fn file_name(&self) -> &ResourceName { &self.name }
+}
+
+/// Mints the IRIs of a zip or tar archive whose members are sources,
+/// from the SHA-256 of the archive's stored bytes.
+#[derive(Debug, Clone)]
+pub struct ArchiveIris {
+    name: ResourceName,
+}
+
+impl ArchiveIris {
+    pub fn new(digest: ContentDigest) -> Self {
+        Self { name: ResourceName(format!("archive/{digest}")) }
+    }
+}
+
+impl FileIris for ArchiveIris {
     fn file_name(&self) -> &ResourceName { &self.name }
 }
 

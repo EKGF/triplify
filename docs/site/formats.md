@@ -100,6 +100,30 @@ Parquet, Avro, ORC and workbooks are read with random access, so compressed
 copies of them, such as `book.xlsx.gz`, are not sources. Their own formats
 compress internally.
 
+## Archives
+
+Zip (`.zip`), tar (`.tar`) and gzip-compressed tar (`.tar.gz`, `.tgz`)
+archives, local or on S3, are opened and every member of a supported format
+is captured as its own source, exactly like the same file on disk: same
+reader, same named graph, same deduplication by content. Directories,
+`__MACOSX/` entries, `._name` resource forks, `~$name` lock files and
+unsupported members (`notes.txt`, nested archives) are skipped. Zip64 and
+deflate are supported.
+
+A member is described as a file with its own size, media type and SHA-256,
+`raw:fileName` set to its name and `dcterms:title` to its path in the
+archive. It has no `dcat:downloadURL` of its own; instead it is
+`dcterms:isPartOf` the archive, which is described in the same graph as a
+`dcat:Distribution` with `dcat:packageFormat` (`application/zip` or
+`application/x-tar`), `dcat:compressFormat` `application/gzip` for
+`.tar.gz`, its size, SHA-256, file name and location. The archive's IRI is
+minted from the SHA-256 of its stored bytes.
+
+Members are extracted to a temporary directory that is removed after the
+run; that path never appears in the output. S3 archives are downloaded to
+it first. A corrupt archive, a member path that is absolute or contains
+`..`, or an encrypted zip member fails the whole archive, naming it.
+
 ## Detection and codecs
 
 `.sql` files that are not `pg_dump`, `mysqldump` or `mariadb-dump` output,

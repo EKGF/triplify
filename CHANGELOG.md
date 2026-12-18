@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+### Features
+
+- **Archive inputs.** Members of `.zip`, `.tar` and `.tar.gz`/`.tgz`
+  archives, local or on S3, are captured like local files, one source per
+  supported member. Each member is `dcterms:isPartOf` its archive, which is
+  described with `dcat:packageFormat`, `dcat:compressFormat`, size,
+  SHA-256 and location; temporary extraction paths never appear in the
+  output. Corrupt archives, unsafe member paths and encrypted members fail
+  the archive.
+
 
 ### Features
 

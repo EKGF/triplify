@@ -10,7 +10,7 @@ use {
         mapping::Mapping,
         null::NullMarkers,
         s3::S3Store,
-        source::Input,
+        source::{Input, Source},
         temporal::XsdLexical,
         vocab::{dcat, prov, rdf, xsd},
         walk::{Candidate, Walker},
@@ -58,6 +58,22 @@ struct Produced {
     graph:  NamedNode,
     /// The mapped graph, when a mapping produced triples for this source.
     mapped: Option<NamedNode>,
+}
+
+/// One unit of work: a walker candidate, or a member of an archive that
+/// was already opened and extracted.
+enum Task {
+    Candidate(Candidate),
+    Member(Box<Source>),
+}
+
+impl std::fmt::Display for Task {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Candidate(c) => write!(f, "{c}"),
+            Self::Member(s) => f.write_str(&s.display()),
+        }
+    }
 }
 
 enum Outcome {
@@ -154,15 +170,25 @@ impl Triplify {
                 Arc::clone(&self.store),
                 Arc::clone(&unlisted),
             ));
+        // Archives are extracted here, in a directory removed after the run;
+        // each archive's members are removed once they are captured.
+        let scratch = tempfile::TempDir::with_prefix("triplify-")?;
+        let broken = AtomicU64::new(0);
         let outcomes: Vec<Outcome> = candidates
-            .map(|c| self.triplify(c, tx.clone(), Arc::clone(&seen)))
+            .map(|c| self.expand(c, scratch.path(), &broken))
+            .buffer_unordered(self.concurrency)
+            .flat_map(futures::stream::iter)
+            .map(|t| self.triplify(t, tx.clone(), Arc::clone(&seen)))
             .buffer_unordered(self.concurrency)
             .collect()
             .await;
+        drop(scratch);
 
-        // A root that could not be listed is a failure, like a failed source.
+        // A root that could not be listed, or an archive that could not be
+        // opened, is a failure, like a failed source.
         let mut summary = Summary {
-            failed: unlisted.load(Ordering::Relaxed),
+            failed: unlisted.load(Ordering::Relaxed) +
+                broken.load(Ordering::Relaxed),
             ..Summary::default()
         };
         let mut produced = Vec::new();
@@ -197,9 +223,34 @@ impl Triplify {
         Ok(summary)
     }
 
-    async fn triplify(
+    /// Turn an archive into its members; pass anything else through.
+    async fn expand(
         &self,
         candidate: Candidate,
+        scratch: &std::path::Path,
+        broken: &AtomicU64,
+    ) -> Vec<Task> {
+        let Candidate::Archive(archive) = candidate else {
+            return vec![Task::Candidate(candidate)];
+        };
+        match archive.open(&self.store, scratch).await {
+            Ok(members) => {
+                members
+                    .into_iter()
+                    .map(|m| Task::Member(Box::new(m)))
+                    .collect()
+            },
+            Err(e) => {
+                warn!("{e:#}");
+                broken.fetch_add(1, Ordering::Relaxed);
+                Vec::new()
+            },
+        }
+    }
+
+    async fn triplify(
+        &self,
+        candidate: Task,
         tx: QuadSender,
         seen: Arc<Mutex<HashSet<ContentDigest>>>,
     ) -> Outcome {
@@ -219,11 +270,14 @@ impl Triplify {
 
     async fn triplify_inner(
         &self,
-        candidate: Candidate,
+        task: Task,
         tx: QuadSender,
         seen: Arc<Mutex<HashSet<ContentDigest>>>,
     ) -> anyhow::Result<Option<Produced>> {
-        let source = Input::open(candidate, &self.store).await?;
+        let source = match task {
+            Task::Candidate(c) => Input::open(c, &self.store).await?,
+            Task::Member(s) => Input::File(*s),
+        };
         let fresh = seen
             .lock()
             .map_err(|_| anyhow::anyhow!("poisoned"))?
