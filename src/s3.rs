@@ -99,7 +99,7 @@ pub struct S3ObjectMeta {
     pub endpoint:                 Option<String>,
     pub version_id:               Option<String>,
     pub e_tag:                    Option<String>,
-    pub last_modified:            Option<chrono::DateTime<chrono::Utc>>,
+    pub last_modified:            Option<jiff::Timestamp>,
     pub content_type:             Option<String>,
     pub content_encoding:         Option<String>,
     pub content_language:         Option<String>,
@@ -117,7 +117,7 @@ pub struct S3ObjectMeta {
     pub checksum_sha256:          Option<String>,
     pub parts_count:              Option<u32>,
     pub object_lock_mode:         Option<String>,
-    pub object_lock_retain_until: Option<chrono::DateTime<chrono::Utc>>,
+    pub object_lock_retain_until: Option<jiff::Timestamp>,
     pub object_lock_legal_hold:   Option<bool>,
     pub replication_status:       Option<String>,
     pub expiration:               Option<String>,
@@ -139,10 +139,8 @@ impl S3ObjectMeta {
     }
 }
 
-fn utc(
-    t: &aws_smithy_types::DateTime,
-) -> Option<chrono::DateTime<chrono::Utc>> {
-    chrono::DateTime::from_timestamp(t.secs(), t.subsec_nanos())
+fn utc(t: &aws_smithy_types::DateTime) -> Option<jiff::Timestamp> {
+    jiff::Timestamp::new(t.secs(), i32::try_from(t.subsec_nanos()).ok()?).ok()
 }
 
 /// A lazily configured S3 client, shared by every S3 source and output.
