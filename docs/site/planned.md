@@ -1,6 +1,6 @@
 ---
 title: "Planned features"
-description: "Features planned for triplify: more source formats, nested data, formula translation and typed value copies."
+description: "Features planned for triplify: more source formats and formula translation."
 permalink: /planned/
 nav_order: 9
 grapharch:
@@ -13,13 +13,11 @@ These are plans, not current features.
 
 ## Source formats
 
-- **JSON Lines**, for NoSQL and API dumps. This first needs a raw model for
-  nested records.
+- **JSON Lines**, for NoSQL and API dumps, on the nested value model.
 - **Direct JDBC/ODBC table dumps.** Full table scans only, no views.
 
 ## Modelling
 
-- **Nested values** (lists, structs, maps) as raw structure instead of text.
 - **Formula translation.** Compile column formulas into SHACL rules and
   constraints.
 

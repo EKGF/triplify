@@ -111,8 +111,8 @@ a part therefore gives a new source.
     without stays a zone-less `xsd:dateTime`;
   - strings become `xsd:string`, and binary becomes `xsd:hexBinary`;
   - a Parquet null is an explicit source null, so it becomes a `raw:NullValue`;
-  - nested lists, structs and maps are captured as their display text
-    (`[x, y]`) until the raw model supports nesting.
+  - lists, structs and maps keep their structure as
+    [nested values](#nested-values).
 - **Avro and ORC keep their schema too.** An Avro object container file is one
   `raw:AvroFile`, an ORC file one `raw:OrcFile`, each with one view whose
   columns are the schema's top-level fields. Values map as for Parquet:
@@ -132,7 +132,7 @@ a part therefore gives a new source.
   | `local-timestamp-*` | `timestamp` | zone-less `xsd:dateTime` |
   | `null` (a union's null branch) | null | `raw:NullValue` |
   | other unions | `uniontype` | the selected branch's value, typed as above |
-  | `array`, `map`, `record` | `list`, `map`, `struct` | display text, until the raw model supports nesting |
+  | `array`, `map`, `record` | `list`, `map`, `struct` | [nested values](#nested-values) |
 
   Avro `duration` is captured as display text.
 - **Empty text and null markers are no value.** See
@@ -404,6 +404,27 @@ case for a filled-down formula, the column itself gets that `raw:formulaR1C1`.
 The column is then a derivation rule (`total = qty × price`) rather than a list
 of numbers.
 
+## Nested values
+
+A Parquet, Avro or ORC list, struct or map is a composite value: a
+`raw:ListValue`, `raw:StructValue` or `raw:MapValue` without a
+`raw:literalValue`. Its members are ordinary values, each typed by its own
+source type, possibly composite themselves:
+
+```turtle
+<value> a raw:ListValue ; raw:valueOf <row> ; raw:forColumn <scores> .
+<value/member/0> a raw:Value ; raw:isMemberOf <value> ; raw:memberIndex 0 ;
+    raw:literalValue 1 ; raw:valueOf <row> ; raw:forColumn <scores> .
+```
+
+- **Lists** order their members by `raw:memberIndex`, from 0.
+- **Structs** name their members by `raw:memberKey`, the field name.
+- **Maps** key their members by `raw:memberKey`, the key as a typed literal.
+- Every member shares its composite's `raw:valueOf` row and `raw:forColumn`
+  column, so one pattern finds every value of a column, nested or not.
+- An empty list or map is a composite without members, which is content; a
+  null list is a `raw:NullValue`.
+
 ## Identifiers
 
 Every resource has a canonical *name*. Its IRI is the name-based UUIDv8 with
@@ -430,6 +451,8 @@ Integers are decimal with no leading zeros.
 | column (1-based) | `source/<sha256>/view/<v>/column/<c>` |
 | row (0-based) | `source/<sha256>/view/<v>/row/<r>` |
 | value | `source/<sha256>/view/<v>/row/<r>/column/<c>` |
+| list member (0-based) | `<value>/member/<i>` |
+| struct field or map entry | `<value>/key/<form-urlencoded key>` |
 | part file (1-based) | `source/<sha256>/part/<p>` |
 | its checksum | `source/<sha256>/part/<p>/checksum` |
 | its Hive partition (1-based depth) | `source/<sha256>/part/<p>/partition/<l>` |

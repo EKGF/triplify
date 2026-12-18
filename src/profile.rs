@@ -110,7 +110,10 @@ impl Reading {
             CellValue::Duration(_) |
             CellValue::Time(_) |
             CellValue::Binary(_) |
-            CellValue::Null { .. } => {},
+            CellValue::Null { .. } |
+            CellValue::List(_) |
+            CellValue::Struct(_) |
+            CellValue::Map(_) => {},
         }
         r
     }

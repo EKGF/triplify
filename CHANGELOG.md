@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- **Nested values keep their structure.** Parquet, Avro and ORC lists,
+  structs and maps are `raw:ListValue`, `raw:StructValue` and `raw:MapValue`
+  composites whose members (`raw:isMemberOf`, with `raw:memberIndex` or
+  `raw:memberKey`) keep their own types, instead of display text.
+
 ## 0.3.2 (2026-12-17)
 ### Documentation
 

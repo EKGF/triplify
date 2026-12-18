@@ -42,7 +42,7 @@ when the source itself states it:
   the formula.
 - **Parquet, Avro and ORC** keep the types their schemas define, including
   decimals, dates, times and timestamps (instants in UTC). Nested records,
-  lists and maps are captured as display text for now.
+  lists and maps keep their structure as nested values.
 - **SQL dumps** type each value by its column's `CREATE TABLE` type and record
   that type verbatim as `raw:sourceType`. A value the type cannot represent,
   such as `infinity` or a zero date, stays text.
