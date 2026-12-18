@@ -1,11 +1,15 @@
-//! Which text cells mean "no value".
+//! Which cells mean "no value".
 //!
-//! In tabular dumps an empty field almost always means NULL, whether or not
-//! it was quoted, and so do conventional markers such as `NULL` or `\N`.
-//! Such a cell is captured as absent: it produces no `raw:Value` at all,
-//! exactly like an empty CSV field. A null stated by the format itself (a
-//! Parquet null, a spreadsheet error) is not text and stays a
-//! `raw:NullValue`.
+//! In data dumps a null, an empty field and a conventional marker such as
+//! `NULL` or `\N` almost always mean the same: there is no value, whether
+//! the format can state a null (JSON `null`, a Parquet or SQL null) or not
+//! (CSV). By default every one of them is captured as absent: it produces no
+//! `raw:Value` and no `raw:NullValue`, exactly like an empty CSV field. A
+//! spreadsheet error such as `#DIV/0!` is not missing data but a failed
+//! calculation, and stays a `raw:NullValue` with its error text.
+//!
+//! `--keep-nulls` switches this off: empty text and markers are kept as
+//! text, and a format's nulls are `raw:NullValue`s.
 
 use std::{collections::HashSet, path::Path, sync::Arc};
 
@@ -16,10 +20,14 @@ const BUILT_IN: &[&str] = &[
     "NULL", "null", "Null", "\\N", "N/A", "n/a", "#N/A", "#NULL!", "NaN",
 ];
 
-/// The exact, whole-cell texts that are captured as absent. Empty and
-/// whitespace-only text always is.
+/// The exact, whole-cell texts that are captured as absent, besides empty
+/// and whitespace-only text and a format's nulls; or, with
+/// [`NullMarkers::keep_all`], nothing at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NullMarkers(Arc<HashSet<Box<str>>>);
+pub struct NullMarkers {
+    markers: Arc<HashSet<Box<str>>>,
+    keep:    bool,
+}
 
 impl Default for NullMarkers {
     fn default() -> Self { Self::new(BUILT_IN.iter().copied()) }
@@ -27,9 +35,10 @@ impl Default for NullMarkers {
 
 impl NullMarkers {
     pub fn new<'a>(markers: impl IntoIterator<Item = &'a str>) -> Self {
-        Self(Arc::new(
-            markers.into_iter().map(Box::from).collect(),
-        ))
+        Self {
+            markers: Arc::new(markers.into_iter().map(Box::from).collect()),
+            keep:    false,
+        }
     }
 
     /// Only empty and whitespace-only text.
@@ -53,9 +62,25 @@ impl NullMarkers {
         )
     }
 
+    /// Keep everything: empty text and markers stay text, and a format's
+    /// nulls are `raw:NullValue`s (`--keep-nulls`).
+    pub fn keep_all() -> Self { Self { markers: Arc::default(), keep: true } }
+
     /// Whether `text` is captured as no value.
     pub fn is_absent(&self, text: &str) -> bool {
-        text.trim().is_empty() || self.0.contains(text)
+        !self.keep && (text.trim().is_empty() || self.markers.contains(text))
+    }
+
+    /// Whether `cell` is captured as no value: null-looking text, or a null
+    /// the format states (no source text). A spreadsheet error, which
+    /// carries its text, is a value.
+    pub fn drops(&self, cell: &crate::emit::CellValue) -> bool {
+        use crate::emit::CellValue;
+        match cell {
+            CellValue::Text(t) => self.is_absent(t),
+            CellValue::Null { source_text: None } => !self.keep,
+            _ => false,
+        }
     }
 }
 

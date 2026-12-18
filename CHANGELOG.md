@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changes
+
+- **Nulls are absent by default.** A format's nulls (JSON `null`, Parquet,
+  Avro, ORC and SQL nulls) and null members of nested values now produce no
+  value, like empty text and null markers: producers use `null`, `"NULL"`
+  and `""` interchangeably. `--keep-nulls` captures them instead: empty text
+  and markers as text, format nulls as `raw:NullValue`. Spreadsheet error
+  cells stay `raw:NullValue`s with their error text, and `--profile` still
+  counts every null in `raw:nullCount`.
+
 ## 0.3.4 (2026-12-18)
 ### Features
 

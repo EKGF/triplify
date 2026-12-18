@@ -482,8 +482,10 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
                 RowNumber(row - first)
             },
         };
-        // Empty text and null markers are no value; a formula still is one.
+        // Nulls, empty text and null markers are no value (counted by a
+        // profile); a formula cell still is one.
         if formula.is_none() && self.view.is_absent(&cell) {
+            self.view.note_absent(column);
             return Ok(());
         }
         if self.current_row.map(|(r, _)| r) != Some(row) {

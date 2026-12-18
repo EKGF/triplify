@@ -69,7 +69,7 @@ async fn orc_values_keep_schema_types() {
     assert_eq!(typed(raw::ROW), 3);
     assert_eq!(
         typed(raw::NULL_VALUE),
-        1,
+        0,
         "`name` is null in row 2"
     );
     // `tags` (a list) and `address` (a struct) are composite in every row;

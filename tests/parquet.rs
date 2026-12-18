@@ -123,7 +123,8 @@ async fn parquet_values_keep_schema_types() {
     assert_eq!(typed(rdf::TYPE, raw::ROW), 3);
     // 7 × 3 cells, one of them an explicit Parquet null.
     assert_eq!(typed(rdf::TYPE, raw::VALUE), 20);
-    assert_eq!(typed(rdf::TYPE, raw::NULL_VALUE), 1);
+    // Nulls are absent by default (--keep-nulls captures them).
+    assert_eq!(typed(rdf::TYPE, raw::NULL_VALUE), 0);
 
     let headers: Vec<String> = literals(&ds, rdfs::LABEL)
         .into_iter()

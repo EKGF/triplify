@@ -64,11 +64,17 @@ struct Cli {
 
     /// Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a,
     /// #N/A, #NULL!, NaN) with the lines of this text file, matched
-    /// exactly against whole cells. Matching cells, and empty or
-    /// whitespace-only ones, are captured as no value. An empty file keeps
-    /// only empty cells as no value.
-    #[arg(long, value_name = "FILE")]
+    /// exactly against whole cells. Matching cells, empty or
+    /// whitespace-only ones and a format's nulls are captured as no value.
+    /// An empty file keeps only empty cells and nulls as no value.
+    #[arg(long, value_name = "FILE", conflicts_with = "keep_nulls")]
     null_markers: Option<std::path::PathBuf>,
+
+    /// Capture nulls instead of leaving them out: empty text and null
+    /// markers stay text values, and a format's nulls (JSON null, Parquet,
+    /// Avro, ORC and SQL nulls) are raw:NullValue.
+    #[arg(long)]
+    keep_nulls: bool,
 
     /// The character encoding of CSV/TSV files without a byte-order mark,
     /// such as windows-1252 or latin1 (default utf-8). Text invalid in the
@@ -177,9 +183,10 @@ async fn main() -> anyhow::Result<()> {
         .with_target(false)
         .init();
     let output = cli.output()?;
-    let nulls = match &cli.null_markers {
-        Some(path) => NullMarkers::from_file(path)?,
-        None => NullMarkers::default(),
+    let nulls = match (&cli.null_markers, cli.keep_nulls) {
+        (_, true) => NullMarkers::keep_all(),
+        (Some(path), false) => NullMarkers::from_file(path)?,
+        (None, false) => NullMarkers::default(),
     };
     let mapping = cli.mapping.as_deref().map(Mapping::from_file).transpose()?;
     let known = match &cli.skip_known {

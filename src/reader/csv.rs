@@ -159,9 +159,6 @@ impl Cursor {
                 }
             }
             for (col, field) in record.iter().enumerate() {
-                if field.is_empty() {
-                    continue;
-                }
                 // Decoded text is valid UTF-8, and the delimiter and quote
                 // are ASCII, so every field is too.
                 let text = std::str::from_utf8(field)?.to_owned();

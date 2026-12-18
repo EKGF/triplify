@@ -62,12 +62,13 @@ each format's types to XSD datatypes.
 
 ## Nulls and empty values
 
-- An empty cell or field, empty or whitespace-only text, and a
-  [null marker](output-model.md#empty-text-and-null-markers) such as `NULL`
-  or `\N` produce no value at all.
-- A null that the format itself states becomes a `raw:NullValue`: a Parquet,
-  Avro or ORC null, a JSON `null`, a SQL dump's `NULL` or `\N`, or a spreadsheet error cell
-  such as `#N/A`.
+By default every kind of null produces no value at all: an empty cell or
+field, empty or whitespace-only text, a
+[null marker](output-model.md#nulls-empty-text-and-null-markers) such as `NULL`
+or `\N`, and a null the format itself states (a Parquet, Avro or ORC null, a
+JSON `null`, a SQL dump's `NULL` or `\N`). A spreadsheet error cell such as
+`#DIV/0!` is a failed calculation, not missing data: it is a `raw:NullValue`
+with its error text. `--keep-nulls` captures nulls instead.
 
 ## Detection and codecs
 

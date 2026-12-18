@@ -122,7 +122,8 @@ async fn lists_structs_and_maps_keep_their_structure() {
     // each with 2 inner lists.
     assert_eq!(typed(&ds, raw::LIST_VALUE), 2 + 3 + 3 * 2);
     assert_eq!(typed(&ds, raw::MAP_VALUE), 3);
-    assert_eq!(typed(&ds, raw::NULL_VALUE), 1);
+    // Nulls are absent by default (--keep-nulls captures them).
+    assert_eq!(typed(&ds, raw::NULL_VALUE), 0);
     // Map keys are typed literals, and an entry keeps its value's type.
     assert_eq!(sorted(&ds, raw::MEMBER_KEY), [
         "colour^^string",
