@@ -4,9 +4,10 @@
 //! format's schema defines. A null is an explicit source null and becomes a
 //! `raw:NullValue`.
 //!
-//! A union value is its selected branch's value. Nested types (lists,
-//! structs, maps), intervals and durations are captured as their Arrow
-//! display text until the raw model supports nesting.
+//! A union value is its selected branch's value. Lists, structs and maps
+//! are composite values (`raw:ListValue`, `raw:StructValue`,
+//! `raw:MapValue`) whose members keep their own types; intervals and
+//! durations are captured as their Arrow display text.
 
 use {
     super::TableBuilder,
@@ -364,8 +365,41 @@ impl Column {
                     a.as_primitive::<Decimal256Type>().value_as_string(i),
                 )
             },
+            DataType::List(_) => Self::list(a.as_list::<i32>().value(i))?,
+            DataType::LargeList(_) => Self::list(a.as_list::<i64>().value(i))?,
+            DataType::FixedSizeList(..) => {
+                Self::list(a.as_fixed_size_list().value(i))?
+            },
+            DataType::Struct(fields) => {
+                let s = a.as_struct();
+                let mut members = Vec::with_capacity(fields.len());
+                for (child, field) in s.columns().iter().zip(fields) {
+                    let value = Self::new(child, field)?.cell(i)?;
+                    members.push((field.name().clone(), value));
+                }
+                CellValue::Struct(members)
+            },
+            DataType::Map(..) => {
+                let entries = a.as_map().value(i);
+                let keys = Self::nested(entries.column(0))?;
+                let values = Self::nested(entries.column(1))?;
+                let mut members = Vec::with_capacity(entries.len());
+                for j in 0..entries.len() {
+                    members.push((keys.cell(j)?, values.cell(j)?));
+                }
+                CellValue::Map(members)
+            },
             _ => CellValue::Text(self.display(i)?),
         })
+    }
+
+    /// A list's items as a `raw:ListValue`, in order.
+    fn list(items: ArrayRef) -> anyhow::Result<CellValue> {
+        let column = Self::nested(&items)?;
+        (0..items.len())
+            .map(|j| column.cell(j))
+            .collect::<anyhow::Result<_>>()
+            .map(CellValue::List)
     }
 
     fn display(&self, i: usize) -> anyhow::Result<String> {

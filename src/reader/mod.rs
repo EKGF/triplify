@@ -544,6 +544,9 @@ impl CellValue {
             Self::Null { source_text } => {
                 source_text.clone().unwrap_or_default()
             },
+            // Header rows come from CSV and workbooks, whose cells are
+            // never composite.
+            Self::List(_) | Self::Struct(_) | Self::Map(_) => String::new(),
         }
     }
 }

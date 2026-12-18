@@ -302,6 +302,30 @@ impl ViewIris {
     pub fn value(&self, r: RowNumber, c: ColumnNumber) -> NamedNode {
         self.rows.iri_with2(r.0, "/column/", u64::from(c.0))
     }
+
+    /// The name of a value, under which its members are named; its IRI is
+    /// [`Self::value`].
+    pub fn value_name(&self, r: RowNumber, c: ColumnNumber) -> ValueName {
+        ValueName(self.name.child("row").child(r.0).child("column").child(c.0))
+    }
+}
+
+/// The name of a value or of a member of a composite value:
+/// `<value>/member/<index>` for a list member, `<value>/key/<key>` for a
+/// struct field or map entry (the key form-urlencoded).
+#[derive(Debug, Clone)]
+pub struct ValueName(ResourceName);
+
+impl ValueName {
+    pub fn iri(&self) -> NamedNode { self.0.iri() }
+
+    pub fn member_index(&self, index: usize) -> Self {
+        Self(self.0.child("member").child(index))
+    }
+
+    pub fn member_key(&self, key: &str) -> Self {
+        Self(self.0.child("key").child(encoded(key)))
+    }
 }
 
 fn encoded(text: &str) -> String {
@@ -396,6 +420,15 @@ impl Default for RunIri {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_name_is_the_name_of_its_value_iri() {
+        let view = SourceIris::new(ContentDigest([7; 32])).view(ViewNumber(1));
+        let (r, c) = (RowNumber(3), ColumnNumber(2));
+        assert_eq!(view.value_name(r, c).iri(), view.value(r, c));
+        let n = view.value_name(r, c);
+        assert_ne!(n.member_index(0).iri(), n.member_key("0").iri());
+    }
 
     #[test]
     fn rfc9562_appendix_b2_test_vector() {

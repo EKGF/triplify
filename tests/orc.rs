@@ -72,7 +72,11 @@ async fn orc_values_keep_schema_types() {
         1,
         "`name` is null in row 2"
     );
-    assert_eq!(typed(raw::VALUE), 14 * 3 - 1);
+    // `tags` (a list) and `address` (a struct) are composite in every row;
+    // their members, two tags and one city, are ordinary values.
+    assert_eq!(typed(raw::LIST_VALUE), 3);
+    assert_eq!(typed(raw::STRUCT_VALUE), 3);
+    assert_eq!(typed(raw::VALUE), 14 * 3 - 1 - 2 * 3 + 3 * 3);
 
     let headers: Vec<String> = literals(&ds, rdfs::LABEL)
         .into_iter()
@@ -103,7 +107,13 @@ async fn orc_values_keep_schema_types() {
     has("2025-11-18T09:30:00", xsd::DATE_TIME); // timestamp: wall clock
     has("2025-11-18T00:00:00Z", xsd::DATE_TIME); // with local time zone: UTC
     has("00FF", xsd::HEX_BINARY); // binary
-    // Nested values are display text until the raw model supports nesting.
-    has("[a, b]", xsd::STRING);
-    has("{city: Ghent}", xsd::STRING);
+    // Nested values keep their structure: members with their own types.
+    has("a", xsd::STRING);
+    has("b", xsd::STRING);
+    has("Ghent", xsd::STRING);
+    let keys: Vec<String> = literals(&ds, raw::MEMBER_KEY)
+        .into_iter()
+        .map(|(v, _)| v)
+        .collect();
+    assert_eq!(keys, ["city"]);
 }
