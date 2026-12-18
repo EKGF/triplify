@@ -9,6 +9,7 @@ use {
         mapping::{SourceMapping, ViewMapping},
         null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
+        row_digest::RowDigester,
         suggest::{ColumnSuggester, Suggestion},
         vocab::{prov, raw, rdf, rdfs, xsd},
     },
@@ -476,6 +477,7 @@ impl SourceEmitter {
             part: None,
             mapping,
             derived: HashSet::new(),
+            digester: RowDigester::default(),
         })
     }
 }
@@ -509,6 +511,8 @@ pub struct ViewEmitter<'a> {
     mapping:    Option<ViewMapping>,
     /// Mapped columns whose predicate already links to its raw column.
     derived:    HashSet<ColumnNumber>,
+    /// Computes `raw:rowDigest`, reusing its buffers.
+    digester:   RowDigester,
 }
 
 impl ViewEmitter<'_> {
@@ -783,6 +787,11 @@ impl ViewEmitter<'_> {
         if let Some(part) = &self.part {
             out.quad(row.clone(), raw::FROM_PART, part);
         }
+        out.quad(
+            row.clone(),
+            raw::ROW_DIGEST,
+            self.digester.digest(cells).literal(),
+        );
         if let Some((key, _)) = keyed {
             out.quad(
                 row,

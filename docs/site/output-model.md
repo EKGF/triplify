@@ -26,7 +26,7 @@ graphs; N-Triples writes their union.
 | the file | `raw:CsvFile`, `raw:TsvFile` or `raw:XlsxFile`, and always `raw:File`, `raw:Source`, `dcat:Distribution`, `prov:Entity` |
 | a worksheet or the CSV body | `raw:View` (`raw:viewNumber`, sheet name as `rdfs:label`) |
 | a column | `raw:Column` (`raw:columnNumber`, header text as `rdfs:label`) |
-| a data row | `raw:Row` (`raw:viewRowNumber`, 0-based) |
+| a data row | `raw:Row` (`raw:viewRowNumber`, 0-based, and `raw:rowDigest`; see [Row digests](#row-digests-and-changes)) |
 | a cell with a value | `raw:Value` (`raw:valueOf`, `raw:forColumn`, `raw:literalValue`) |
 | an empty cell, empty or whitespace-only text, or a [null marker](#empty-text-and-null-markers) | nothing |
 | an error cell (`#N/A`) | `raw:NullValue` with `raw:sourceText` |
@@ -403,6 +403,63 @@ When every formula in a column has the same relative form, which is the usual
 case for a filled-down formula, the column itself gets that `raw:formulaR1C1`.
 The column is then a derivation rule (`total = qty × price`) rather than a list
 of numbers.
+
+## Row digests and changes
+
+Every data row of every view carries `raw:rowDigest`: the SHA-256, as 64
+lowercase hex characters, of the row's captured values in a canonical form.
+It is computed over the literals triplify emits, not over the file's bytes,
+so quoting, line endings, header text and the order of rows do not change
+it, and the same content always gives the same digest. The form is defined by
+the [EKGF Raw Data Ontology](https://ekgf.org/ekg-ontologies/spec/main/ekg-raw/index.html)
+(version 1): the UTF-8 bytes of one line per value, in ascending column
+number,
+
+```text
+<column number> TAB <literal or null> LF
+```
+
+- the column number is decimal, without leading zeros;
+- the literal is the value's `raw:literalValue` in canonical N-Triples
+  syntax, with the datatype always written, also `xsd:string`:
+  `"Ann"^^<http://www.w3.org/2001/XMLSchema#string>`. `\b`, `\t`, `\n`,
+  `\f`, `\r`, `"` and `\\` are escaped with a backslash, other control
+  characters as `\u00XX` (uppercase hex);
+- a `raw:NullValue` is `null`;
+- empty cells, empty text and null markers are not values and add nothing.
+
+Triplify does not compare captures. Comparison happens in the store: load the
+captures of two versions of a file as named graphs, and with a
+[key rule](../mapping/#keyed-rows) the same row has the same IRI in both. Each
+capture is identified by its source graph, which the run graph states is a
+`dcat:Dataset` that `prov:wasGeneratedBy` the run. Replace `<urn:old>` and `<urn:new>` with
+the two graph IRIs:
+
+```sparql
+PREFIX raw: <https://ekgf.org/ontology/raw#>
+SELECT ?change ?key ?row WHERE {
+  {
+    GRAPH <urn:new> { ?row raw:rowKey ?key }
+    FILTER NOT EXISTS { GRAPH <urn:old> { ?row raw:rowKey ?key } }
+    BIND ("added" AS ?change)
+  } UNION {
+    GRAPH <urn:old> { ?row raw:rowKey ?key }
+    FILTER NOT EXISTS { GRAPH <urn:new> { ?row raw:rowKey ?key } }
+    BIND ("removed" AS ?change)
+  } UNION {
+    GRAPH <urn:old> { ?row raw:rowKey ?key ; raw:rowDigest ?before }
+    GRAPH <urn:new> { ?row raw:rowKey ?key ; raw:rowDigest ?after }
+    FILTER (?before != ?after)
+    BIND ("changed" AS ?change)
+  }
+}
+ORDER BY ?key
+```
+
+The graph IRIs are constants because a variable bound outside the `UNION`
+is not visible inside a branch's `FILTER NOT EXISTS`. Rows without a key
+have positional IRIs that differ between versions, so their digests show
+which content is unchanged but not which row changed.
 
 ## Identifiers
 

@@ -20,6 +20,7 @@ pub mod partition;
 pub mod profile;
 #[cfg(feature = "standalone")]
 pub mod reader;
+pub mod row_digest;
 #[cfg(feature = "standalone")]
 pub mod s3;
 pub mod source;
