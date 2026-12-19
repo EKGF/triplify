@@ -17,7 +17,7 @@ use {
         },
     },
     tokio::sync::mpsc,
-    tracing::{debug, error, warn},
+    tracing::{debug, error},
 };
 
 /// A source worth triplifying.
@@ -236,8 +236,11 @@ impl Walker {
                 use ignore::WalkState::{Continue, Quit, Skip};
                 let entry = match entry {
                     Ok(e) => e,
+                    // A path that does not exist or cannot be read: its
+                    // data would be missing from the output.
                     Err(e) => {
-                        warn!("{e}");
+                        error!("{e}");
+                        failed.fetch_add(1, Ordering::Relaxed);
                         return Continue;
                     },
                 };
