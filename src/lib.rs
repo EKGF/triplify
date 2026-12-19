@@ -32,6 +32,8 @@ pub mod row_digest;
 #[cfg(feature = "standalone")]
 pub mod s3;
 pub mod source;
+#[cfg(feature = "standalone")]
+pub mod structural;
 pub mod suggest;
 pub mod temporal;
 #[cfg(feature = "standalone")]

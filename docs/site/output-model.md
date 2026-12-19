@@ -168,7 +168,7 @@ shortened):
 ```turtle
 <urn:uuid:a4bc…> a raw:Row ;
     raw:isRowInView <urn:uuid:d0af…> ;
-    raw:viewRowNumber 0 .
+    raw:viewRowNumber "0"^^xsd:integer .
 <urn:uuid:1ae9…> a raw:Value ;
     raw:valueOf <urn:uuid:a4bc…> ;
     raw:forColumn <urn:uuid:906c…> ;
