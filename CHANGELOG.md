@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **A missing input path fails the run.** A path that does not exist, or a
+  directory that cannot be read, only logged a warning and the run exited 0.
+  It is now an error: the run exits 1 and an S3 or store output is not
+  published.
+
 ## 0.3.5 (2026-12-18)
 ### Features
 
