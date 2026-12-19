@@ -173,11 +173,9 @@ async fn record_elements_become_views() {
         "{values:?}"
     );
     // `<empty/>` is empty text: no value.
-    assert!(
-        ds.iter().any(|q| {
-            q.predicate == rdf::TYPE && q.object == raw::FILE.into()
-        })
-    );
+    assert!(ds.iter().any(|q| {
+        q.predicate == rdf::TYPE && q.object == raw::XML_FILE.into()
+    }));
 }
 
 #[tokio::test]

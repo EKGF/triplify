@@ -26,9 +26,9 @@ every supported file; a directory that Spark or Hive wrote as one table is a
 | Apache ORC | `.orc` | `raw:OrcFile` | file | the schema's types |
 | PostgreSQL dump (`pg_dump`, plain SQL) | `.sql` | `raw:PostgresDumpFile` | table | the `CREATE TABLE` types |
 | MySQL / MariaDB dump (`mysqldump`, `mariadb-dump`) | `.sql` | `raw:MysqlDumpFile` | table | the `CREATE TABLE` types |
-| JSON | `.json` | `raw:File` | file | JSON's types |
-| JSON Lines | `.jsonl`, `.ndjson` | `raw:File` | file | JSON's types |
-| XML | `.xml` | `raw:File` | record element | text |
+| JSON | `.json` | `raw:JsonFile` | file | JSON's types |
+| JSON Lines | `.jsonl`, `.ndjson` | `raw:JsonLinesFile` | file | JSON's types |
+| XML | `.xml` | `raw:XmlFile` | record element | text |
 | Partitioned dataset of Parquet, CSV or TSV parts | a directory | `raw:PartitionedDataset` | dataset | as its part format |
 
 All of them work from local files and from S3 objects or prefixes.

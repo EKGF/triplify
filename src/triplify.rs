@@ -5,7 +5,8 @@ use {
         checksum::TrailerIris,
         dialect::CsvOptions,
         emit::{GraphEmitter, Header, QuadSender, SourceEmitter},
-        iri::{ContentDigest, RunIri, SourceIris},
+        git::GitMetadataKeys,
+        iri::{ActivityIri, ContentDigest, RunIri, SourceIris},
         location::Location,
         manifest::DigestManifest,
         mapping::Mapping,
@@ -56,6 +57,7 @@ pub struct Triplify {
     mapping:     Option<Mapping>,
     known:       Arc<DigestManifest>,
     manifest:    Option<Location>,
+    activity:    Option<ActivityIri>,
 }
 
 /// The graphs triplified from one source.
@@ -110,6 +112,7 @@ impl Triplify {
             mapping: None,
             known: Arc::new(DigestManifest::default()),
             manifest: None,
+            activity: None,
         }
     }
 
@@ -155,6 +158,20 @@ impl Triplify {
         self
     }
 
+    /// Describe the run as part of the caller's `prov:Activity`
+    /// (`--activity`) instead of minting one.
+    pub fn with_activity(mut self, activity: Option<ActivityIri>) -> Self {
+        self.activity = activity;
+        self
+    }
+
+    /// The S3 user metadata keys that state an object's git origin
+    /// (`--git-metadata`).
+    pub fn with_git_metadata(mut self, keys: GitMetadataKeys) -> Self {
+        self.store = Arc::new(S3Store::default().with_git_metadata(keys));
+        self
+    }
+
     pub fn with_profile(mut self, profile: bool) -> Self {
         self.profile = profile;
         self
@@ -162,7 +179,10 @@ impl Triplify {
 
     pub async fn run(self) -> anyhow::Result<Summary> {
         let started = jiff::Timestamp::now();
-        let run = RunIri::new();
+        let run = match self.activity.clone() {
+            Some(activity) => RunIri::within(activity),
+            None => RunIri::new(),
+        };
         // producers -> [encoder pool] -> writer; bounded for backpressure.
         let (to_writer, rx) = flume::bounded(self.concurrency * 4);
         let (verdict, verdict_rx) = tokio::sync::oneshot::channel();
@@ -376,12 +396,16 @@ impl Triplify {
             Literal::new_typed_literal(t.xsd_lexical(), xsd::DATE_TIME)
         };
         out.quad(a.clone(), rdf::TYPE, prov::ACTIVITY.into_owned());
-        out.quad(a.clone(), prov::STARTED_AT_TIME, time(started));
-        out.quad(
-            a.clone(),
-            prov::ENDED_AT_TIME,
-            time(jiff::Timestamp::now()),
-        );
+        // The caller's activity has its own start and end, which are not
+        // triplify's: an activity has at most one of each.
+        if self.activity.is_none() {
+            out.quad(a.clone(), prov::STARTED_AT_TIME, time(started));
+            out.quad(
+                a.clone(),
+                prov::ENDED_AT_TIME,
+                time(jiff::Timestamp::now()),
+            );
+        }
         out.quad(
             a.clone(),
             prov::WAS_ASSOCIATED_WITH,

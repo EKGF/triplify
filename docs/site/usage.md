@@ -24,24 +24,28 @@ Arguments:
   [PATHS]...  Files, directories (walked, honouring .gitignore), S3 objects (s3://bucket/key) or S3 prefixes (s3://bucket/prefix/) [default: .]
 
 Options:
-  -o, --output <OUTPUT>            Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout. An http:// or https:// URL is an RDF store's dataset endpoint: the output is POSTed to it as N-Quads (Graph Store Protocol) once the run succeeded. Credentials: user:password@ in the URL, or a bearer token in TRIPLIFY_GSP_TOKEN
-      --gsp-graph <IRI>            With a store output: POST N-Triples into this one named graph (?graph=IRI, graphs merged) instead of N-Quads
-      --gsp-stream                 With a store output: POST while the run writes (no temporary file). A failed run then aborts the request, and a store that does not load a request atomically may keep part of it
-      --canonical                  Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in memory)
-      --profile                    Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
-      --no-header                  CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet, Avro and ORC always use their schema
-      --null-markers <FILE>        Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a, #N/A, #NULL!, NaN) with the lines of this text file, matched exactly against whole cells. Matching cells, empty or whitespace-only ones and a format's nulls are captured as no value. An empty file keeps only empty cells and nulls as no value
-      --keep-nulls                 Capture nulls instead of leaving them out: empty text and null markers stay text values, and a format's nulls (JSON null, Parquet, Avro, ORC and SQL nulls) are raw:NullValue
-      --encoding <LABEL>           The character encoding of CSV/TSV files without a byte-order mark, such as windows-1252 or latin1 (default utf-8). Text invalid in the encoding fails the source
-      --delimiter <CHAR>           The delimiter of CSV files: one character, or `tab`. By default it is read from each file (`,` `;` tab `|`); TSV files are tab-delimited
-      --mapping <FILE>             Opt-in mapping file (TOML): mint row IRIs from key columns, strip configured prefixes from text values (as raw:normalizedValue), and map selected columns to predicates and linked resources in a separate mapped graph. Raw capture stays complete. See https://ekgf.org/triplify/mapping/
-      --skip-known <MANIFEST>      Skip every source whose content SHA-256 is listed in this manifest (local file or s3://bucket/key): one lowercase hex SHA-256 per line; blank lines and lines starting with # are ignored, anything else fails the run. A partitioned dataset is matched by its dataset digest. Local files are still read once to fingerprint them; S3 objects with a full-object SHA-256 are skipped without reading
-      --write-manifest <MANIFEST>  After a run in which every source succeeded, write the manifest (local file, replaced atomically, or s3://bucket/key): the --skip-known digests plus those of every source captured. Give the same file as --skip-known to keep one growing manifest. A failed run writes nothing
-      --checksum <CHECKSUM>        End the output with the SHA-256 of all its preceding bytes, in the run's provenance graph: a final gzip member for .gz output, final lines otherwise. Verify with `head -c <checksumByteCount> FILE | sha256sum`. Defaults to trailer, or to none for a store output, which cannot have one [possible values: trailer, none]
-  -v, --verbose...                 Increase logging verbosity
-  -q, --quiet...                   Decrease logging verbosity
-  -h, --help                       Print help
-  -V, --version                    Print version
+  -o, --output <OUTPUT>              Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout. An http:// or https:// URL is an RDF store's dataset endpoint: the output is POSTed to it as N-Quads (Graph Store Protocol) once the run succeeded. Credentials: user:password@ in the URL, or a bearer token in TRIPLIFY_GSP_TOKEN
+      --gsp-graph <IRI>              With a store output: POST N-Triples into this one named graph (?graph=IRI, graphs merged) instead of N-Quads
+      --gsp-stream                   With a store output: POST while the run writes (no temporary file). A failed run then aborts the request, and a store that does not load a request atomically may keep part of it
+      --canonical                    Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in memory)
+      --profile                      Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
+      --no-header                    CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet, Avro and ORC always use their schema
+      --null-markers <FILE>          Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a, #N/A, #NULL!, NaN) with the lines of this text file, matched exactly against whole cells. Matching cells, empty or whitespace-only ones and a format's nulls are captured as no value. An empty file keeps only empty cells and nulls as no value
+      --keep-nulls                   Capture nulls instead of leaving them out: empty text and null markers stay text values, and a format's nulls (JSON null, Parquet, Avro, ORC and SQL nulls) are raw:NullValue
+      --encoding <LABEL>             The character encoding of CSV/TSV files without a byte-order mark, such as windows-1252 or latin1 (default utf-8). Text invalid in the encoding fails the source
+      --delimiter <CHAR>             The delimiter of CSV files: one character, or `tab`. By default it is read from each file (`,` `;` tab `|`); TSV files are tab-delimited
+      --mapping <FILE>               Opt-in mapping file (TOML): mint row IRIs from key columns, strip configured prefixes from text values (as raw:normalizedValue), and map selected columns to predicates and linked resources in a separate mapped graph. Raw capture stays complete. See https://ekgf.org/triplify/mapping/
+      --all-columns                  Map every column to a predicate in the mapped graph, not only those a --mapping file lists, named after its header in lowerCamelCase (`Data Point Name` becomes dataPointName). A column without a usable header, or whose name an earlier column has, is named by its position (column7). Needs --predicate-namespace, or a --mapping file with a namespace
+      --predicate-namespace <IRI>    The namespace of the predicates --all-columns names, ending with / or #. Defaults to the --mapping file's
+      --git-metadata <KEY=PROPERTY>  The S3 user metadata key that states a git origin property of an object: gitRepository, gitCommit, gitPath or gitModified (true or false). Repeatable. By default git-repository, git-commit and git-path state the first three
+      --activity <IRI>               Describe the run as part of this prov:Activity of the caller, instead of minting one. Its start and end times are left to the caller
+      --skip-known <MANIFEST>        Skip every source whose content SHA-256 is listed in this manifest (local file or s3://bucket/key): one lowercase hex SHA-256 per line; blank lines and lines starting with # are ignored, anything else fails the run. A partitioned dataset is matched by its dataset digest. Local files are still read once to fingerprint them; S3 objects with a full-object SHA-256 are skipped without reading
+      --write-manifest <MANIFEST>    After a run in which every source succeeded, write the manifest (local file, replaced atomically, or s3://bucket/key): the --skip-known digests plus those of every source captured. Give the same file as --skip-known to keep one growing manifest. A failed run writes nothing
+      --checksum <CHECKSUM>          End the output with the SHA-256 of all its preceding bytes, in the run's provenance graph: a final gzip member for .gz output, final lines otherwise. Verify with `head -c <checksumByteCount> FILE | sha256sum`. Defaults to trailer, or to none for a store output, which cannot have one [possible values: trailer, none]
+  -v, --verbose...                   Increase logging verbosity
+  -q, --quiet...                     Decrease logging verbosity
+  -h, --help                         Print help
+  -V, --version                      Print version
 ```
 
 ## Inputs
@@ -273,7 +277,9 @@ triplify ./dumps --profile -o raw.nq.gz
 `--mapping crm.toml` applies an opt-in [mapping file](../mapping/): row IRIs
 from key columns, configured prefixes stripped into `raw:normalizedValue`, and
 selected columns as predicates and linked resources in a separate mapped
-graph. Without it, nothing is mapped.
+graph. `--all-columns` maps [every column](../mapping/#every-column) to a
+predicate named after its header, with or without a mapping file. Without
+either, nothing is mapped.
 
 ## Logging and exit status
 

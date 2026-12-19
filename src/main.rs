@@ -1,14 +1,17 @@
 use {
+    anyhow::Context as _,
     clap::Parser,
     triplify::{
         Triplify,
         checksum::ChecksumMode,
         dialect::{CsvOptions, Delimiter, TextEncoding},
         emit::Header,
+        git::{GitMetadataKeys, GitMetadataRule},
         gsp::{BearerToken, GspDelivery, GspGraph, GspTarget},
+        iri::ActivityIri,
         location::Location,
         manifest::DigestManifest,
-        mapping::Mapping,
+        mapping::{Mapping, Namespace},
         null::NullMarkers,
         s3::S3Store,
         writer::{Destination, Output},
@@ -95,6 +98,32 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     mapping: Option<std::path::PathBuf>,
 
+    /// Map every column to a predicate in the mapped graph, not only those a
+    /// --mapping file lists, named after its header in lowerCamelCase
+    /// (`Data Point Name` becomes dataPointName). A column without a usable
+    /// header, or whose name an earlier column has, is named by its
+    /// position (column7). Needs --predicate-namespace, or a --mapping file
+    /// with a namespace.
+    #[arg(long)]
+    all_columns: bool,
+
+    /// The namespace of the predicates --all-columns names, ending with /
+    /// or #. Defaults to the --mapping file's.
+    #[arg(long, value_name = "IRI", requires = "all_columns")]
+    predicate_namespace: Option<Namespace>,
+
+    /// The S3 user metadata key that states a git origin property of an
+    /// object: gitRepository, gitCommit, gitPath or gitModified (true or
+    /// false). Repeatable. By default git-repository, git-commit and
+    /// git-path state the first three.
+    #[arg(long, value_name = "KEY=PROPERTY")]
+    git_metadata: Vec<GitMetadataRule>,
+
+    /// Describe the run as part of this prov:Activity of the caller, instead
+    /// of minting one. Its start and end times are left to the caller.
+    #[arg(long, value_name = "IRI")]
+    activity: Option<ActivityIri>,
+
     /// Skip every source whose content SHA-256 is listed in this manifest
     /// (local file or s3://bucket/key): one lowercase hex SHA-256 per line;
     /// blank lines and lines starting with # are ignored, anything else
@@ -125,6 +154,33 @@ struct Cli {
 }
 
 impl Cli {
+    /// The mapping `--mapping` and `--all-columns` describe.
+    fn mapping(&self) -> anyhow::Result<Option<Mapping>> {
+        let file = self
+            .mapping
+            .as_deref()
+            .map(Mapping::from_file)
+            .transpose()?;
+        if !self.all_columns {
+            return Ok(file);
+        }
+        let ns = self.predicate_namespace.clone();
+        Ok(Some(match (file, ns) {
+            (None, Some(ns)) => Mapping::all_columns(ns),
+            (Some(file), ns) => {
+                file.with_all_columns(ns).context(
+                    "--all-columns: give --predicate-namespace <IRI>",
+                )?
+            },
+            (None, None) => {
+                anyhow::bail!(
+                    "--all-columns needs --predicate-namespace <IRI>, or a \
+                     --mapping file with a namespace"
+                )
+            },
+        }))
+    }
+
     /// The output `-o` and the store options describe.
     fn output(&self) -> anyhow::Result<Output> {
         let store_options = self.gsp_graph.is_some() || self.gsp_stream;
@@ -188,7 +244,7 @@ async fn main() -> anyhow::Result<()> {
         (Some(path), false) => NullMarkers::from_file(path)?,
         (None, false) => NullMarkers::default(),
     };
-    let mapping = cli.mapping.as_deref().map(Mapping::from_file).transpose()?;
+    let mapping = cli.mapping()?;
     let known = match &cli.skip_known {
         Some(location) => {
             DigestManifest::load(location, &S3Store::default()).await?
@@ -200,6 +256,8 @@ async fn main() -> anyhow::Result<()> {
         .with_manifest_output(cli.write_manifest)
         .with_profile(cli.profile)
         .with_mapping(mapping)
+        .with_activity(cli.activity)
+        .with_git_metadata(GitMetadataKeys::from_iter(cli.git_metadata))
         .with_null_markers(nulls)
         .with_csv_options(CsvOptions {
             encoding:  cli.encoding,

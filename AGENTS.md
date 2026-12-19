@@ -5,9 +5,9 @@
 Capture, never map. Readers report physical structure (views, columns, rows,
 cells) and the source's own value types. Never infer datatypes from text,
 never pick key columns, and never rename anything. Mapping happens later, in
-SPARQL and SHACL. The one exception is the opt-in `--mapping` file
-(`src/mapping.rs`): keys, prefixes and predicates the user configured
-explicitly, added beside the raw capture, never instead of it.
+SPARQL and SHACL. The one exception is the opt-in mapping (`src/mapping.rs`):
+keys, prefixes and predicates the user configured explicitly in a `--mapping`
+file, and the predicates `--all-columns` names after the headers, added beside the raw capture, never instead of it.
 
 ## Architecture
 

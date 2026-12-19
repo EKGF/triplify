@@ -396,6 +396,20 @@ impl MappingIris {
     }
 }
 
+/// The IRI of the caller's own `prov:Activity` (`--activity`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityIri(NamedNode);
+
+impl std::str::FromStr for ActivityIri {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        NamedNode::new(s)
+            .map(Self)
+            .map_err(|e| format!("activity {s:?} is not an IRI: {e}"))
+    }
+}
+
 /// One run of triplify (a `prov:Activity`), identified by a UUIDv7.
 #[derive(Debug, Clone)]
 pub struct RunIri {
@@ -414,6 +428,12 @@ impl RunIri {
             output:   urn(uuid_v8_sha256(id, "output")),
             checksum: urn(uuid_v8_sha256(id, "output-checksum")),
         }
+    }
+
+    /// A run that is part of the caller's activity: that activity is the
+    /// run's node. The run still has its own graph and output.
+    pub fn within(activity: ActivityIri) -> Self {
+        Self { node: activity.0, ..Self::new() }
     }
 
     /// The output file of the run, as a `dcat:Distribution`.

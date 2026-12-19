@@ -4,7 +4,7 @@ use {
     crate::iri::ColumnNumber,
     oxrdf::NamedNode,
     serde::Deserialize,
-    std::fmt,
+    std::{collections::HashSet, fmt},
 };
 
 /// Declares a non-empty string newtype that deserializes with validation.
@@ -131,6 +131,14 @@ impl TryFrom<String> for Namespace {
     }
 }
 
+impl std::str::FromStr for Namespace {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s.to_owned())
+    }
+}
+
 impl Namespace {
     pub fn predicate(&self, local: &PredicateName) -> NamedNode {
         NamedNode::new_unchecked(format!("{}{}", self.0, local.0))
@@ -188,6 +196,19 @@ impl PredicateName {
             }
         }
         Self::try_from(out).ok()
+    }
+
+    /// The name of a column whose header gives none, or one that is taken:
+    /// `column7`, with `_` appended while that is taken too.
+    pub fn of_position(
+        column: ColumnNumber,
+        taken: &HashSet<PredicateName>,
+    ) -> Self {
+        let mut name = Self(format!("column{}", column.0).into());
+        while taken.contains(&name) {
+            name = Self(format!("{name}_").into());
+        }
+        name
     }
 
     pub fn as_str(&self) -> &str { &self.0 }

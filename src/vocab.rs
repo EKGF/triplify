@@ -26,6 +26,8 @@ pub mod raw {
         VIEW_ROW_NUMBER = "viewRowNumber", FILE_NAME = "fileName",
         CSV_FILE = "CsvFile", TSV_FILE = "TsvFile", PARQUET_FILE = "ParquetFile",
         AVRO_FILE = "AvroFile", ORC_FILE = "OrcFile",
+        JSON_FILE = "JsonFile", JSON_LINES_FILE = "JsonLinesFile",
+        XML_FILE = "XmlFile", PREDICATE = "predicate",
         POSTGRES_DUMP_FILE = "PostgresDumpFile",
         MYSQL_DUMP_FILE = "MysqlDumpFile", SOURCE_TYPE = "sourceType",
         VIEW_NUMBER = "viewNumber",

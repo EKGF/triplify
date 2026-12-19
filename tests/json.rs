@@ -159,11 +159,9 @@ async fn json_lines_keys_become_columns_in_order_of_first_appearance() {
             .count(),
         11
     );
-    assert!(
-        ds.iter().any(|q| {
-            q.predicate == rdf::TYPE && q.object == raw::FILE.into()
-        })
-    );
+    assert!(ds.iter().any(|q| {
+        q.predicate == rdf::TYPE && q.object == raw::JSON_LINES_FILE.into()
+    }));
 }
 
 #[tokio::test]
