@@ -139,13 +139,11 @@ impl SourceKind {
             Self::Orc => raw::ORC_FILE,
             Self::PgDump => raw::POSTGRES_DUMP_FILE,
             Self::MysqlDump => raw::MYSQL_DUMP_FILE,
+            Self::Json => raw::JSON_FILE,
+            Self::JsonLines => raw::JSON_LINES_FILE,
+            Self::Xml => raw::XML_FILE,
             // No raw: classes for these formats yet.
-            Self::Xls |
-            Self::Ods |
-            Self::Sql |
-            Self::Json |
-            Self::JsonLines |
-            Self::Xml => raw::FILE,
+            Self::Xls | Self::Ods | Self::Sql => raw::FILE,
         }
     }
 }
@@ -472,9 +470,7 @@ impl Source {
         .emit(&s, iris, out);
         match &self.origin {
             Origin::Local { git: Some(git), .. } => {
-                if let Some(blob) = &self.git_blob {
-                    git.describe(&s, blob, out);
-                }
+                git.describe(&s, self.git_blob.as_deref(), out);
             },
             Origin::Local { git: None, .. } => {},
             Origin::S3 { url, meta } => describe_s3(&s, url, meta, iris, out),
@@ -616,6 +612,9 @@ pub(crate) fn describe_s3(
     out: &mut GraphEmitter,
 ) {
     out.quad(s.clone(), rdf::TYPE, raw::S3_OBJECT);
+    if let Some(git) = &m.git {
+        git.describe(s, None, out);
+    }
     let mut text = |p: NamedNodeRef<'static>, v: Option<&str>| {
         if let Some(v) = v {
             out.quad(s.clone(), p, Literal::new_simple_literal(v));

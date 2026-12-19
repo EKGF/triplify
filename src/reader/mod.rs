@@ -508,19 +508,25 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
         Ok(())
     }
 
+    /// Resolve the view's mapping rule, once its header is known.
+    fn resolve_mapping(&mut self) -> anyhow::Result<()> {
+        if !self.view.needs_mapping_resolved() {
+            return Ok(());
+        }
+        let headers = self
+            .header
+            .iter()
+            .map(|(c, h)| (ColumnNumber(*c), h.clone()))
+            .collect();
+        self.view.resolve_mapping(&headers)
+    }
+
     /// Emit the buffered row.
     fn flush_row(&mut self) -> anyhow::Result<()> {
         let Some((row, physical)) = self.current_row.take() else {
             return Ok(());
         };
-        if self.view.needs_mapping_resolved() {
-            let headers = self
-                .header
-                .iter()
-                .map(|(c, h)| (ColumnNumber(*c), h.clone()))
-                .collect();
-            self.view.resolve_mapping(&headers)?;
-        }
+        self.resolve_mapping()?;
         let cells = std::mem::take(&mut self.cells);
         {
             let refs: Vec<(ColumnNumber, &CellValue)> =
@@ -557,6 +563,10 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
     pub fn finish(mut self) -> anyhow::Result<()> {
         self.finish_header();
         self.flush_row()?;
+        // Columns without any row are mapped too.
+        if self.view.column_count() > 0 {
+            self.resolve_mapping()?;
+        }
         self.view.finish_mapping()?;
         self.view.finish_profiles();
         for (column, forms) in std::mem::take(&mut self.column_formulas) {

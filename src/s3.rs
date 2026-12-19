@@ -7,6 +7,7 @@
 //! addressing.
 
 use {
+    crate::git::{GitMetadataKeys, GitOrigin},
     anyhow::Context,
     aws_sdk_s3::{
         Client,
@@ -121,7 +122,10 @@ pub struct S3ObjectMeta {
     pub object_lock_legal_hold:   Option<bool>,
     pub replication_status:       Option<String>,
     pub expiration:               Option<String>,
+    /// User metadata, without the entries that became `git`.
     pub user_metadata:            Vec<(String, String)>,
+    /// The git origin the user metadata states.
+    pub git:                      Option<GitOrigin>,
     pub tags:                     Vec<(String, String)>,
 }
 
@@ -146,10 +150,17 @@ fn utc(t: &aws_smithy_types::DateTime) -> Option<jiff::Timestamp> {
 /// A lazily configured S3 client, shared by every S3 source and output.
 #[derive(Debug, Default)]
 pub struct S3Store {
-    client: OnceCell<(Client, Option<String>, Option<String>)>,
+    client:   OnceCell<(Client, Option<String>, Option<String>)>,
+    git_keys: GitMetadataKeys,
 }
 
 impl S3Store {
+    /// Read git origins from these user metadata keys.
+    pub fn with_git_metadata(mut self, keys: GitMetadataKeys) -> Self {
+        self.git_keys = keys;
+        self
+    }
+
     async fn client(
         &self,
     ) -> anyhow::Result<&(Client, Option<String>, Option<String>)> {
@@ -209,6 +220,13 @@ impl S3Store {
             .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
         user_metadata.sort();
+        let git = self.git_keys.take(&mut user_metadata).unwrap_or_else(|e| {
+            tracing::warn!(
+                "{url}: its metadata states no usable git origin ({e}); kept \
+                 as plain metadata"
+            );
+            None
+        });
         let tags = match client
             .get_object_tagging()
             .bucket(url.bucket())
@@ -274,6 +292,7 @@ impl S3Store {
                 .map(|r| r.as_str().to_owned()),
             expiration: s(h.expiration()),
             user_metadata,
+            git,
             tags,
         })
     }

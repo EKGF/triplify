@@ -91,6 +91,8 @@ impl MappingFile {
         Ok(Mapping {
             iris:   MappingIris::new(self.source.as_str()),
             tables: tables.into(),
+            ns:     self.namespace,
+            every:  None,
         })
     }
 }

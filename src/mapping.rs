@@ -66,6 +66,11 @@ pub use {
 pub struct Mapping {
     iris:   MappingIris,
     tables: Arc<[Arc<TableRule>]>,
+    /// The file's own `namespace`.
+    ns:     Option<Namespace>,
+    /// Map the columns no rule maps too, to predicates in this namespace
+    /// (`--all-columns`).
+    every:  Option<Namespace>,
 }
 
 /// How to treat the views of one file.
@@ -93,7 +98,52 @@ struct ColumnRule {
     resource:  Option<Option<ResourceScope>>,
 }
 
+impl TableRule {
+    /// The rule of a view that no `[[table]]` applies to, when every column
+    /// is mapped anyway.
+    fn blank() -> Self {
+        Self {
+            id:      TableId::try_from("all-columns".to_owned())
+                .expect("not empty"),
+            file:    globset::Glob::new("*")
+                .expect("a valid glob")
+                .compile_matcher(),
+            sheet:   None,
+            key:     None,
+            strips:  Vec::new(),
+            columns: Vec::new(),
+            ns:      None,
+        }
+    }
+}
+
 impl Mapping {
+    /// Map every column, without a mapping file.
+    pub fn all_columns(namespace: Namespace) -> Self {
+        Self {
+            // Only key and resource rules mint from the source's identity.
+            iris:   MappingIris::new("all-columns"),
+            tables: Arc::from([]),
+            ns:     None,
+            every:  Some(namespace),
+        }
+    }
+
+    /// Map the columns this file has no rule for too, to predicates in
+    /// `namespace`, or else in the file's own.
+    pub fn with_all_columns(
+        mut self,
+        namespace: Option<Namespace>,
+    ) -> anyhow::Result<Self> {
+        let Some(ns) = namespace.or_else(|| self.ns.clone()) else {
+            anyhow::bail!(
+                "mapping every column needs a namespace for the predicates"
+            );
+        };
+        self.every = Some(ns);
+        Ok(self)
+    }
+
     pub fn from_file(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|e| {
             anyhow::anyhow!("cannot read mapping {}: {e}", path.display())
@@ -122,6 +172,7 @@ impl Mapping {
             iris: self.iris.clone(),
             display: Arc::from(display),
             tables,
+            every: self.every.clone(),
         }
     }
 }
@@ -133,11 +184,15 @@ pub struct SourceMapping {
     display: Arc<str>,
     /// Each rule, and whether a view matched it.
     tables:  Vec<(Arc<TableRule>, bool)>,
+    /// The namespace of every other column's predicate.
+    every:   Option<Namespace>,
 }
 
 impl SourceMapping {
-    /// Whether any rule matches this source.
-    pub fn is_empty(&self) -> bool { self.tables.is_empty() }
+    /// Whether nothing applies to this source.
+    pub fn is_empty(&self) -> bool {
+        self.tables.is_empty() && self.every.is_none()
+    }
 
     /// The rule for a view, if any. Two rules for one view are ambiguous.
     pub fn view(
@@ -161,9 +216,13 @@ impl SourceMapping {
             })
             .map(|(i, _)| i)
             .collect();
-        let i = match matching.as_slice() {
-            [] => return Ok(None),
-            [i] => *i,
+        let rule = match matching.as_slice() {
+            [] if self.every.is_none() => return Ok(None),
+            [] => Arc::new(TableRule::blank()),
+            [i] => {
+                self.tables[*i].1 = true;
+                Arc::clone(&self.tables[*i].0)
+            },
             many => {
                 let ids: Vec<String> = many
                     .iter()
@@ -175,8 +234,6 @@ impl SourceMapping {
                 );
             },
         };
-        self.tables[i].1 = true;
-        let rule = Arc::clone(&self.tables[i].0);
         let scope = match label {
             Some(l) => ViewScope::Sheet(Arc::from(l)),
             None => ViewScope::Number(number),
@@ -186,6 +243,7 @@ impl SourceMapping {
             place,
             iris: self.iris.clone(),
             scope,
+            every: self.every.clone(),
             columns: None,
             ledger: KeyLedger::default(),
             labelled: HashSet::new(),
@@ -255,6 +313,8 @@ struct Columns {
     key:    Option<(ColumnNumber, bool)>,
     strips: HashMap<ColumnNumber, PrefixSet>,
     mapped: BTreeMap<ColumnNumber, MappedColumn>,
+    /// The names of the predicates in `mapped`.
+    taken:  HashSet<PredicateName>,
 }
 
 /// Above this many distinct resources per view, `rdfs:label`s may be
@@ -268,6 +328,7 @@ pub struct ViewMapping {
     place:    Place,
     iris:     MappingIris,
     scope:    ViewScope,
+    every:    Option<Namespace>,
     columns:  Option<Columns>,
     ledger:   KeyLedger,
     labelled: HashSet<Node>,
@@ -383,8 +444,40 @@ impl ViewMapping {
                 c.0
             );
         }
-        self.columns = Some(Columns { key, strips, mapped });
+        let taken = names.into_keys().collect();
+        self.columns = Some(Columns { key, strips, mapped, taken });
         Ok(())
+    }
+
+    /// The predicate of a declared column, once resolved: the one its rule
+    /// gives it, or with `--all-columns` one named after its header. Call
+    /// it in column order: a name belongs to the first column that has it.
+    pub fn predicate(
+        &mut self,
+        column: ColumnNumber,
+        header: Option<&str>,
+    ) -> Option<Node> {
+        let columns = self
+            .columns
+            .as_mut()
+            .expect("resolve() runs before predicate()");
+        if let Some(mapped) = columns.mapped.get(&column) {
+            return Some(Arc::clone(&mapped.predicate));
+        }
+        let ns = self.every.as_ref()?;
+        let name = header
+            .and_then(PredicateName::from_header)
+            .filter(|n| !columns.taken.contains(n))
+            .unwrap_or_else(|| {
+                PredicateName::of_position(column, &columns.taken)
+            });
+        let predicate: Node = Arc::new(ns.predicate(&name));
+        columns.taken.insert(name);
+        columns.mapped.insert(column, MappedColumn {
+            predicate: Arc::clone(&predicate),
+            resource:  None,
+        });
+        Some(predicate)
     }
 
     fn columns(&self) -> &Columns {

@@ -402,3 +402,55 @@ async fn sql_objects_are_sources_only_when_their_header_is_a_dump() {
         q.predicate == rdf::TYPE && q.object == raw::MYSQL_DUMP_FILE.into()
     }));
 }
+
+#[tokio::test]
+async fn git_metadata_becomes_the_git_origin() {
+    if !enabled() {
+        return;
+    }
+    const COMMIT: &str = "7cb0e12ad31958cab0cac1994784b5ccd90c8d8b";
+    let s3 = client().await;
+    let bucket = fixture(&s3).await;
+    let put = |key: &str, body: &'static str, commit: &str| {
+        s3.put_object()
+            .bucket(&bucket)
+            .key(key)
+            .body(ByteStream::from_static(body.as_bytes()))
+            .metadata("git-repository", "https://example.org/data.git")
+            .metadata("git-commit", commit)
+            .metadata("git-path", "data/a.csv")
+            .metadata("team", "x")
+            .send()
+    };
+    put("git/a.csv", "a\n1\n", COMMIT).await.unwrap();
+    // Not a commit id: everything stays plain metadata.
+    put("git/b.csv", "b\n1\n", "main").await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("raw.nq");
+    let summary = Triplify::new(
+        [Location::S3(format!("s3://{bucket}/git/").parse().unwrap())],
+        Output::file(file.clone(), false).unwrap(),
+    )
+    .run()
+    .await
+    .unwrap();
+    assert_eq!((summary.sources, summary.failed), (2, 0));
+    let ds = load(&std::fs::read(&file).unwrap());
+    assert_eq!(strings(&ds, raw::GIT_COMMIT), [COMMIT]);
+    assert_eq!(strings(&ds, raw::GIT_PATH), ["data/a.csv"]);
+    assert_eq!(strings(&ds, raw::GIT_REPOSITORY), [
+        "https://example.org/data.git"
+    ]);
+    assert!(
+        strings(&ds, raw::GIT_MODIFIED).is_empty(),
+        "not compared"
+    );
+    assert_eq!(strings(&ds, raw::S3_ENTRY_KEY), [
+        "git-commit",
+        "git-path",
+        "git-repository",
+        "team",
+        "team"
+    ]);
+}

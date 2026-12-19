@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Features
+
+- **`--all-columns`** maps every column to a predicate, named after its header
+  in the namespace given with `--predicate-namespace` (or the mapping file's),
+  not only the columns a `--mapping` file lists.
+- **`raw:predicate`** links each mapped column to its predicate, with
+  `--mapping` and with `--all-columns`.
+- **Git origin of S3 objects.** The user metadata entries `git-repository`,
+  `git-commit` and `git-path` become `raw:gitRepository`, `raw:gitCommit` and
+  `raw:gitPath`. `--git-metadata KEY=PROPERTY` reads other keys.
+- **`--activity <IRI>`** describes the run as part of the caller's
+  `prov:Activity` instead of minting one.
+- JSON, JSON Lines and XML files are typed `raw:JsonFile`,
+  `raw:JsonLinesFile` and `raw:XmlFile`.
+
+### Changes
+
+- With `--mapping`, a file that has a header but no rows is checked against
+  its rules too: a column the rules name and the header lacks fails it.
+
 ### Fixes
 
 - **A missing input path fails the run.** A path that does not exist, or a

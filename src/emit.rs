@@ -632,7 +632,7 @@ impl ViewEmitter<'_> {
     /// The part file the following rows are read from (`raw:fromPart`).
     pub fn set_part(&mut self, part: Option<Node>) { self.part = part; }
 
-    fn column_count(&self) -> u32 { self.columns.len() as u32 }
+    pub(crate) fn column_count(&self) -> u32 { self.columns.len() as u32 }
 
     /// The node of a declared column.
     fn column_node(&self, column: ColumnNumber) -> Node {
@@ -681,6 +681,23 @@ impl ViewEmitter<'_> {
         );
         if let Some(h) = header.filter(|h| !h.is_empty()) {
             out.quad(col, rdfs::LABEL, Literal::new_simple_literal(h));
+        }
+        // A column found after the rules were resolved (a ragged row, a new
+        // JSON key); the others get theirs in `resolve_mapping`.
+        if self.mapping.as_ref().is_some_and(ViewMapping::is_resolved) {
+            self.column_predicate(number, header);
+        }
+    }
+
+    /// Link a column to the predicate it is mapped to, if any.
+    fn column_predicate(&mut self, column: ColumnNumber, header: Option<&str>) {
+        let predicate = self
+            .mapping
+            .as_mut()
+            .and_then(|m| m.predicate(column, header));
+        if let Some(predicate) = predicate {
+            let col = self.column_node(column);
+            self.out.quad(col, raw::PREDICATE, predicate);
         }
     }
 
@@ -848,10 +865,15 @@ impl ViewEmitter<'_> {
         &mut self,
         headers: &BTreeMap<ColumnNumber, String>,
     ) -> anyhow::Result<()> {
-        match &mut self.mapping {
-            Some(m) => m.resolve(headers),
-            None => Ok(()),
+        let Some(m) = &mut self.mapping else {
+            return Ok(())
+        };
+        m.resolve(headers)?;
+        for c in 1..=self.column_count() {
+            let c = ColumnNumber(c);
+            self.column_predicate(c, headers.get(&c).map(String::as_str));
         }
+        Ok(())
     }
 
     /// Check keys across spilled runs (`--mapping`), at the end of a view.

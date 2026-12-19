@@ -23,7 +23,7 @@ graphs; N-Triples writes their union.
 
 | Source structure | Raw RDF |
 | --- | --- |
-| the file | `raw:CsvFile`, `raw:TsvFile` or `raw:XlsxFile`, and always `raw:File`, `raw:Source`, `dcat:Distribution`, `prov:Entity` |
+| the file | its format's class, such as `raw:CsvFile` or `raw:JsonFile` (see [Input formats](formats.md)), and always `raw:File`, `raw:Source`, `dcat:Distribution`, `prov:Entity` |
 | a worksheet or the CSV body | `raw:View` (`raw:viewNumber`, sheet name as `rdfs:label`) |
 | a column | `raw:Column` (`raw:columnNumber`, header text as `rdfs:label`) |
 | a data row | `raw:Row` (`raw:viewRowNumber`, 0-based, and `raw:rowDigest`; see [Row digests](#row-digests-and-changes)) |
@@ -32,6 +32,7 @@ graphs; N-Triples writes their union.
 | an error cell (`#N/A`) | `raw:NullValue` with `raw:sourceText` |
 | a formula cell | the cached result as above, plus `raw:formula` (A1) and `raw:formulaR1C1` |
 | a column filled with one formula | `raw:formulaR1C1` on the `raw:Column` |
+| a column mapped with `--mapping` or `--all-columns` | `raw:predicate`, the predicate its values have in the mapped graph |
 | with `--mapping` | keyed rows add `raw:rowKey`, stripped text adds `raw:normalizedValue`, and mapped triples go to a separate graph; see [Mapping file](../mapping/) |
 
 XLS and ODS files are typed `raw:File`. The first physical row of each view is
@@ -135,8 +136,8 @@ a part therefore gives a new source.
   | `array`, `map`, `record` | `list`, `map`, `struct` | [nested values](#nested-values) |
 
   Avro `duration` is captured as display text.
-- **JSON keeps JSON's types.** A `.json`, `.jsonl` or `.ndjson` file is one
-  `raw:File` with one view whose columns are its objects' top-level keys
+- **JSON keeps JSON's types.** A `.json` file is one
+  `raw:JsonFile`, a `.jsonl` or `.ndjson` file one `raw:JsonLinesFile`, with one view whose columns are its objects' top-level keys
   (see [JSON and JSON Lines](formats.md#json-and-json-lines)):
 
   | JSON | Literal |
@@ -148,7 +149,7 @@ a part therefore gives a new source.
   | `true`, `false` | `xsd:boolean` |
   | `null` | no value |
   | array, object | [nested values](#nested-values) (list, struct) |
-- **XML is text.** A `.xml` file is one `raw:File` with a view per record
+- **XML is text.** A `.xml` file is one `raw:XmlFile` with a view per record
   element (see [XML](formats.md#xml)). Every literal is `xsd:string`;
   elements with attributes or children are struct values and repeated
   elements list values.
@@ -348,6 +349,27 @@ For a file inside a Git work tree, the source also records:
 - `raw:gitPath`: the path relative to the work tree;
 - `raw:gitModified`: whether the bytes read differ from that path in `HEAD`.
 
+A copy in S3 can carry its origin in its user metadata. The entries
+`git-repository`, `git-commit` and `git-path` (the headers
+`x-amz-meta-git-commit` and so on) become `raw:gitRepository`,
+`raw:gitCommit` and `raw:gitPath` instead of `raw:S3UserMetadataEntry`s:
+
+```sh
+aws s3 cp data/orders.csv s3://dumps/orders.csv --metadata \
+  "git-repository=$(git remote get-url origin),git-commit=$(git rev-parse HEAD),git-path=data/orders.csv"
+```
+
+- `--git-metadata KEY=PROPERTY` reads a property from another key, for
+  example `--git-metadata revision=gitCommit`. Repeat it for more properties;
+  the others keep their default key.
+- `raw:gitModified` is absent, because triplify did not compare the object
+  with the commit. Absent means unknown, not unmodified. If your upload step
+  knows, let it write `true` or `false` to a key and map that:
+  `--git-metadata git-modified=gitModified`.
+- The commit must be a full commit id and the path relative to the
+  repository, and both must be present. Otherwise triplify logs a warning and
+  keeps all of the entries as plain user metadata.
+
 ## S3 objects
 
 A source read from S3 is also a `raw:S3Object`, with the metadata S3 reports:
@@ -383,6 +405,12 @@ The output file is a `dcat:Distribution` of every one of those datasets
 for `.gz`, its `dcat:downloadURL` (a `file:` or `s3:` IRI, absent for stdout)
 and `prov:wasGeneratedBy` the run. Its checksum is in the
 [trailer](#output-checksum).
+
+A job that already has its own activity can pass it with `--activity <IRI>`.
+That IRI then takes the place of the minted activity everywhere above, so every
+`prov:wasGeneratedBy` in the output points to it. The only difference is that
+triplify does not state `prov:startedAtTime` and `prov:endedAtTime`: an
+activity has one start and one end, and those are the job's to state.
 
 ## Column profiles
 

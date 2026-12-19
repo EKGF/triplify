@@ -178,6 +178,35 @@ Within a view, a resource gets its label once. A view with more than
 100,000 distinct resources may repeat a label, which is a harmless duplicate
 triple that keeps memory bounded.
 
+Every mapped column states its predicate in the raw graph too:
+`<column:3> raw:predicate crm:region`.
+
+## Every column
+
+`--all-columns` gives every column a predicate, with or without a mapping
+file, so that a transformation can read `?row <predicate> ?value` and a SHACL
+shape can use the predicate as its `sh:path`:
+
+```sh
+triplify exports/ --all-columns --predicate-namespace https://example.org/crm/ -o raw.nq
+```
+
+- **Names** are the lowerCamelCase of the header, as [above](#the-mapped-graph):
+  `Data Point Name` becomes `dataPointName`. They depend on the header alone,
+  so the same header has the same predicate in every version of a file, and in
+  every file.
+- **Fallback.** A column is named by its one-based position, such as
+  `column7`, when its header is empty, gives no valid name (`2nd address`,
+  `%%`), or gives a name that an earlier column of the view or a mapping entry
+  has. In the rare case that `column7` is itself taken, by a header
+  `Column 7`, it becomes `column7_`. Positional names change when columns
+  move: give such a column a `[[table.column]]` entry to fix its name.
+- **Mapping entries win.** With `--mapping` too, a column with a
+  `[[table.column]]` entry keeps the predicate that entry gives it, in the
+  file's `namespace`. `--predicate-namespace` applies to the other columns and
+  defaults to the file's `namespace`.
+- **Columns without values** get their `raw:predicate` as well.
+
 ## Beyond the mapping file: SHACL rules
 
 The mapping file covers keys, prefixes and one column to one predicate. For
