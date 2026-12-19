@@ -1,7 +1,6 @@
 # Changelog
 
-## Unreleased
-
+## 0.3.6 (2026-12-19)
 ### Features
 
 - **`--all-columns`** maps every column to a predicate, named after its header
