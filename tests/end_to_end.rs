@@ -439,3 +439,58 @@ async fn output_is_a_distribution_of_every_dataset() {
         .count();
     assert_eq!(linked, count(&ds, rdf::TYPE, dcat::DATASET));
 }
+
+/// Every quad that does not mention the run or its output, whose IRIs and
+/// times differ between runs.
+fn captured(ds: &Dataset) -> std::collections::BTreeSet<String> {
+    let sources: std::collections::HashSet<_> = ds
+        .iter()
+        .filter(|q| q.predicate == rdf::TYPE && q.object == raw::VIEW.into())
+        .map(|q| q.graph_name.into_owned())
+        .collect();
+    ds.iter()
+        .filter(|q| sources.contains(&q.graph_name.into_owned()))
+        .map(|q| q.to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn trig_holds_the_quads_of_nquads_with_prefixes() {
+    let input = tempfile::tempdir().unwrap();
+    fixtures(input.path());
+    std::fs::write(
+        input.path().join("tricky.csv"),
+        "name,note\n\"a \"\"b\"\" \\ c\",\"two\nlines\tand \
+         \u{7f}\u{85}\u{fffe}é中\"\n",
+    )
+    .unwrap();
+    let out_dir = tempfile::tempdir().unwrap();
+    let nq = out_dir.path().join("raw.nq");
+    let trig = out_dir.path().join("raw.trig");
+    let zipped = out_dir.path().join("raw.trig.gz");
+    run(input.path(), &nq, false).await;
+    run(input.path(), &trig, false).await;
+    run(input.path(), &zipped, false).await;
+
+    let text = std::fs::read(&trig).unwrap();
+    let expected = captured(&load(
+        &std::fs::read(&nq).unwrap(),
+        RdfFormat::NQuads,
+    ));
+    assert!(!expected.is_empty());
+    assert_eq!(captured(&load(&text, RdfFormat::TriG)), expected);
+    let mut unzipped = Vec::new();
+    flate2::read::MultiGzDecoder::new(std::fs::File::open(&zipped).unwrap())
+        .read_to_end(&mut unzipped)
+        .unwrap();
+    assert_eq!(
+        captured(&load(&unzipped, RdfFormat::TriG)),
+        expected
+    );
+
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.starts_with(
+        "PREFIX raw: <https://ekgf.org/ontology/raw#>\nPREFIX rdfs: "
+    ));
+    assert!(text.contains(" a raw:Value ;\n"));
+}

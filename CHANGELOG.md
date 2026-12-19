@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+### Changes
+
+- **TriG is written by `rdf-turtle-codec`.** The quads are the same; the text
+  differs: `PREFIX` instead of `@prefix`, `GRAPH <g> { … }` blocks, and typed
+  literals instead of the number and boolean shorthand (`"1"^^xsd:integer`
+  instead of `1`). N-Quads and N-Triples output is unchanged, including the
+  checksum trailer, now written by `rdf-line-codec`.
+- Building from source needs Rust 1.99.1.
+
 ## 0.3.6 (2026-12-19)
 ### Features
 

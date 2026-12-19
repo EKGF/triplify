@@ -24,13 +24,15 @@ use {
     },
     anyhow::Context,
     async_compression::tokio::write::GzipEncoder,
+    iri_namespace::PrefixLabel,
+    iri_rfc3987::Iri,
     oxrdf::{
         Dataset,
         NamedNode,
         graph::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm},
     },
-    oxrdfio::{RdfFormat, RdfSerializer},
-    std::{path::PathBuf, pin::Pin, sync::Arc},
+    rdf_turtle_codec::{RdfVersion, TurtleWriter, WriterLimits},
+    std::{num::NonZeroUsize, path::PathBuf, pin::Pin, sync::Arc},
     tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter},
 };
 
@@ -55,15 +57,25 @@ pub enum Syntax {
 }
 
 impl Syntax {
-    fn format(self) -> RdfFormat {
-        match self {
-            Self::NTriples => RdfFormat::NTriples,
-            Self::NQuads => RdfFormat::NQuads,
-            Self::TriG => RdfFormat::TriG,
-        }
+    /// An RDF 1.1 TriG writer. Cells have no maximum size, so neither do
+    /// the statements that hold them.
+    pub(crate) fn trig_writer<W: AsyncWrite + Unpin>(
+        sink: W,
+    ) -> anyhow::Result<TurtleWriter<W>> {
+        // Triplify mints IRIs only; the scope would name blank nodes.
+        let scope = Iri::parse("urn:triplify:document")?.into();
+        Ok(TurtleWriter::with_limits(
+            sink,
+            scope,
+            RdfVersion::V11,
+            WriterLimits {
+                item_bytes: NonZeroUsize::MAX,
+                prefixes:   PREFIXES.len(),
+            },
+        ))
     }
 
-    fn keeps_graphs(self) -> bool { self != Self::NTriples }
+    pub(crate) fn keeps_graphs(self) -> bool { self != Self::NTriples }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -395,13 +407,10 @@ impl Output {
 
     /// The trailer, if this output gets one.
     fn trailer_spec(&self, iris: TrailerIris) -> Option<TrailerSpec> {
-        self.checksum.is_trailer().then(|| {
-            TrailerSpec {
-                iris,
-                format: self.syntax.format(),
-                keep_graphs: self.syntax.keeps_graphs(),
-                gzip: self.gzip,
-            }
+        self.checksum.is_trailer().then_some(TrailerSpec {
+            iris,
+            syntax: self.syntax,
+            gzip: self.gzip,
         })
     }
 
@@ -434,7 +443,7 @@ impl Output {
         };
         let (mut raw, digest) = sink.into_parts();
         if let (Some(spec), Some(digest)) = (spec, digest) {
-            let (bytes, quads) = spec.render(digest)?;
+            let (bytes, quads) = spec.render(digest).await?;
             raw.write_all(&bytes).await?;
             count += quads;
         }
@@ -534,7 +543,9 @@ impl Output {
         gz.finish().map_err(|e| anyhow::anyhow!("gzip: {e}"))?;
         let (mut out, digest) = kept.into_parts()?;
         if let (Some(spec), Some(digest)) = (spec, digest) {
-            let (bytes, quads) = spec.render(digest)?;
+            // On a blocking thread; rendering into memory never waits.
+            let (bytes, quads) = tokio::runtime::Handle::current()
+                .block_on(spec.render(digest))?;
             out.write_all(&bytes)?;
             count += quads;
         }
@@ -548,24 +559,26 @@ impl Output {
         sink: &mut W,
         rx: flume::Receiver<QuadBatch>,
     ) -> anyhow::Result<u64> {
-        let mut ser = RdfSerializer::from_format(self.syntax.format());
+        let mut trig = Syntax::trig_writer(sink)?;
         for (prefix, ns) in PREFIXES {
-            ser = ser.with_prefix(*prefix, *ns)?;
+            trig.write_prefix(
+                &PrefixLabel::try_new(*prefix)?,
+                &Iri::parse(ns)?.into(),
+            )
+            .await?;
         }
-        let mut ser = ser.for_tokio_async_writer(sink);
         let mut count = 0u64;
-        let keep = self.syntax.keeps_graphs();
         while let Ok(batch) = rx.recv_async().await {
             anyhow::ensure!(
                 matches!(batch, QuadBatch::Triples { .. }),
                 "encoded batch sent to a serializing writer"
             );
             count += batch.quad_count();
-            for quad in batch.into_quads(keep) {
-                ser.serialize_quad(&quad).await?;
+            for quad in batch.into_structural(self.syntax)? {
+                trig.write_dataset_item(&quad?.into()).await?;
             }
         }
-        ser.finish().await?;
+        trig.finish().await?;
         Ok(count)
     }
 
