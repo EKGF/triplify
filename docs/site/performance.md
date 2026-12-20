@@ -61,8 +61,8 @@ an Apple M3 Max with 16 cores, writing N-Quads:
 | Input | Output lines | Version | Time | CPU time | Peak memory |
 | --- | --- | --- | --- | --- | --- |
 | CSV, 200,000 rows × 10 columns (17 MB) | 10.2M | 0.3.8 | 13.8 s | 15.1 s | 539 MiB |
-| same | 10.2M | after 0.3.8 | 2.3 s | 4.5 s | 325 MiB |
-| CSV, 3.5M rows × 10 columns (309 MB) | 178M (32.6 GB) | after 0.3.8 | 58 s | 92 s | 892 MiB |
+| same | 10.2M | after 0.3.8 | 2.6 s | 4.8 s | 288 MiB |
+| CSV, 3.5M rows × 10 columns (309 MB) | 178M (32.6 GB) | after 0.3.8 | 71 s | 102 s | 360 MiB |
 
 Peak memory is that of the whole process.
 
