@@ -105,26 +105,38 @@ impl Ord for BlockCursor {
 }
 
 /// Packs ascending lines into blocks of about `target` bytes.
+///
+/// The blocks share one buffer: thousands of small ones, made on one thread
+/// and dropped on another, would leave the allocator's memory in pieces.
 pub(super) struct BlockWriter {
     target:   usize,
     bytes:    Vec<u8>,
+    /// Where each block before the current one ends.
+    ends:     Vec<usize>,
     previous: Vec<u8>,
 }
 
 impl BlockWriter {
-    pub(super) fn new(target: usize) -> Self {
-        Self { target, bytes: Vec::new(), previous: Vec::new() }
+    pub(super) fn new(target: usize) -> Self { Self::with_room(target, 0) }
+
+    /// A writer with room for `bytes` in its first blocks together.
+    fn with_room(target: usize, bytes: usize) -> Self {
+        Self {
+            target,
+            bytes: Vec::with_capacity(bytes),
+            ends: Vec::new(),
+            previous: Vec::new(),
+        }
     }
 
-    /// Add a line greater than the one before it. Returns the block before
-    /// this line when that one was full.
-    pub(super) fn push(&mut self, line: &[u8]) -> Option<Block> {
-        // Two LEB128 numbers take at most ten bytes each.
-        let full = !self.bytes.is_empty() &&
-            self.bytes.len() + line.len() + 20 > self.target;
-        let done = if full { self.finish() } else { None };
-        if self.bytes.is_empty() {
-            self.bytes.reserve_exact(self.target.max(line.len() + 20));
+    /// Where the current block starts.
+    fn start(&self) -> usize { self.ends.last().copied().unwrap_or(0) }
+
+    /// Add a line greater than the one before it.
+    pub(super) fn push(&mut self, line: &[u8]) {
+        let size = self.bytes.len() - self.start();
+        if size > 0 && size + line.len() > self.target {
+            self.ends.push(self.bytes.len());
             self.previous.clear();
         }
         let shared = shared_prefix(&self.previous, line);
@@ -133,13 +145,26 @@ impl BlockWriter {
         self.bytes.extend_from_slice(&line[shared..]);
         self.previous.truncate(shared);
         self.previous.extend_from_slice(&line[shared..]);
-        done
     }
 
-    /// The last block, unless there were no lines since the one before.
-    pub(super) fn finish(&mut self) -> Option<Block> {
-        let bytes = std::mem::take(&mut self.bytes);
-        (!bytes.is_empty()).then(|| Block(bytes.into()))
+    /// The blocks of every line since the last call.
+    pub(super) fn take(&mut self) -> Vec<Block> {
+        if self.start() < self.bytes.len() {
+            self.ends.push(self.bytes.len());
+        }
+        self.previous.clear();
+        let mut bytes = std::mem::take(&mut self.bytes);
+        bytes.shrink_to_fit();
+        let bytes = Bytes::from(bytes);
+        let mut start = 0;
+        std::mem::take(&mut self.ends)
+            .into_iter()
+            .map(|end| {
+                let block = Block(bytes.slice(start..end));
+                start = end;
+                block
+            })
+            .collect()
     }
 
     fn number(&mut self, mut value: usize) {
@@ -163,23 +188,29 @@ fn shared_prefix(a: &[u8], b: &[u8]) -> usize {
     words * 8 + rest.take_while(|(x, y)| x == y).count()
 }
 
-/// Encoded batches, gathered until there are enough for one run.
+/// Encoded lines, gathered until there are enough for one run.
+///
+/// They are copied into one buffer, which is used again for a later run:
+/// batches held until they are sorted and dropped on another thread would
+/// leave the allocator's memory in pieces.
 #[derive(Default)]
 pub(super) struct UnsortedRun {
-    batches: Vec<EncodedLines>,
-    bytes:   usize,
+    lines: Vec<u8>,
+    order: Vec<SortLine>,
 }
 
-/// A line to sort: the eight bytes after the prefix that all lines of the
-/// run share decide most comparisons without touching the line.
-struct SortLine<'a> {
+/// A line to sort, by where it is: the eight bytes after the prefix that all
+/// lines of the run share decide most comparisons without touching the line.
+#[derive(Clone, Copy)]
+struct SortLine {
     window: u64,
-    line:   &'a [u8],
+    start:  usize,
+    end:    usize,
 }
 
-impl<'a> SortLine<'a> {
-    fn new(line: &'a [u8], skip: usize) -> Self {
-        let rest = &line[skip..];
+impl SortLine {
+    fn new(lines: &[u8], start: usize, end: usize, skip: usize) -> Self {
+        let rest = &lines[start + skip..end];
         let window = match rest.first_chunk::<8>() {
             Some(window) => *window,
             None => {
@@ -190,56 +221,69 @@ impl<'a> SortLine<'a> {
                 window
             },
         };
-        Self { window: u64::from_be_bytes(window), line }
+        Self { window: u64::from_be_bytes(window), start, end }
     }
+
+    fn of(self, lines: &[u8]) -> &[u8] { &lines[self.start..self.end] }
 }
 
 impl UnsortedRun {
-    pub(super) fn bytes(&self) -> usize { self.bytes }
+    pub(super) fn bytes(&self) -> usize { self.lines.len() }
 
-    pub(super) fn push(&mut self, lines: EncodedLines) {
-        self.bytes += lines.as_bytes().len();
-        self.batches.push(lines);
+    /// Add lines; `size` is how many bytes the run is meant to have.
+    pub(super) fn push(&mut self, lines: &EncodedLines, size: usize) {
+        let lines = lines.as_bytes();
+        if self.lines.capacity() < self.lines.len() + lines.len() {
+            let room = size.max(self.lines.len()) + lines.len();
+            self.lines.reserve_exact(room - self.lines.len());
+        }
+        self.lines.extend_from_slice(lines);
     }
 
     /// The lines in order, without duplicates, in blocks of about `target`
-    /// bytes.
-    pub(super) fn sort(self, target: usize) -> Vec<Block> {
+    /// bytes. Leaves this run empty.
+    pub(super) fn sort(&mut self, target: usize) -> Vec<Block> {
+        let Self { lines, order } = self;
         // Literals escape line feeds and IRIs cannot hold any, so each one
         // ends a line.
-        let split = || {
-            self.batches.iter().flat_map(|batch| {
-                let bytes = batch.as_bytes();
-                let mut start = 0;
-                memchr::memchr_iter(b'\n', bytes).map(move |end| {
-                    let line = &bytes[start..=end];
-                    start = end + 1;
-                    line
-                })
-            })
-        };
-        let Some(first) = split().next() else {
+        let Some(first) = memchr::memchr(b'\n', lines) else {
             return Vec::new();
         };
+        let first = &lines[..=first];
+        let split = || {
+            let mut start = 0;
+            memchr::memchr_iter(b'\n', lines).map(move |end| {
+                let line = (start, end + 1);
+                start = end + 1;
+                line
+            })
+        };
         let (mut count, mut skip) = (0, first.len());
-        for line in split() {
+        for (start, end) in split() {
             count += 1;
-            if !line.starts_with(&first[..skip]) {
-                skip = shared_prefix(&first[..skip], line);
+            if !lines[start..end].starts_with(&first[..skip]) {
+                skip = shared_prefix(&first[..skip], &lines[start..end]);
             }
         }
-        let mut lines = Vec::with_capacity(count);
-        lines.extend(split().map(|line| SortLine::new(line, skip)));
-        lines.sort_unstable_by(|a, b| {
+        order.clear();
+        order.reserve_exact(count);
+        order.extend(
+            split().map(|(start, end)| SortLine::new(lines, start, end, skip)),
+        );
+        order.sort_unstable_by(|a, b| {
             let window = a.window.cmp(&b.window);
-            window.then_with(|| a.line[skip..].cmp(&b.line[skip..]))
+            window.then_with(|| a.of(lines)[skip..].cmp(&b.of(lines)[skip..]))
         });
-        lines.dedup_by(|a, b| a.window == b.window && a.line == b.line);
-        let mut writer = BlockWriter::new(target);
-        let mut blocks: Vec<Block> =
-            lines.iter().filter_map(|l| writer.push(l.line)).collect();
-        blocks.extend(writer.finish());
-        blocks
+        order.dedup_by(|a, b| {
+            a.window == b.window && a.of(lines) == b.of(lines)
+        });
+        // Lines of tables shrink to less than half.
+        let mut writer = BlockWriter::with_room(target, lines.len() / 2);
+        for line in order.iter() {
+            writer.push(line.of(lines));
+        }
+        lines.clear();
+        writer.take()
     }
 }
 
@@ -277,10 +321,13 @@ mod tests {
         lines.sort();
         for target in [1, 100, 1 << 20] {
             let mut writer = BlockWriter::new(target);
-            let mut blocks: Vec<Block> =
-                lines.iter().filter_map(|l| writer.push(l)).collect();
-            blocks.extend(writer.finish());
-            assert_eq!(blocks.len() == 1, target == 1 << 20);
+            let mut blocks = Vec::new();
+            for part in lines.chunks(400) {
+                part.iter().for_each(|line| writer.push(line));
+                blocks.extend(writer.take());
+            }
+            assert!(writer.take().is_empty());
+            assert_eq!(blocks.len() == 2, target == 1 << 20);
             assert_eq!(read(blocks), lines, "{target}");
         }
     }

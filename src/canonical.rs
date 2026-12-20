@@ -39,7 +39,11 @@ const FAN_IN: u32 = 64;
 /// gives each of them a long run.
 const MAX_SORTERS: usize = 4;
 
-/// The size of a block. Merging holds one for every run.
+/// The longest run; longer ones sort slower, and merging can hold enough of
+/// these.
+const MAX_RUN_BYTES: usize = 16 << 20;
+
+/// The largest block. Merging holds one for every run.
 const BLOCK_BYTES: usize = 32 << 10;
 
 /// Sorted lines gathered before each write to the output.
@@ -87,6 +91,9 @@ impl SortMemory {
     /// but a run may be gathering.
     fn open_blocks(self) -> usize { self.bytes() / 8 * 3 }
 
+    /// The size of a block, unless one line is longer.
+    fn block_bytes(self) -> usize { BLOCK_BYTES.min(self.bytes() / 2048) }
+
     /// Runs sorted at once. Each takes its lines, as much again for its
     /// blocks, and an index.
     fn sorters(self) -> usize {
@@ -99,7 +106,8 @@ impl SortMemory {
 
     /// Lines gathered for one run.
     fn run_bytes(self) -> usize {
-        self.sorting() * 4 / (4 + 9 * self.sorters())
+        let share = self.sorting() * 4 / (4 + 9 * self.sorters());
+        share.min(MAX_RUN_BYTES)
     }
 
     fn plan(self) -> SortPlan {
@@ -143,7 +151,11 @@ impl Level {
         let session =
             SortSession::with_temp_dir(memory.plan(), scratch.path(), false)
                 .with_memory_limit_bytes(memory.session() as u64);
-        Self { session, runs: 0, largest_block: BLOCK_BYTES }
+        Self {
+            session,
+            runs: 0,
+            largest_block: memory.block_bytes(),
+        }
     }
 
     /// Whether one more run could take more open blocks than fit in memory.
@@ -167,7 +179,9 @@ impl Level {
 pub(crate) struct CanonicalSorter {
     memory:      SortMemory,
     gathering:   UnsortedRun,
-    sorting:     VecDeque<JoinHandle<Vec<Block>>>,
+    /// Emptied runs, whose buffers are used again.
+    spare:       Vec<UnsortedRun>,
+    sorting:     VecDeque<JoinHandle<(Vec<Block>, UnsortedRun)>>,
     /// Bytes of blocks that merging may hold open.
     open_blocks: usize,
     /// A full level is merged into one run of the next.
@@ -191,6 +205,7 @@ impl CanonicalSorter {
         Ok(Self {
             memory,
             gathering: UnsortedRun::default(),
+            spare: Vec::new(),
             sorting: VecDeque::new(),
             open_blocks: memory.open_blocks(),
             levels: vec![Level::new(memory, &scratch)],
@@ -218,8 +233,10 @@ impl CanonicalSorter {
         &mut self,
         lines: EncodedLines,
     ) -> anyhow::Result<()> {
-        self.gathering.push(lines);
-        if self.gathering.bytes() >= self.memory.run_bytes() {
+        let size = self.memory.run_bytes();
+        self.gathering.push(&lines, size);
+        drop(lines);
+        if self.gathering.bytes() >= size {
             self.sort_gathered().await?;
         }
         Ok(())
@@ -230,10 +247,14 @@ impl CanonicalSorter {
         while self.sorting.len() >= self.memory.sorters() {
             self.store_sorted().await?;
         }
-        let run = std::mem::take(&mut self.gathering);
-        self.sorting.push_back(tokio::task::spawn_blocking(move || {
-            run.sort(BLOCK_BYTES)
-        }));
+        let empty = self.spare.pop().unwrap_or_default();
+        let mut run = std::mem::replace(&mut self.gathering, empty);
+        let target = self.memory.block_bytes();
+        let sorting = tokio::task::spawn_blocking(move || {
+            let blocks = run.sort(target);
+            (blocks, run)
+        });
+        self.sorting.push_back(sorting);
         Ok(())
     }
 
@@ -242,8 +263,9 @@ impl CanonicalSorter {
         let Some(sorting) = self.sorting.front_mut() else {
             return Ok(());
         };
-        let blocks = sorting.await.context("sorting a run failed")?;
+        let (blocks, run) = sorting.await.context("sorting a run failed")?;
         self.sorting.pop_front();
+        self.spare.push(run);
         for block in blocks {
             let pushed = self.levels[0].push(block).await;
             pushed.map_err(|e| self.explain(e))?;
@@ -254,6 +276,7 @@ impl CanonicalSorter {
             while !self.sorting.is_empty() {
                 Box::pin(self.store_sorted()).await?;
             }
+            self.spare.clear();
             let mut level = 0;
             while self.levels[level].is_full(self.open_blocks) {
                 self.merge_up(level).await?;
@@ -269,22 +292,19 @@ impl CanonicalSorter {
             self.levels.push(Level::new(self.memory, &self.scratch));
         }
         self.start_merge(level).await?;
-        let mut writer = BlockWriter::new(BLOCK_BYTES);
+        let mut writer = BlockWriter::new(self.memory.block_bytes());
         let mut lines = Vec::with_capacity(WRITE_BYTES);
         let mut more = true;
         while more {
             lines.clear();
             more = self.merged_lines(&mut lines).await?;
             for line in lines.split_inclusive(|&b| b == b'\n') {
-                if let Some(block) = writer.push(line) {
-                    let pushed = self.levels[level + 1].push(block).await;
-                    pushed.map_err(|e| self.explain(e))?;
-                }
+                writer.push(line);
             }
-        }
-        if let Some(block) = writer.finish() {
-            let pushed = self.levels[level + 1].push(block).await;
-            pushed.map_err(|e| self.explain(e))?;
+            for block in writer.take() {
+                let pushed = self.levels[level + 1].push(block).await;
+                pushed.map_err(|e| self.explain(e))?;
+            }
         }
         self.levels[level + 1].runs += 1;
         if let Some(mut merged) = self.merging.take() {
@@ -323,6 +343,8 @@ impl CanonicalSorter {
         while !self.sorting.is_empty() {
             self.store_sorted().await?;
         }
+        self.gathering = UnsortedRun::default();
+        self.spare.clear();
         let top = self.levels.len() - 1;
         for level in 0..top {
             self.merge_up(level).await?;
