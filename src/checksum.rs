@@ -15,11 +15,9 @@ use {
         writer::Syntax,
     },
     oxrdf::{Literal, NamedNode, NamedNodeRef},
-    rdf_line_codec::{LineWriter, RdfVersion},
     sha2::{Digest as _, Sha256},
     std::{
         io::Write,
-        num::NonZeroUsize,
         pin::Pin,
         sync::{Arc, Mutex},
         task::{Context, Poll},
@@ -150,28 +148,17 @@ impl Trailer {
     ) -> anyhow::Result<(Vec<u8>, u64)> {
         let batch = self.batch();
         let count = batch.quad_count();
-        let quads = batch.into_structural(syntax)?;
-        let text = match syntax {
-            Syntax::TriG => {
-                let mut trig = Syntax::trig_writer(Vec::new())?;
-                for quad in quads {
-                    trig.write_dataset_item(&quad?.into()).await?;
-                }
-                trig.finish().await?
+        let text = match syntax.encoding() {
+            Some(encoding) => {
+                let QuadBatch::Encoded(lines) = encoding.encode(batch)? else {
+                    anyhow::bail!("the trailer was not encoded");
+                };
+                lines.into_bytes()
             },
-            // A quad in the default graph is an N-Triples line.
-            Syntax::NQuads | Syntax::NTriples => {
-                let mut lines = LineWriter::new(
-                    Vec::new(),
-                    RdfVersion::V12,
-                    NonZeroUsize::MAX,
-                    0,
-                );
-                for quad in quads {
-                    lines.stage_nquad(&quad?)?;
-                    lines.flush().await?;
-                }
-                lines.into_inner()?
+            None => {
+                let mut trig = Syntax::trig_writer(Vec::new())?;
+                batch.write_trig(&mut trig).await?;
+                trig.finish().await?
             },
         };
         if !gzip {

@@ -124,9 +124,9 @@ parquet = { version = "60.2", default-features = false, features = ["arrow", "sn
 percent-encoding = { version = "2.3", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 sha1 = "0.11"
-rdf-line-codec = { version = "0.0.16", optional = true }
+rdf-line-codec = { version = "0.0.18", optional = true }
 rdf-structural-model = { version = "0.7.36", optional = true }
-rdf-turtle-codec = { version = "0.0.10", optional = true }
+rdf-turtle-codec = { version = "0.0.11", optional = true }
 sha2 = "0.11"
 sort-governor = { version = "0.4.19", optional = true }
 tar = { version = "0.4.44", optional = true }
