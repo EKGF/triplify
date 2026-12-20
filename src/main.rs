@@ -289,9 +289,11 @@ fn return_large_buffers() {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    return_large_buffers();
     let cli = Cli::parse();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if cli.canonical {
+        return_large_buffers();
+    }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
