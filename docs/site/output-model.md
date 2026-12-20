@@ -294,11 +294,15 @@ suggestion.
 
 A column only qualifies once its view has been read completely, so the
 suggestions follow the view's values in the output, written in batches.
-Until then, a candidate column keeps its values in memory: 8 bytes each for a
-boolean column, up to 16,777,216 values, and the value's text plus 16 bytes
-for other datatypes, up to 64 MiB of text. Beyond those limits, a boolean
-column gets no suggestion, and another column still gets its
-`raw:suggestedDatatype` but no `raw:suggestedValue`s.
+Until then, a candidate column keeps its last 16 KiB of values in memory and
+the ones before them in a temporary file, so memory does not grow with the
+number of rows. The file is in the system's temporary directory (`TMPDIR`, or
+`TEMP` on Windows), holds each value's text plus a few bytes, and is removed
+when the view ends. If it cannot be written, the source fails.
+
+Two limits apply. A boolean column of more than 16,777,216 values gets no
+suggestion. Another column with more than 64 MiB of text still gets its
+`raw:suggestedDatatype`, but no `raw:suggestedValue`s.
 
 ## Checksums
 

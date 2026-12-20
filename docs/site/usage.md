@@ -188,7 +188,9 @@ triplify s3://dumps/erp/orders.parquet ./local/rates.xlsx -o raw.nq
   - workbooks (XLSX, XLS, ODS) are buffered in memory, because a workbook is a
     zip archive with its index at the end.
 
-  Nothing is written to local disk.
+  These objects are not copied to local disk. Only the values of long columns
+  that may get [suggested values](output-model.md#suggested-values) wait in a
+  temporary file.
 - **One read when S3 has the hash.** IRIs are minted from the SHA-256 of the
   content. If the object has a full-object SHA-256 checksum, for example
   because it was uploaded with `--checksum-algorithm SHA256`, triplify uses

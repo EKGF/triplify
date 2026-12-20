@@ -211,7 +211,7 @@ impl Pass {
             }
             rows.table.finish()?;
             let mut pending = view.take_suggestions();
-            while view.emit_suggestions(&mut pending) {
+            while view.emit_suggestions(&mut pending)? {
                 view.out().flush_if_full_blocking()?;
             }
         }

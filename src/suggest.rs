@@ -9,14 +9,23 @@
 //! `raw:literalValue` stays the captured text.
 //!
 //! A column is only known to qualify once all of it has been read, so each
-//! candidate column keeps one `u64` per value until its view ends, up to
-//! [`MAX_VALUES`].
+//! candidate column logs its values until its view ends: at most
+//! [`BLOCK_BYTES`] of them in memory, and the rest in a temporary file (see
+//! [`spool`]).
 
+pub mod spool;
 mod typed;
 
-pub use typed::{MAX_TEXT_BYTES, TypedColumn, TypedSuggestion};
-
-use crate::{emit::CellValue, iri::RowNumber};
+use {
+    crate::{emit::CellValue, iri::RowNumber},
+    oxrdf::Literal,
+    spool::{Spool, ValueLog, ValueReader},
+    std::io,
+};
+pub use {
+    spool::BLOCK_BYTES,
+    typed::{MAX_TEXT_BYTES, TypedColumn, TypedSuggestion},
+};
 
 /// Watches one column for every kind of suggestion.
 #[derive(Debug, Default)]
@@ -32,9 +41,16 @@ pub enum Suggestion {
 }
 
 impl ColumnSuggester {
-    pub fn observe(&mut self, row: RowNumber, cell: &CellValue) {
-        self.boolean.observe(row, cell);
-        self.typed.observe(row, cell);
+    /// One captured cell of the column. Every column of a view shares its
+    /// `spool`.
+    pub fn observe(
+        &mut self,
+        row: RowNumber,
+        cell: &CellValue,
+        spool: &mut Spool,
+    ) -> io::Result<()> {
+        self.boolean.observe(row, cell, spool)?;
+        self.typed.observe(row, cell, spool)
     }
 
     /// A boolean pair first, otherwise the most specific shared datatype.
@@ -43,6 +59,38 @@ impl ColumnSuggester {
             Some(b) => Some(Suggestion::Boolean(b)),
             None => self.typed.finish().map(Suggestion::Typed),
         }
+    }
+}
+
+impl Suggestion {
+    /// The number of suggested values not read yet.
+    pub fn remaining(&self) -> usize {
+        match self {
+            Self::Boolean(s) => s.values.remaining(),
+            Self::Typed(s) => s.remaining(),
+        }
+    }
+
+    /// The next value's row and suggested literal, from the view's `spool`.
+    pub fn next(
+        &mut self,
+        spool: &mut Spool,
+    ) -> io::Result<Option<(RowNumber, Literal)>> {
+        match self {
+            Self::Boolean(s) => s.next(spool),
+            Self::Typed(s) => s.next(spool),
+        }
+    }
+}
+
+impl BooleanSuggestion {
+    fn next(
+        &mut self,
+        spool: &mut Spool,
+    ) -> io::Result<Option<(RowNumber, Literal)>> {
+        let value = self.values.next(spool)?;
+        Ok(value
+            .map(|(row, text)| (row, Literal::from(text == self.true_text))))
     }
 }
 
@@ -57,12 +105,8 @@ const PAIRS: &[(&str, &str)] = &[
     ("ja", "nee"),
 ];
 
-/// Above this many values a column gets no suggestion, bounding memory to
-/// 128 MiB per candidate column.
+/// Above this many values a boolean column gets no suggestion.
 pub const MAX_VALUES: usize = 16 * 1024 * 1024;
-
-/// Marks a value that holds the column's second distinct text.
-const SECOND: u64 = 1 << 63;
 
 /// Watches one column for a boolean pair.
 #[derive(Debug, Default)]
@@ -72,75 +116,57 @@ pub enum BooleanColumn {
     Empty,
     Candidate {
         texts:  Vec<String>,
-        /// Row numbers, with [`SECOND`] set for the second text.
-        values: Vec<u64>,
+        values: ValueLog,
     },
     /// Not a boolean column; nothing more is kept.
     Rejected,
 }
 
 /// A column found to be boolean: which text is true, and every value.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct BooleanSuggestion {
     pub true_text:  String,
     pub false_text: String,
-    values:         Vec<u64>,
-    first_is_true:  bool,
-}
-
-impl BooleanSuggestion {
-    pub fn len(&self) -> usize { self.values.len() }
-
-    pub fn is_empty(&self) -> bool { self.values.is_empty() }
-
-    /// The `i`th value's row and suggested boolean.
-    pub fn value(&self, i: usize) -> (RowNumber, bool) {
-        let v = self.values[i];
-        (
-            RowNumber(v & !SECOND),
-            (v & SECOND == 0) == self.first_is_true,
-        )
-    }
-
-    /// Every value's row and suggested boolean.
-    pub fn values(&self) -> impl Iterator<Item = (RowNumber, bool)> + '_ {
-        (0..self.len()).map(|i| self.value(i))
-    }
+    values:         ValueReader,
 }
 
 impl BooleanColumn {
     /// One captured cell of the column.
-    pub fn observe(&mut self, row: RowNumber, cell: &CellValue) {
+    pub fn observe(
+        &mut self,
+        row: RowNumber,
+        cell: &CellValue,
+        spool: &mut Spool,
+    ) -> io::Result<()> {
         if matches!(self, Self::Rejected) {
-            return;
+            return Ok(());
         }
         let CellValue::Text(text) = cell else {
             // A typed or null cell: not a column of boolean texts.
             *self = Self::Rejected;
-            return;
+            return Ok(());
         };
         if let Self::Empty = self {
-            *self = Self::Candidate { texts: Vec::new(), values: Vec::new() };
+            *self = Self::Candidate {
+                texts:  Vec::new(),
+                values: ValueLog::default(),
+            };
         }
         let Self::Candidate { texts, values } = self else {
-            return
+            return Ok(())
         };
-        let index = match texts.iter().position(|t| t == text) {
-            Some(i) => i,
-            None if texts.len() < 2 && is_boolean_text(text) => {
-                texts.push(text.clone());
-                texts.len() - 1
-            },
-            None => {
+        if !texts.contains(text) {
+            if texts.len() == 2 || !is_boolean_text(text) {
                 *self = Self::Rejected;
-                return;
-            },
-        };
-        if values.len() >= MAX_VALUES || row.0 & SECOND != 0 {
-            *self = Self::Rejected;
-            return;
+                return Ok(());
+            }
+            texts.push(text.clone());
         }
-        values.push(row.0 | if index == 1 { SECOND } else { 0 });
+        if values.len() >= MAX_VALUES {
+            *self = Self::Rejected;
+            return Ok(());
+        }
+        values.push(row, text, spool)
     }
 
     /// The suggestion, if the column held exactly the two texts of one pair.
@@ -164,7 +190,11 @@ impl BooleanColumn {
         } else {
             (second, first)
         };
-        Some(BooleanSuggestion { true_text, false_text, values, first_is_true })
+        Some(BooleanSuggestion {
+            true_text,
+            false_text,
+            values: values.into_reader(),
+        })
     }
 }
 
@@ -179,24 +209,33 @@ mod tests {
 
     fn column(texts: &[&str]) -> Option<BooleanSuggestion> {
         let mut c = BooleanColumn::default();
+        let mut spool = Spool::default();
         for (row, t) in texts.iter().enumerate() {
             c.observe(
                 RowNumber(row as u64),
                 &CellValue::Text((*t).into()),
-            );
+                &mut spool,
+            )
+            .unwrap();
         }
         c.finish()
     }
 
     #[test]
     fn a_column_of_one_pair_is_boolean_with_its_own_texts() {
-        let s = column(&["N", "Y", "Y"]).unwrap();
+        let mut s = column(&["N", "Y", "Y"]).unwrap();
         assert_eq!(
             (s.true_text.as_str(), s.false_text.as_str()),
             ("Y", "N")
         );
-        let v: Vec<_> = s.values().map(|(r, b)| (r.0, b)).collect();
-        assert_eq!(v, [(0, false), (1, true), (2, true)]);
+        let mut spool = Spool::default();
+        for (row, value) in [(0, false), (1, true), (2, true)] {
+            assert_eq!(
+                s.next(&mut spool).unwrap(),
+                Some((RowNumber(row), Literal::from(value)))
+            );
+        }
+        assert_eq!(s.next(&mut spool).unwrap(), None);
         let s = column(&["Ja", "Nee"]).unwrap();
         assert_eq!(s.true_text, "Ja");
         assert!(column(&["no", "yes"]).is_some());
@@ -227,9 +266,17 @@ mod tests {
     #[test]
     fn a_typed_cell_rejects_the_column() {
         let mut c = BooleanColumn::default();
-        c.observe(RowNumber(0), &CellValue::Text("Y".into()));
-        c.observe(RowNumber(1), &CellValue::Boolean(false));
-        c.observe(RowNumber(2), &CellValue::Text("N".into()));
+        let mut spool = Spool::default();
+        for (row, cell) in [
+            CellValue::Text("Y".into()),
+            CellValue::Boolean(false),
+            CellValue::Text("N".into()),
+        ]
+        .iter()
+        .enumerate()
+        {
+            c.observe(RowNumber(row as u64), cell, &mut spool).unwrap();
+        }
         assert!(c.finish().is_none());
     }
 }

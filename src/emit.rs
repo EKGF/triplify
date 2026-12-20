@@ -11,10 +11,11 @@ use {
         null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
         row_digest::RowDigester,
-        suggest::{ColumnSuggester, Suggestion},
+        suggest::{ColumnSuggester, Suggestion, spool::Spool},
         temporal::{UtcDateTime, XsdLexical},
         vocab::{prov, raw, rdf, rdfs, xsd},
     },
+    anyhow::Context as _,
     oxrdf::{
         GraphNameRef,
         Literal,
@@ -569,6 +570,7 @@ impl SourceEmitter {
             row: None,
             profiles,
             suggesters: BTreeMap::new(),
+            spool: Spool::default(),
             part: None,
             mapping,
             derived: HashSet::new(),
@@ -579,10 +581,11 @@ impl SourceEmitter {
 
 /// Suggestions taken from a finished view, emitted in batches.
 pub struct PendingSuggestions {
-    items: Vec<(ColumnNumber, Suggestion)>,
-    item:  usize,
-    /// The next value of the current item; `None` before its column quads.
-    value: Option<usize>,
+    items:   std::vec::IntoIter<(ColumnNumber, Suggestion)>,
+    /// The column whose values are being emitted, after its column quads.
+    current: Option<(ColumnNumber, Suggestion)>,
+    /// Holds the values that did not stay in memory.
+    spool:   Spool,
 }
 
 /// Emits columns, rows and values of one view.
@@ -600,6 +603,8 @@ pub struct ViewEmitter<'a> {
     profiles:   Option<BTreeMap<u32, ColumnProfiler>>,
     /// Columns that may turn out to hold one boolean pair.
     suggesters: BTreeMap<u32, ColumnSuggester>,
+    /// Holds the suggesters' values that did not stay in memory.
+    spool:      Spool,
     /// The part file of a partitioned dataset now being read.
     part:       Option<Node>,
     /// The mapping rule of this view (`--mapping`).
@@ -754,48 +759,46 @@ impl ViewEmitter<'_> {
     /// that each has been read completely. Emit them with
     /// [`Self::emit_suggestions`].
     pub fn take_suggestions(&mut self) -> PendingSuggestions {
-        let items = std::mem::take(&mut self.suggesters)
+        let items: Vec<_> = std::mem::take(&mut self.suggesters)
             .into_iter()
             .filter_map(|(c, s)| Some((ColumnNumber(c), s.finish()?)))
             .collect();
-        PendingSuggestions { items, item: 0, value: None }
+        PendingSuggestions {
+            items:   items.into_iter(),
+            current: None,
+            spool:   std::mem::take(&mut self.spool),
+        }
     }
 
     /// Emit pending suggestions until the batch is full. Returns whether
     /// any remain, so the caller can flush between batches: a column's
     /// suggestions can be as many quads as it has values.
-    pub fn emit_suggestions(&mut self, p: &mut PendingSuggestions) -> bool {
-        while let Some((column, suggestion)) = p.items.get(p.item) {
-            let column = *column;
-            let Some(i) = p.value else {
-                self.emit_suggested_column(column, suggestion);
-                p.value = Some(0);
+    pub fn emit_suggestions(
+        &mut self,
+        p: &mut PendingSuggestions,
+    ) -> anyhow::Result<bool> {
+        loop {
+            let Some((column, suggestion)) = &mut p.current else {
+                let Some((column, suggestion)) = p.items.next() else {
+                    return Ok(false);
+                };
+                self.emit_suggested_column(column, &suggestion);
+                p.current = Some((column, suggestion));
                 continue;
             };
-            let len = match suggestion {
-                Suggestion::Boolean(s) => s.len(),
-                Suggestion::Typed(s) => s.len(),
-            };
-            if i >= len {
-                p.item += 1;
-                p.value = None;
+            if suggestion.remaining() > 0 && self.out.is_full() {
+                return Ok(true);
+            }
+            let next = suggestion
+                .next(&mut p.spool)
+                .context("cannot read suggested values back")?;
+            let Some((row, literal)) = next else {
+                p.current = None;
                 continue;
-            }
-            if self.out.is_full() {
-                return true;
-            }
-            let (row, literal) = match suggestion {
-                Suggestion::Boolean(s) => {
-                    let (row, b) = s.value(i);
-                    (row, Literal::from(b))
-                },
-                Suggestion::Typed(s) => s.value(i),
             };
-            let node: Node = Arc::new(self.iris.value(row, column));
+            let node: Node = Arc::new(self.iris.value(row, *column));
             self.out.quad(node, raw::SUGGESTED_VALUE, literal);
-            p.value = Some(i + 1);
         }
-        false
     }
 
     fn emit_suggested_column(&mut self, column: ColumnNumber, s: &Suggestion) {
@@ -935,7 +938,7 @@ impl ViewEmitter<'_> {
         row: RowNumber,
         column: ColumnNumber,
         cell: &CellValue,
-    ) {
+    ) -> anyhow::Result<()> {
         if column.0 > self.column_count() {
             for c in self.column_count() + 1..=column.0 {
                 self.column(ColumnNumber(c), None);
@@ -952,7 +955,8 @@ impl ViewEmitter<'_> {
         self.suggesters
             .entry(column.0)
             .or_default()
-            .observe(row, cell);
+            .observe(row, cell, &mut self.spool)
+            .context("cannot keep suggested values in a temporary file")?;
         if let Some(profiles) = &mut self.profiles {
             profiles
                 .entry(column.0)
@@ -983,6 +987,7 @@ impl ViewEmitter<'_> {
         if self.mapping.is_some() {
             self.map_value(row_node, column, column_node, value, cell);
         }
+        Ok(())
     }
 
     /// The configured extras of a value: its normalized text, and its
@@ -1074,7 +1079,8 @@ mod tests {
         let mut v = src.view(ViewNumber(1), None).unwrap();
         v.value(RowNumber(0), ColumnNumber(1), &CellValue::Null {
             source_text: Some("#N/A".into()),
-        });
+        })
+        .unwrap();
         src.out().flush_blocking().unwrap();
         let quads: Vec<Quad> =
             rx.try_recv().unwrap().into_quads(true).collect();
