@@ -534,7 +534,7 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
             self.view.row(row, physical + 1, &refs)?;
         }
         for p in cells {
-            self.view.value(row, p.column, &p.cell);
+            self.view.value(row, p.column, &p.cell)?;
             if let Some((formula, r1c1)) = p.formula {
                 self.view.formula(row, p.column, &formula, &r1c1);
                 let forms = self.column_formulas.entry(p.column.0).or_default();

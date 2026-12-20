@@ -261,7 +261,7 @@ pub async fn read(
             }
         }
         let mut pending = view.take_suggestions();
-        while view.emit_suggestions(&mut pending) {
+        while view.emit_suggestions(&mut pending)? {
             view.out().flush_if_full().await?;
         }
     }

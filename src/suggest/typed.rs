@@ -8,6 +8,7 @@
 //! replaced by `T`.
 
 use {
+    super::spool::{Spool, ValueLog, ValueReader},
     crate::{
         emit::CellValue,
         iri::RowNumber,
@@ -22,9 +23,10 @@ use {
         vocab::xsd,
     },
     oxrdf::{Literal, NamedNodeRef},
+    std::io,
 };
 
-/// Above this many bytes of kept text a column still gets its suggested
+/// Above this many bytes of text a column still gets its suggested
 /// datatype, but no per-value suggestions.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -108,22 +110,19 @@ const ALL_KINDS: u8 = (1 << Kind::ALL.len()) - 1;
 #[derive(Debug)]
 pub struct TypedColumn {
     /// Kinds every value so far conforms to; 0 rejects the column.
-    kinds: u8,
-    seen:  bool,
-    /// Rows and the ends of their trimmed texts in `text`, while kept.
-    rows:  Vec<(RowNumber, u32)>,
-    text:  String,
-    kept:  bool,
+    kinds:  u8,
+    /// The trimmed texts; `None` once they exceeded [`MAX_TEXT_BYTES`] or
+    /// the column was rejected.
+    values: Option<ValueLog>,
+    seen:   bool,
 }
 
 impl Default for TypedColumn {
     fn default() -> Self {
         Self {
-            kinds: ALL_KINDS,
-            seen:  false,
-            rows:  Vec::new(),
-            text:  String::new(),
-            kept:  true,
+            kinds:  ALL_KINDS,
+            values: Some(ValueLog::default()),
+            seen:   false,
         }
     }
 }
@@ -133,77 +132,67 @@ impl Default for TypedColumn {
 #[derive(Debug)]
 pub struct TypedSuggestion {
     kind:   Kind,
-    rows:   Vec<(RowNumber, u32)>,
-    text:   String,
-    values: bool,
+    values: Option<ValueReader>,
 }
 
 impl TypedSuggestion {
     pub fn datatype(&self) -> NamedNodeRef<'static> { self.kind.datatype() }
 
-    /// The number of values with a suggestion: none when the column's
-    /// text exceeded [`MAX_TEXT_BYTES`].
-    pub fn len(&self) -> usize { if self.values { self.rows.len() } else { 0 } }
-
-    pub fn is_empty(&self) -> bool { self.len() == 0 }
-
-    /// The `i`th value's row and suggested literal.
-    pub fn value(&self, i: usize) -> (RowNumber, Literal) {
-        let start = if i == 0 {
-            0
-        } else {
-            self.rows[i - 1].1 as usize
-        };
-        let (row, end) = self.rows[i];
-        (
-            row,
-            self.kind.literal(&self.text[start..end as usize]),
-        )
+    /// The number of values with a suggestion not read yet: none when the
+    /// column's text exceeded [`MAX_TEXT_BYTES`].
+    pub fn remaining(&self) -> usize {
+        self.values.as_ref().map_or(0, ValueReader::remaining)
     }
 
-    /// Every value's row and suggested literal.
-    pub fn values(&self) -> impl Iterator<Item = (RowNumber, Literal)> + '_ {
-        (0..self.len()).map(|i| self.value(i))
+    /// The next value's row and suggested literal, from the view's `spool`.
+    pub fn next(
+        &mut self,
+        spool: &mut Spool,
+    ) -> io::Result<Option<(RowNumber, Literal)>> {
+        let Some(values) = &mut self.values else {
+            return Ok(None)
+        };
+        let value = values.next(spool)?;
+        Ok(value.map(|(row, text)| (row, self.kind.literal(text))))
     }
 }
 
 impl TypedColumn {
     /// One captured cell of the column.
-    pub fn observe(&mut self, row: RowNumber, cell: &CellValue) {
+    pub fn observe(
+        &mut self,
+        row: RowNumber,
+        cell: &CellValue,
+        spool: &mut Spool,
+    ) -> io::Result<()> {
         if self.kinds == 0 {
-            return;
+            return Ok(());
         }
         let CellValue::Text(text) = cell else {
             // Typed cells already carry their datatype; nulls are not text.
             self.reject();
-            return;
+            return Ok(());
         };
         let s = text.trim();
         self.kinds &= Kind::of(s);
         self.seen = true;
         if self.kinds == 0 {
             self.reject();
-            return;
+            return Ok(());
         }
-        if self.kept {
-            match u32::try_from(self.text.len() + s.len()) {
-                Ok(end) if end as usize <= MAX_TEXT_BYTES => {
-                    self.text.push_str(s);
-                    self.rows.push((row, end));
-                },
-                _ => {
-                    self.kept = false;
-                    self.rows = Vec::new();
-                    self.text = String::new();
-                },
+        if let Some(values) = &mut self.values {
+            if values.text_bytes() + s.len() > MAX_TEXT_BYTES {
+                self.values = None;
+            } else {
+                values.push(row, s, spool)?;
             }
         }
+        Ok(())
     }
 
     fn reject(&mut self) {
         self.kinds = 0;
-        self.rows = Vec::new();
-        self.text = String::new();
+        self.values = None;
     }
 
     /// The most specific datatype every value has, if any.
@@ -214,9 +203,7 @@ impl TypedColumn {
         let kind = Kind::ALL.into_iter().find(|k| self.kinds & k.bit() != 0)?;
         Some(TypedSuggestion {
             kind,
-            rows: self.rows,
-            text: self.text,
-            values: self.kept,
+            values: self.values.map(ValueLog::into_reader),
         })
     }
 }
@@ -227,14 +214,21 @@ mod tests {
 
     fn suggest(texts: &[&str]) -> Option<(String, Vec<String>)> {
         let mut c = TypedColumn::default();
+        let mut spool = Spool::default();
         for (row, t) in texts.iter().enumerate() {
             c.observe(
                 RowNumber(row as u64),
                 &CellValue::Text((*t).into()),
-            );
+                &mut spool,
+            )
+            .unwrap();
         }
-        let s = c.finish()?;
-        let values = s.values().map(|(_, l)| l.value().to_owned()).collect();
+        let mut s = c.finish()?;
+        let mut values = Vec::new();
+        while let Some((row, literal)) = s.next(&mut spool).unwrap() {
+            assert_eq!(row.0, values.len() as u64);
+            values.push(literal.value().to_owned());
+        }
         Some((
             s.datatype().as_str().rsplit('#').next().unwrap().to_owned(),
             values,
@@ -287,8 +281,23 @@ mod tests {
     #[test]
     fn a_typed_cell_rejects_the_column() {
         let mut c = TypedColumn::default();
-        c.observe(RowNumber(0), &CellValue::Text("1".into()));
-        c.observe(RowNumber(1), &CellValue::Integer(2));
+        let mut spool = Spool::default();
+        c.observe(
+            RowNumber(0),
+            &CellValue::Text("1".into()),
+            &mut spool,
+        )
+        .unwrap();
+        c.observe(RowNumber(1), &CellValue::Integer(2), &mut spool)
+            .unwrap();
         assert!(c.finish().is_none());
+    }
+
+    #[test]
+    fn beyond_the_text_limit_only_the_datatype_is_suggested() {
+        let text = format!("0.{}", "5".repeat(MAX_TEXT_BYTES / 4 - 2));
+        let texts = [text.as_str(); 5];
+        assert_eq!(suggest(&texts[..4]).unwrap().1.len(), 4);
+        assert_eq!(suggest(&texts), Some(("decimal".into(), vec![])));
     }
 }

@@ -3,6 +3,7 @@
 use {
     oxrdf::{Dataset, Literal, NamedNode, NamedNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
+    std::collections::HashMap,
     triplify::{
         Triplify,
         checksum::ChecksumMode,
@@ -114,4 +115,50 @@ async fn each_column_gets_its_most_specific_shared_datatype() {
         (l.value(), l.datatype()),
         ("2026-12-07T09:30:00", xsd::DATE_TIME)
     );
+}
+
+/// More values than a column keeps in memory, with gaps between the rows.
+#[tokio::test]
+async fn a_long_column_gets_every_suggestion() {
+    const ROWS: usize = 12_000;
+    let mut csv = String::from("id,at,active\n");
+    for r in 0..ROWS {
+        let active = match r % 3 {
+            0 => "Y",
+            1 => "N",
+            _ => "",
+        };
+        csv += &format!(
+            "+{r},2026-12-07 09:{:02}:{:02},{active}\n",
+            r / 60 % 60,
+            r % 60
+        );
+    }
+    let ds = capture(&csv).await;
+    let (mut texts, mut suggestions) = (HashMap::new(), HashMap::new());
+    for q in &ds {
+        let TermRef::Literal(l) = q.object else {
+            continue
+        };
+        if q.predicate == raw::LITERAL_VALUE {
+            texts.insert(q.subject, l.value());
+        } else if q.predicate == raw::SUGGESTED_VALUE {
+            suggestions.insert(q.subject, l);
+        }
+    }
+    assert_eq!(texts.len(), 2 * ROWS + ROWS / 3 * 2);
+    assert_eq!(suggestions.len(), texts.len());
+    for (value, text) in texts {
+        let (lexical, datatype) = match text {
+            "Y" => ("true".to_owned(), xsd::BOOLEAN),
+            "N" => ("false".to_owned(), xsd::BOOLEAN),
+            t if t.starts_with('+') => (t[1..].to_owned(), xsd::INTEGER),
+            t => (t.replace(' ', "T"), xsd::DATE_TIME),
+        };
+        let suggested = suggestions[&value];
+        assert_eq!(
+            (suggested.value(), suggested.datatype()),
+            (lexical.as_str(), datatype)
+        );
+    }
 }
