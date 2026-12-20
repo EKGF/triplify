@@ -9,9 +9,9 @@ grapharch:
 
 # Performance
 
-Triplify streams: memory stays flat however large the input is. The most
-expensive step, encoding the output, runs on every core, even when the input
-is a single file.
+Triplify streams: memory does not grow with the number of rows, except for
+[workbooks](#memory). The most expensive step, encoding the output, runs on
+every core, even when the input is a single file.
 
 ## Measurements
 
@@ -34,7 +34,8 @@ Each CSV row becomes about 43 quads: one `raw:Row`, plus four quads for each
 ## How it is fast
 
 - **One pass, streaming.** Each source is read once. Quads flow through
-  bounded channels to the writer, so memory does not grow with input size.
+  bounded channels to the writer, so memory does not grow with the
+  number of rows.
 - **Parallel encoding.** Producers hand structured batches to a pool of
   encoder threads. N-Quads is a set of lines, so batches can be encoded and
   written in any order, and one large file uses all cores. The encoder writes
@@ -59,12 +60,31 @@ an Apple M3 Max with 16 cores, writing N-Quads to a file:
 | --- | --- | --- | --- | --- |
 | CSV, 200,000 rows × 10 columns (17 MB), 0.3.7 | 10.2M | 82.8 s | 81 s | 17.7 GiB |
 | same, sorted on disk | 10.2M | 15.1 s | 16 s | 538 MiB |
-| CSV, 3.5M rows × 10 columns (295 MB), sorted on disk | 178M (32.6 GB) | 407 s | 399 s | 1,029 MiB |
+| CSV, 3.5M rows × 10 columns (295 MB), sorted on disk | 178M (32.6 GB) | 409 s | 418 s | 507 MiB |
 
-Peak memory is that of the whole process. Reading the 295 MB file takes about
-1 GiB with streamed output as well: suggesting column types keeps up to 16
-million values for each candidate column. The sort adds no more than its
-budget.
+Peak memory is that of the whole process.
+
+## Memory
+
+Peak resident memory for the same columns at different sizes, written as
+N-Quads to `/dev/null` on an Apple M3 Max with 16 cores:
+
+| Input | Size | Four times the size |
+| --- | --- | --- |
+| CSV × 10 columns | 437 MiB (0.9M rows) | 430 MiB (3.5M rows) |
+| Parquet × 8 typed columns | 357 MiB (1.75M rows) | 370 MiB (7M rows) |
+| XLSX × 8 columns, one of them formulas | 57 MiB (175,000 rows) | 143 MiB (700,000 rows) |
+| ODS × 5 text columns | 129 MiB (50,000 rows) | 354 MiB (200,000 rows) |
+| Small CSV files | 75 MiB (10,000 files) | 157 MiB (40,000 files) |
+
+Most of the memory for CSV and Parquet is batches on their way to the encoders.
+Their number is fixed by the number of cores.
+
+- Values that wait for a [suggested datatype](output-model.md#suggested-values)
+  go to a temporary file beyond 16 KiB per column.
+- Workbooks grow with their size: the formulas of a sheet are kept while it is
+  read, and XLS and ODS sheets are loaded completely.
+- A run remembers every file until it ends, about 3 KiB each.
 
 ## Reproduce
 
