@@ -612,7 +612,7 @@ impl Dump {
                         builder.cell(row, u32::try_from(c)?, cell)?;
                     }
                     row += 1;
-                    builder.view().out().flush_if_full().await?;
+                    builder.view().flush_if_full().await?;
                 }
                 let next = loop {
                     match scanner.head(buf).await? {
@@ -631,7 +631,7 @@ impl Dump {
                     other => break other,
                 }
             };
-            builder.finish()?;
+            builder.finish().await?;
             next
         };
         for (c, t) in types.iter().enumerate() {
@@ -642,10 +642,7 @@ impl Dump {
                 );
             }
         }
-        let mut pending = view.take_suggestions();
-        while view.emit_suggestions(&mut pending)? {
-            view.out().flush_if_full().await?;
-        }
+        view.emit_suggestions().await?;
         Ok(next)
     }
 }

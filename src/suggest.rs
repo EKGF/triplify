@@ -17,10 +17,9 @@ pub mod spool;
 mod typed;
 
 use {
-    crate::{emit::CellValue, iri::RowNumber},
+    crate::{emit::CellValue, iri::RowNumber, spill::SpillError},
     oxrdf::Literal,
     spool::{Spool, ValueLog, ValueReader},
-    std::io,
 };
 pub use {
     spool::BLOCK_BYTES,
@@ -48,9 +47,9 @@ impl ColumnSuggester {
         row: RowNumber,
         cell: &CellValue,
         spool: &mut Spool,
-    ) -> io::Result<()> {
-        self.boolean.observe(row, cell, spool)?;
-        self.typed.observe(row, cell, spool)
+    ) {
+        self.boolean.observe(row, cell, spool);
+        self.typed.observe(row, cell, spool);
     }
 
     /// A boolean pair first, otherwise the most specific shared datatype.
@@ -63,32 +62,51 @@ impl ColumnSuggester {
 }
 
 impl Suggestion {
-    /// The number of suggested values not read yet.
-    pub fn remaining(&self) -> usize {
+    fn values(&self) -> Option<&ValueReader> {
         match self {
-            Self::Boolean(s) => s.values.remaining(),
-            Self::Typed(s) => s.remaining(),
+            Self::Boolean(s) => Some(&s.values),
+            Self::Typed(s) => s.values(),
         }
     }
 
-    /// The next value's row and suggested literal, from the view's `spool`.
-    pub fn next(
+    /// The number of suggested values not read yet.
+    pub fn remaining(&self) -> usize {
+        self.values().map_or(0, ValueReader::remaining)
+    }
+
+    /// Whether [`Self::load`] must come before [`Self::next_value`].
+    pub fn must_load(&self) -> bool {
+        self.values().is_some_and(ValueReader::must_load)
+    }
+
+    /// Get the next values from the view's `spool`.
+    pub async fn load(&mut self, spool: &mut Spool) -> Result<(), SpillError> {
+        let values = match self {
+            Self::Boolean(s) => Some(&mut s.values),
+            Self::Typed(s) => s.values_mut(),
+        };
+        match values {
+            Some(values) => values.load(spool).await,
+            None => Ok(()),
+        }
+    }
+
+    /// The next value's row and suggested literal.
+    pub fn next_value(
         &mut self,
-        spool: &mut Spool,
-    ) -> io::Result<Option<(RowNumber, Literal)>> {
+    ) -> Result<Option<(RowNumber, Literal)>, SpillError> {
         match self {
-            Self::Boolean(s) => s.next(spool),
-            Self::Typed(s) => s.next(spool),
+            Self::Boolean(s) => s.next_value(),
+            Self::Typed(s) => s.next_value(),
         }
     }
 }
 
 impl BooleanSuggestion {
-    fn next(
+    fn next_value(
         &mut self,
-        spool: &mut Spool,
-    ) -> io::Result<Option<(RowNumber, Literal)>> {
-        let value = self.values.next(spool)?;
+    ) -> Result<Option<(RowNumber, Literal)>, SpillError> {
+        let value = self.values.next_value()?;
         Ok(value
             .map(|(row, text)| (row, Literal::from(text == self.true_text))))
     }
@@ -137,14 +155,14 @@ impl BooleanColumn {
         row: RowNumber,
         cell: &CellValue,
         spool: &mut Spool,
-    ) -> io::Result<()> {
+    ) {
         if matches!(self, Self::Rejected) {
-            return Ok(());
+            return;
         }
         let CellValue::Text(text) = cell else {
             // A typed or null cell: not a column of boolean texts.
             *self = Self::Rejected;
-            return Ok(());
+            return;
         };
         if let Self::Empty = self {
             *self = Self::Candidate {
@@ -153,20 +171,20 @@ impl BooleanColumn {
             };
         }
         let Self::Candidate { texts, values } = self else {
-            return Ok(())
+            return
         };
         if !texts.contains(text) {
             if texts.len() == 2 || !is_boolean_text(text) {
                 *self = Self::Rejected;
-                return Ok(());
+                return;
             }
             texts.push(text.clone());
         }
         if values.len() >= MAX_VALUES {
             *self = Self::Rejected;
-            return Ok(());
+            return;
         }
-        values.push(row, text, spool)
+        values.push(row, text, spool);
     }
 
     /// The suggestion, if the column held exactly the two texts of one pair.
@@ -215,27 +233,26 @@ mod tests {
                 RowNumber(row as u64),
                 &CellValue::Text((*t).into()),
                 &mut spool,
-            )
-            .unwrap();
+            );
         }
         c.finish()
     }
 
-    #[test]
-    fn a_column_of_one_pair_is_boolean_with_its_own_texts() {
+    #[tokio::test]
+    async fn a_column_of_one_pair_is_boolean_with_its_own_texts() {
         let mut s = column(&["N", "Y", "Y"]).unwrap();
         assert_eq!(
             (s.true_text.as_str(), s.false_text.as_str()),
             ("Y", "N")
         );
-        let mut spool = Spool::default();
+        s.values.load(&mut Spool::default()).await.unwrap();
         for (row, value) in [(0, false), (1, true), (2, true)] {
             assert_eq!(
-                s.next(&mut spool).unwrap(),
+                s.next_value().unwrap(),
                 Some((RowNumber(row), Literal::from(value)))
             );
         }
-        assert_eq!(s.next(&mut spool).unwrap(), None);
+        assert_eq!(s.next_value().unwrap(), None);
         let s = column(&["Ja", "Nee"]).unwrap();
         assert_eq!(s.true_text, "Ja");
         assert!(column(&["no", "yes"]).is_some());
@@ -275,7 +292,7 @@ mod tests {
         .iter()
         .enumerate()
         {
-            c.observe(RowNumber(row as u64), cell, &mut spool).unwrap();
+            c.observe(RowNumber(row as u64), cell, &mut spool);
         }
         assert!(c.finish().is_none());
     }

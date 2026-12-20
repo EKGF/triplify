@@ -68,11 +68,8 @@ impl Layout {
                 Self::Lines => rows.lines(input)?,
                 Self::Document => rows.document(input)?,
             }
-            rows.table.finish()?;
-            let mut pending = view.take_suggestions();
-            while view.emit_suggestions(&mut pending)? {
-                view.out().flush_if_full_blocking()?;
-            }
+            rows.table.finish_blocking()?;
+            view.emit_suggestions_blocking()?;
         }
         emitter.out().flush_blocking()?;
         Ok(emitter)
@@ -548,7 +545,7 @@ impl<'v, 'e> Rows<'v, 'e> {
 
     fn end_row(&mut self) -> anyhow::Result<()> {
         self.row += 1;
-        self.table.view().out().flush_if_full_blocking()?;
+        self.table.view().flush_if_full_blocking()?;
         Ok(())
     }
 

@@ -5,57 +5,75 @@
 //! to qualify. Reading the source again would need a second download,
 //! decompression and parse, so a [`ValueLog`] keeps each column's values:
 //! the last [`BLOCK_BYTES`] in memory, and full blocks before them in the
-//! view's [`Spool`]. Short columns never reach the disk.
+//! view's [`Spool`]. Small views never reach the disk.
 
-use {
-    crate::iri::RowNumber,
-    std::{
-        fs::File,
-        io::{self, Read, Seek, SeekFrom, Write},
-    },
+use crate::{
+    iri::RowNumber,
+    spill::{Extent, SpillError, SpillFile},
 };
 
 /// Encoded values a column keeps in memory before they go to the spool.
 pub const BLOCK_BYTES: usize = 16 * 1024;
 
-/// The blocks of one view's columns, in an anonymous temporary file that
-/// exists only once there is a block to write. The operating system removes
-/// it when it is closed, however the process ends.
+/// Blocks a view collects before they are written together.
+const WRITE_BYTES: usize = 256 * 1024;
+
+/// The blocks of one view's columns. Adding a block only takes memory;
+/// [`Self::store`] writes the collected ones once there are
+/// [`WRITE_BYTES`], so a small view has no file at all.
 #[derive(Debug, Default)]
 pub struct Spool {
-    file: Option<File>,
-    end:  u64,
-}
-
-/// Where a block is in the [`Spool`].
-#[derive(Debug, Clone, Copy)]
-struct Block {
-    start: u64,
-    len:   usize,
+    file:    SpillFile,
+    /// The blocks after those in `file`.
+    pending: Vec<u8>,
 }
 
 impl Spool {
-    /// Append a block. All writes come before the first read.
-    fn write(&mut self, bytes: &[u8]) -> io::Result<Block> {
-        let file = match &mut self.file {
-            Some(file) => file,
-            none => none.insert(tempfile::tempfile()?),
-        };
-        file.write_all(bytes)?;
-        let block = Block { start: self.end, len: bytes.len() };
-        self.end += bytes.len() as u64;
-        Ok(block)
+    #[cfg(test)]
+    pub(crate) fn new_in(directory: std::path::PathBuf) -> Self {
+        Self {
+            file: SpillFile::new_in(directory),
+            ..Self::default()
+        }
     }
 
-    /// Replace the contents of `into` with `block`.
-    fn read(&mut self, block: Block, into: &mut Vec<u8>) -> io::Result<()> {
-        let file = self
-            .file
-            .as_mut()
-            .ok_or_else(|| io::Error::other("block of another spool"))?;
-        file.seek(SeekFrom::Start(block.start))?;
-        into.resize(block.len, 0);
-        file.read_exact(into)
+    /// Add a block.
+    fn put(&mut self, bytes: &[u8]) -> Extent {
+        let start = self.file.end() + self.pending.len() as u64;
+        self.pending.extend_from_slice(bytes);
+        Extent::new(start, bytes.len())
+    }
+
+    /// Whether enough is collected for [`Self::store`] to write it.
+    pub fn is_full(&self) -> bool { self.pending.len() >= WRITE_BYTES }
+
+    /// Write the collected blocks, if there are enough.
+    pub async fn store(&mut self) -> Result<(), SpillError> {
+        if self.is_full() {
+            self.file.append(&self.pending).await?;
+            self.pending.clear();
+            // After a row of many columns or of long texts.
+            self.pending.shrink_to(WRITE_BYTES + BLOCK_BYTES);
+        }
+        Ok(())
+    }
+
+    /// The contents of `block`, in `buffer`'s allocation.
+    async fn read(
+        &mut self,
+        block: Extent,
+        mut buffer: Vec<u8>,
+    ) -> Result<Vec<u8>, SpillError> {
+        let Some(start) = block.start().checked_sub(self.file.end()) else {
+            return self.file.read(block, buffer).await;
+        };
+        let bytes = usize::try_from(start)
+            .ok()
+            .and_then(|start| self.pending.get(start..)?.get(..block.len()))
+            .ok_or(SpillError::Corrupt("a block of another view"))?;
+        buffer.clear();
+        buffer.extend_from_slice(bytes);
+        Ok(buffer)
     }
 }
 
@@ -65,7 +83,7 @@ impl Spool {
 /// text's length, both as LEB128, then the text. Blocks hold whole values.
 #[derive(Debug, Default)]
 pub struct ValueLog {
-    blocks:     Vec<Block>,
+    blocks:     Vec<Extent>,
     tail:       Vec<u8>,
     last:       u64,
     values:     usize,
@@ -81,17 +99,12 @@ impl ValueLog {
     /// The total length of the texts.
     pub fn text_bytes(&self) -> usize { self.text_bytes }
 
-    pub fn push(
-        &mut self,
-        row: RowNumber,
-        text: &str,
-        spool: &mut Spool,
-    ) -> io::Result<()> {
+    pub fn push(&mut self, row: RowNumber, text: &str, spool: &mut Spool) {
         // Two LEB128 integers take at most 20 bytes.
         if !self.tail.is_empty() &&
             self.tail.len() + text.len() + 20 > BLOCK_BYTES
         {
-            self.blocks.push(spool.write(&self.tail)?);
+            self.blocks.push(spool.put(&self.tail));
             self.tail.clear();
             // After a text longer than a block.
             self.tail.shrink_to(BLOCK_BYTES);
@@ -102,7 +115,6 @@ impl ValueLog {
         self.last = row.0;
         self.values += 1;
         self.text_bytes += text.len();
-        Ok(())
     }
 
     fn put_number(&mut self, mut n: u64) {
@@ -129,7 +141,7 @@ impl ValueLog {
 /// Reads a [`ValueLog`] back in order.
 #[derive(Debug)]
 pub struct ValueReader {
-    blocks: std::vec::IntoIter<Block>,
+    blocks: std::vec::IntoIter<Extent>,
     tail:   Vec<u8>,
     /// The block being read, up to `at`.
     block:  Vec<u8>,
@@ -142,90 +154,102 @@ impl ValueReader {
     /// The number of values not read yet.
     pub fn remaining(&self) -> usize { self.left }
 
-    /// The next value; `spool` is the one its log was written to.
-    pub fn next(
+    /// Whether [`Self::load`] must come before [`Self::next_value`].
+    pub fn must_load(&self) -> bool {
+        self.at == self.block.len() && self.left > 0
+    }
+
+    /// Get the next block; `spool` is the one the log was written to.
+    pub async fn load(&mut self, spool: &mut Spool) -> Result<(), SpillError> {
+        self.at = 0;
+        let used = std::mem::take(&mut self.block);
+        // Taken off the list only once read, so that nothing is skipped if
+        // this future is dropped.
+        self.block = match self.blocks.as_slice().first() {
+            Some(&block) => spool.read(block, used).await?,
+            None => std::mem::take(&mut self.tail),
+        };
+        self.blocks.next();
+        Ok(())
+    }
+
+    /// The next value, from the block in memory.
+    pub fn next_value(
         &mut self,
-        spool: &mut Spool,
-    ) -> io::Result<Option<(RowNumber, &str)>> {
+    ) -> Result<Option<(RowNumber, &str)>, SpillError> {
         if self.left == 0 {
             return Ok(None);
         }
-        if self.at == self.block.len() {
-            match self.blocks.next() {
-                Some(block) => spool.read(block, &mut self.block)?,
-                None => self.block = std::mem::take(&mut self.tail),
-            }
-            self.at = 0;
-        }
         self.row = self.row.wrapping_add(self.number()?);
-        let len = usize::try_from(self.number()?).map_err(corrupt)?;
+        let len = self.number()?;
         let start = self.at;
         let text = start
-            .checked_add(len)
+            .checked_add(usize::try_from(len).unwrap_or(usize::MAX))
             .and_then(|end| self.block.get(start..end))
-            .ok_or_else(|| corrupt("a value ends after its block"))?;
-        self.at += len;
+            .ok_or(SpillError::Corrupt(
+                "a value ends after its block",
+            ))?;
+        self.at += text.len();
         self.left -= 1;
-        let text = std::str::from_utf8(text).map_err(corrupt)?;
+        let text = std::str::from_utf8(text)
+            .map_err(|_| SpillError::Corrupt("a text is not UTF-8"))?;
         Ok(Some((RowNumber(self.row), text)))
     }
 
-    fn number(&mut self) -> io::Result<u64> {
+    fn number(&mut self) -> Result<u64, SpillError> {
         let mut n = 0;
         for shift in (0..64).step_by(7) {
-            let byte = *self
-                .block
-                .get(self.at)
-                .ok_or_else(|| corrupt("a number ends after its block"))?;
+            let byte = *self.block.get(self.at).ok_or(SpillError::Corrupt(
+                "a number ends after its block",
+            ))?;
             self.at += 1;
             n |= u64::from(byte & 0x7F) << shift;
             if byte < 0x80 {
                 return Ok(n);
             }
         }
-        Err(corrupt("a number is too long"))
+        Err(SpillError::Corrupt("a number is too long"))
     }
-}
-
-/// The temporary file does not hold what was written to it.
-fn corrupt(
-    cause: impl Into<Box<dyn std::error::Error + Send + Sync>>,
-) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, cause)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use {super::*, crate::spill::StalledDisk};
 
-    fn read(log: ValueLog, spool: &mut Spool) -> Vec<(u64, String)> {
+    async fn read(log: ValueLog, spool: &mut Spool) -> Vec<(u64, String)> {
         let mut reader = log.into_reader();
         let mut values = Vec::new();
-        while let Some((row, text)) = reader.next(spool).unwrap() {
+        loop {
+            if reader.must_load() {
+                reader.load(spool).await.unwrap();
+            }
+            let Some((row, text)) = reader.next_value().unwrap() else {
+                break;
+            };
             values.push((row.0, text.to_owned()));
         }
         assert_eq!(reader.remaining(), 0);
         values
     }
 
-    #[test]
-    fn a_short_column_stays_in_memory() {
+    #[tokio::test]
+    async fn a_short_column_stays_in_memory() {
         let mut spool = Spool::default();
         let mut log = ValueLog::default();
-        log.push(RowNumber(3), "é", &mut spool).unwrap();
-        log.push(RowNumber(300), "", &mut spool).unwrap();
+        log.push(RowNumber(3), "é", &mut spool);
+        log.push(RowNumber(300), "", &mut spool);
         assert_eq!((log.len(), log.text_bytes()), (2, 2));
-        assert_eq!(read(log, &mut spool), [
+        assert_eq!(read(log, &mut spool).await, [
             (3, "é".into()),
             (300, String::new())
         ]);
-        assert!(spool.file.is_none());
+        assert_eq!(spool.file.end(), 0);
     }
 
     /// Two columns of one view, with texts shorter than, as long as and
     /// longer than a block, and rows far apart, repeated and descending.
-    #[test]
-    fn interleaved_columns_come_back_in_order() {
+    #[tokio::test]
+    async fn interleaved_columns_come_back_in_order() {
         let mut spool = Spool::default();
         let mut logs = [ValueLog::default(), ValueLog::default()];
         let mut want = [Vec::new(), Vec::new()];
@@ -243,14 +267,59 @@ mod tests {
                     502 => "z".repeat(BLOCK_BYTES - 20),
                     _ => format!("{c}:{i}"),
                 };
-                log.push(RowNumber(row), &text, &mut spool).unwrap();
+                log.push(RowNumber(row), &text, &mut spool);
                 want[c].push((row, text));
             }
+            spool.store().await.unwrap();
         }
+        assert!(spool.file.end() > 0 && !spool.pending.is_empty());
         for (log, want) in logs.into_iter().zip(want) {
             assert!(log.blocks.len() > 3);
             assert!(log.tail.capacity() <= BLOCK_BYTES);
-            assert!(read(log, &mut spool) == want);
+            assert!(read(log, &mut spool).await == want);
         }
+    }
+    /// Another task on the same thread keeps running while the disk is slow,
+    /// both when blocks are written and when they are read back. A write or
+    /// a read given up on meanwhile loses nothing.
+    #[test]
+    fn a_slow_disk_does_not_block_the_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        StalledDisk::runtime().block_on(async {
+            let mut spool = Spool::new_in(dir.path().to_owned());
+            let mut log = ValueLog::default();
+            let mut rows = 0;
+            while !spool.is_full() {
+                log.push(RowNumber(rows), "value", &mut spool);
+                rows += 1;
+            }
+            let disk = StalledDisk::stall();
+            let mut store = Box::pin(spool.store());
+            assert!(futures::poll!(store.as_mut()).is_pending());
+            drop(store);
+            disk.assert_not_blocked_by(spool.store()).await.unwrap();
+            assert!(spool.pending.is_empty());
+
+            let mut reader = log.into_reader();
+            assert!(reader.must_load());
+            let disk = StalledDisk::stall();
+            let mut load = Box::pin(reader.load(&mut spool));
+            assert!(futures::poll!(load.as_mut()).is_pending());
+            drop(load);
+            disk.assert_not_blocked_by(reader.load(&mut spool))
+                .await
+                .unwrap();
+            for row in 0..rows {
+                if reader.must_load() {
+                    reader.load(&mut spool).await.unwrap();
+                }
+                assert_eq!(
+                    reader.next_value().unwrap(),
+                    Some((RowNumber(row), "value"))
+                );
+            }
+            assert!(reader.next_value().unwrap().is_none());
+        });
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

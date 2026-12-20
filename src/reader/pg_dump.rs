@@ -248,9 +248,9 @@ pub async fn read(
                     builder.cell(row, u32::try_from(c)?, cell)?;
                 }
                 row += 1;
-                builder.view().out().flush_if_full().await?;
+                builder.view().flush_if_full().await?;
             }
-            builder.finish()?;
+            builder.finish().await?;
         }
         for (c, t) in types.iter().enumerate() {
             if let Some(t) = t {
@@ -260,10 +260,7 @@ pub async fn read(
                 );
             }
         }
-        let mut pending = view.take_suggestions();
-        while view.emit_suggestions(&mut pending)? {
-            view.out().flush_if_full().await?;
-        }
+        view.emit_suggestions().await?;
     }
     anyhow::ensure!(
         signed,

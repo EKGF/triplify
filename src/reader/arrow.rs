@@ -165,16 +165,13 @@ pub fn emit_parts(
                         table.cell(row, u32::try_from(c)?, column.cell(i)?)?;
                     }
                     row += 1;
-                    table.view().out().flush_if_full_blocking()?;
+                    table.view().flush_if_full_blocking()?;
                 }
             }
         }
         table.set_part(None)?;
-        table.finish()?;
-        let mut pending = view.take_suggestions();
-        while view.emit_suggestions(&mut pending)? {
-            view.out().flush_if_full_blocking()?;
-        }
+        table.finish_blocking()?;
+        view.emit_suggestions_blocking()?;
     }
     emitter.out().flush_blocking()?;
     Ok(emitter)

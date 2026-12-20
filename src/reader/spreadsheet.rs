@@ -128,7 +128,7 @@ fn read_blocking<RS: Read + Seek>(
                         col,
                         value,
                     )?;
-                    table.view().out().flush_if_full_blocking()?;
+                    table.view().flush_if_full_blocking()?;
                 }
             },
             other => {
@@ -144,19 +144,17 @@ fn read_blocking<RS: Read + Seek>(
                             CellValue::from_data(data),
                         )?;
                     }
-                    table.view().out().flush_if_full_blocking()?;
+                    table.view().flush_if_full_blocking()?;
                 }
             },
         }
         // Formula cells the value stream never reported (no cached value).
         for ((row, col), f) in std::mem::take(&mut formulas) {
             table.formula_cell(row, col, None, f)?;
+            table.view().flush_if_full_blocking()?;
         }
-        table.finish()?;
-        let mut pending = view.take_suggestions();
-        while view.emit_suggestions(&mut pending)? {
-            view.out().flush_if_full_blocking()?;
-        }
+        table.finish_blocking()?;
+        view.emit_suggestions_blocking()?;
     }
     emitter.out().flush_blocking()?;
     Ok(emitter)

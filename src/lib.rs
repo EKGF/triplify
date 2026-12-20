@@ -33,6 +33,7 @@ pub mod row_digest;
 #[cfg(feature = "standalone")]
 pub mod s3;
 pub mod source;
+pub mod spill;
 #[cfg(feature = "standalone")]
 pub mod structural;
 pub mod suggest;

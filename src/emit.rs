@@ -11,6 +11,7 @@ use {
         null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
         row_digest::RowDigester,
+        spill,
         suggest::{ColumnSuggester, Suggestion, spool::Spool},
         temporal::{UtcDateTime, XsdLexical},
         vocab::{prov, raw, rdf, rdfs, xsd},
@@ -579,16 +580,11 @@ impl SourceEmitter {
     }
 }
 
-/// Suggestions taken from a finished view, emitted in batches.
-pub struct PendingSuggestions {
-    items:   std::vec::IntoIter<(ColumnNumber, Suggestion)>,
-    /// The column whose values are being emitted, after its column quads.
-    current: Option<(ColumnNumber, Suggestion)>,
-    /// Holds the values that did not stay in memory.
-    spool:   Spool,
-}
-
 /// Emits columns, rows and values of one view.
+///
+/// Emitting only takes memory. Call [`Self::flush_if_full`] after every row:
+/// it waits for the writer and for the view's temporary files, and is what
+/// keeps memory bounded.
 #[derive(Debug)]
 pub struct ViewEmitter<'a> {
     iris:       ViewIris,
@@ -634,6 +630,47 @@ impl ViewEmitter<'_> {
     }
 
     pub fn out(&mut self) -> &mut GraphEmitter { self.out }
+
+    /// Whether the suggested values or the row keys in memory are to be
+    /// written to a temporary file.
+    fn must_spill(&self) -> bool {
+        self.spool.is_full() ||
+            self.mapping.as_ref().is_some_and(ViewMapping::is_full)
+    }
+
+    /// Write what has outgrown memory to temporary files.
+    async fn spill(&mut self) -> anyhow::Result<()> {
+        self.spool
+            .store()
+            .await
+            .context("cannot keep suggested values in a temporary file")?;
+        if let Some(mapping) = &mut self.mapping {
+            mapping
+                .store()
+                .await
+                .context("cannot keep row keys in a temporary file")?;
+        }
+        Ok(())
+    }
+
+    /// Send the batch if it is full, and spill what has outgrown memory.
+    pub async fn flush_if_full(&mut self) -> anyhow::Result<()> {
+        if self.must_spill() {
+            self.spill().await?;
+        }
+        if self.out.is_full() {
+            self.out.flush().await?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::flush_if_full`] for a reader on a thread of its own.
+    pub fn flush_if_full_blocking(&mut self) -> anyhow::Result<()> {
+        if self.must_spill() {
+            spill::wait_on_thread(self.spill())??;
+        }
+        Ok(self.out.flush_if_full_blocking()?)
+    }
 
     /// The part file the following rows are read from (`raw:fromPart`).
     pub fn set_part(&mut self, part: Option<Node>) { self.part = part; }
@@ -755,50 +792,39 @@ impl ViewEmitter<'_> {
         }
     }
 
-    /// The suggestions of every column that turned out to have one, now
-    /// that each has been read completely. Emit them with
-    /// [`Self::emit_suggestions`].
-    pub fn take_suggestions(&mut self) -> PendingSuggestions {
-        let items: Vec<_> = std::mem::take(&mut self.suggesters)
-            .into_iter()
-            .filter_map(|(c, s)| Some((ColumnNumber(c), s.finish()?)))
-            .collect();
-        PendingSuggestions {
-            items:   items.into_iter(),
-            current: None,
-            spool:   std::mem::take(&mut self.spool),
+    /// Emit the suggestions of every column that turned out to have one, now
+    /// that each has been read completely. Full batches are sent on the way:
+    /// a column's suggestions can be as many quads as it has values.
+    pub async fn emit_suggestions(&mut self) -> anyhow::Result<()> {
+        const READ_BACK: &str = "cannot read suggested values back";
+        let mut spool = std::mem::take(&mut self.spool);
+        for (column, s) in std::mem::take(&mut self.suggesters) {
+            let Some(mut suggestion) = s.finish() else {
+                continue;
+            };
+            let column = ColumnNumber(column);
+            self.emit_suggested_column(column, &suggestion);
+            while suggestion.remaining() > 0 {
+                if self.out.is_full() {
+                    self.out.flush().await?;
+                }
+                if suggestion.must_load() {
+                    suggestion.load(&mut spool).await.context(READ_BACK)?;
+                }
+                if let Some((row, literal)) =
+                    suggestion.next_value().context(READ_BACK)?
+                {
+                    let node: Node = Arc::new(self.iris.value(row, column));
+                    self.out.quad(node, raw::SUGGESTED_VALUE, literal);
+                }
+            }
         }
+        Ok(())
     }
 
-    /// Emit pending suggestions until the batch is full. Returns whether
-    /// any remain, so the caller can flush between batches: a column's
-    /// suggestions can be as many quads as it has values.
-    pub fn emit_suggestions(
-        &mut self,
-        p: &mut PendingSuggestions,
-    ) -> anyhow::Result<bool> {
-        loop {
-            let Some((column, suggestion)) = &mut p.current else {
-                let Some((column, suggestion)) = p.items.next() else {
-                    return Ok(false);
-                };
-                self.emit_suggested_column(column, &suggestion);
-                p.current = Some((column, suggestion));
-                continue;
-            };
-            if suggestion.remaining() > 0 && self.out.is_full() {
-                return Ok(true);
-            }
-            let next = suggestion
-                .next(&mut p.spool)
-                .context("cannot read suggested values back")?;
-            let Some((row, literal)) = next else {
-                p.current = None;
-                continue;
-            };
-            let node: Node = Arc::new(self.iris.value(row, *column));
-            self.out.quad(node, raw::SUGGESTED_VALUE, literal);
-        }
+    /// [`Self::emit_suggestions`] for a reader on a thread of its own.
+    pub fn emit_suggestions_blocking(&mut self) -> anyhow::Result<()> {
+        spill::wait_on_thread(self.emit_suggestions())?
     }
 
     fn emit_suggested_column(&mut self, column: ColumnNumber, s: &Suggestion) {
@@ -881,8 +907,11 @@ impl ViewEmitter<'_> {
     }
 
     /// Check keys across spilled runs (`--mapping`), at the end of a view.
-    pub fn finish_mapping(&mut self) -> anyhow::Result<()> {
-        self.mapping.as_mut().map_or(Ok(()), ViewMapping::finish)
+    pub async fn finish_mapping(&mut self) -> anyhow::Result<()> {
+        match &mut self.mapping {
+            Some(mapping) => mapping.finish().await,
+            None => Ok(()),
+        }
     }
 
     /// Start data row `number` (`physical`: its 1-based row in the
@@ -952,11 +981,11 @@ impl ViewEmitter<'_> {
         out.quad(value.clone(), raw::VALUE_OF, &row_node);
         out.quad(value.clone(), raw::FOR_COLUMN, &column_node);
         let literal = cell.literal();
-        self.suggesters
-            .entry(column.0)
-            .or_default()
-            .observe(row, cell, &mut self.spool)
-            .context("cannot keep suggested values in a temporary file")?;
+        self.suggesters.entry(column.0).or_default().observe(
+            row,
+            cell,
+            &mut self.spool,
+        );
         if let Some(profiles) = &mut self.profiles {
             profiles
                 .entry(column.0)

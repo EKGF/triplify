@@ -20,10 +20,10 @@ use {
             is_time,
             parse_date_time,
         },
+        spill::SpillError,
         vocab::xsd,
     },
     oxrdf::{Literal, NamedNodeRef},
-    std::io,
 };
 
 /// Above this many bytes of text a column still gets its suggested
@@ -138,21 +138,21 @@ pub struct TypedSuggestion {
 impl TypedSuggestion {
     pub fn datatype(&self) -> NamedNodeRef<'static> { self.kind.datatype() }
 
-    /// The number of values with a suggestion not read yet: none when the
-    /// column's text exceeded [`MAX_TEXT_BYTES`].
-    pub fn remaining(&self) -> usize {
-        self.values.as_ref().map_or(0, ValueReader::remaining)
+    /// The values: none when the column's text exceeded [`MAX_TEXT_BYTES`].
+    pub(super) fn values(&self) -> Option<&ValueReader> { self.values.as_ref() }
+
+    pub(super) fn values_mut(&mut self) -> Option<&mut ValueReader> {
+        self.values.as_mut()
     }
 
-    /// The next value's row and suggested literal, from the view's `spool`.
-    pub fn next(
+    /// The next value's row and suggested literal.
+    pub(super) fn next_value(
         &mut self,
-        spool: &mut Spool,
-    ) -> io::Result<Option<(RowNumber, Literal)>> {
+    ) -> Result<Option<(RowNumber, Literal)>, SpillError> {
         let Some(values) = &mut self.values else {
             return Ok(None)
         };
-        let value = values.next(spool)?;
+        let value = values.next_value()?;
         Ok(value.map(|(row, text)| (row, self.kind.literal(text))))
     }
 }
@@ -164,30 +164,29 @@ impl TypedColumn {
         row: RowNumber,
         cell: &CellValue,
         spool: &mut Spool,
-    ) -> io::Result<()> {
+    ) {
         if self.kinds == 0 {
-            return Ok(());
+            return;
         }
         let CellValue::Text(text) = cell else {
             // Typed cells already carry their datatype; nulls are not text.
             self.reject();
-            return Ok(());
+            return;
         };
         let s = text.trim();
         self.kinds &= Kind::of(s);
         self.seen = true;
         if self.kinds == 0 {
             self.reject();
-            return Ok(());
+            return;
         }
         if let Some(values) = &mut self.values {
             if values.text_bytes() + s.len() > MAX_TEXT_BYTES {
                 self.values = None;
             } else {
-                values.push(row, s, spool)?;
+                values.push(row, s, spool);
             }
         }
-        Ok(())
     }
 
     fn reject(&mut self) {
@@ -212,7 +211,7 @@ impl TypedColumn {
 mod tests {
     use super::*;
 
-    fn suggest(texts: &[&str]) -> Option<(String, Vec<String>)> {
+    async fn suggest(texts: &[&str]) -> Option<(String, Vec<String>)> {
         let mut c = TypedColumn::default();
         let mut spool = Spool::default();
         for (row, t) in texts.iter().enumerate() {
@@ -220,12 +219,19 @@ mod tests {
                 RowNumber(row as u64),
                 &CellValue::Text((*t).into()),
                 &mut spool,
-            )
-            .unwrap();
+            );
         }
         let mut s = c.finish()?;
         let mut values = Vec::new();
-        while let Some((row, literal)) = s.next(&mut spool).unwrap() {
+        loop {
+            if let Some(v) = s.values_mut() &&
+                v.must_load()
+            {
+                v.load(&mut spool).await.unwrap();
+            }
+            let Some((row, literal)) = s.next_value().unwrap() else {
+                break;
+            };
             assert_eq!(row.0, values.len() as u64);
             values.push(literal.value().to_owned());
         }
@@ -235,28 +241,32 @@ mod tests {
         ))
     }
 
-    #[test]
-    fn the_most_specific_shared_datatype_wins() {
+    #[tokio::test]
+    async fn the_most_specific_shared_datatype_wins() {
         assert_eq!(
-            suggest(&["1", "+2", "-30"]).unwrap(),
+            suggest(&["1", "+2", "-30"]).await.unwrap(),
             ("integer".into(), vec![
                 "1".into(),
                 "2".into(),
                 "-30".into()
             ])
         );
-        assert_eq!(suggest(&["1", "1.5"]).unwrap().0, "decimal");
-        assert_eq!(suggest(&["1.5", "2E3"]).unwrap().0, "double");
+        assert_eq!(suggest(&["1", "1.5"]).await.unwrap().0, "decimal");
         assert_eq!(
-            suggest(&["2026-12-07", "2027-01-31"]).unwrap().0,
+            suggest(&["1.5", "2E3"]).await.unwrap().0,
+            "double"
+        );
+        assert_eq!(
+            suggest(&["2026-12-07", "2027-01-31"]).await.unwrap().0,
             "date"
         );
         assert_eq!(
-            suggest(&["09:30:00", "23:59:59Z"]).unwrap().0,
+            suggest(&["09:30:00", "23:59:59Z"]).await.unwrap().0,
             "time"
         );
         assert_eq!(
             suggest(&[" 2026-12-07 09:30:00 ", "2026-12-07T10:00:00+01:00"])
+                .await
                 .unwrap(),
             ("dateTime".into(), vec![
                 "2026-12-07T09:30:00".into(),
@@ -265,17 +275,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn anything_ambiguous_or_mixed_gets_no_suggestion() {
+    #[tokio::test]
+    async fn anything_ambiguous_or_mixed_gets_no_suggestion() {
         assert!(
-            suggest(&["00123", "45"]).is_none(),
+            suggest(&["00123", "45"]).await.is_none(),
             "leading zeros are identifiers"
         );
-        assert!(suggest(&["1", "two"]).is_none());
-        assert!(suggest(&["2026-12-07", "09:30:00"]).is_none());
-        assert!(suggest(&["07/12/2026"]).is_none());
-        assert!(suggest(&["INF", "1"]).is_none());
-        assert!(suggest(&[]).is_none());
+        assert!(suggest(&["1", "two"]).await.is_none());
+        assert!(suggest(&["2026-12-07", "09:30:00"]).await.is_none());
+        assert!(suggest(&["07/12/2026"]).await.is_none());
+        assert!(suggest(&["INF", "1"]).await.is_none());
+        assert!(suggest(&[]).await.is_none());
     }
 
     #[test]
@@ -286,18 +296,19 @@ mod tests {
             RowNumber(0),
             &CellValue::Text("1".into()),
             &mut spool,
-        )
-        .unwrap();
-        c.observe(RowNumber(1), &CellValue::Integer(2), &mut spool)
-            .unwrap();
+        );
+        c.observe(RowNumber(1), &CellValue::Integer(2), &mut spool);
         assert!(c.finish().is_none());
     }
 
-    #[test]
-    fn beyond_the_text_limit_only_the_datatype_is_suggested() {
+    #[tokio::test]
+    async fn beyond_the_text_limit_only_the_datatype_is_suggested() {
         let text = format!("0.{}", "5".repeat(MAX_TEXT_BYTES / 4 - 2));
         let texts = [text.as_str(); 5];
-        assert_eq!(suggest(&texts[..4]).unwrap().1.len(), 4);
-        assert_eq!(suggest(&texts), Some(("decimal".into(), vec![])));
+        assert_eq!(suggest(&texts[..4]).await.unwrap().1.len(), 4);
+        assert_eq!(
+            suggest(&texts).await,
+            Some(("decimal".into(), vec![]))
+        );
     }
 }

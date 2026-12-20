@@ -294,9 +294,9 @@ suggestion.
 
 A column only qualifies once its view has been read completely, so the
 suggestions follow the view's values in the output, written in batches.
-Until then, a candidate column keeps its last 16 KiB of values in memory and
-the ones before them in a temporary file, so memory does not grow with the
-number of rows. The file is in the system's temporary directory (`TMPDIR`, or
+Until then, a candidate column keeps its last 16 KiB of values in memory. The
+ones before them are collected per view and written to a temporary file 256 KiB
+at a time, so memory does not grow with the number of rows. The file is in the system's temporary directory (`TMPDIR`, or
 `TEMP` on Windows), holds each value's text plus a few bytes, and is removed
 when the view ends. If it cannot be written, the source fails.
 

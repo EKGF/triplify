@@ -209,11 +209,8 @@ impl Pass {
                 let element = self.element(&start, empty, 1)?;
                 rows.record(element)?;
             }
-            rows.table.finish()?;
-            let mut pending = view.take_suggestions();
-            while view.emit_suggestions(&mut pending)? {
-                view.out().flush_if_full_blocking()?;
-            }
+            rows.table.finish_blocking()?;
+            view.emit_suggestions_blocking()?;
         }
         emitter.out().flush_blocking()?;
         Ok((emitter, self.names))
@@ -468,7 +465,7 @@ impl<'v, 'e> Rows<'v, 'e> {
             self.table.cell(self.row, column, value)?;
         }
         self.row += 1;
-        self.table.view().out().flush_if_full_blocking()?;
+        self.table.view().flush_if_full_blocking()?;
         Ok(())
     }
 }
