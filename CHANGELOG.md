@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.8 (2026-12-20)
 ### Features
 
 - **`--canonical` no longer holds the dataset in memory.** It sorts within
