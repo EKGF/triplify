@@ -3,6 +3,7 @@ use {
     clap::Parser,
     triplify::{
         Triplify,
+        canonical::SortMemory,
         checksum::ChecksumMode,
         dialect::{CsvOptions, Delimiter, TextEncoding},
         emit::Header,
@@ -48,10 +49,15 @@ struct Cli {
     #[arg(long)]
     gsp_stream: bool,
 
-    /// Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in
-    /// memory).
+    /// Emit RDFC-1.0 canonical N-Quads/N-Triples: sorted, without
+    /// duplicates. Output that outgrows --canonical-memory is sorted in the
+    /// system's temporary directory.
     #[arg(long)]
     canonical: bool,
+
+    /// How much memory --canonical may sort in, at least 16 (default 256).
+    #[arg(long, value_name = "MIB", requires = "canonical")]
+    canonical_memory: Option<SortMemory>,
 
     /// Profile every column: exact value/null/distinct counts, most
     /// frequent value, an inferred datatype with its conforming count, and
@@ -216,7 +222,55 @@ impl Cli {
                 Output::stdout(self.canonical)
             },
         };
-        output.with_requested_checksum(self.checksum)
+        output
+            .with_sort_memory(self.canonical_memory.unwrap_or_default())
+            .with_requested_checksum(self.checksum)
+    }
+}
+
+/// A signal asked the process to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum Interrupted {
+    #[error("interrupted; the output is incomplete")]
+    Interrupt,
+    #[cfg(unix)]
+    #[error("terminated; the output is incomplete")]
+    Terminate,
+}
+
+impl Interrupted {
+    /// Wait for a signal; resolves to it, or to why it cannot be awaited.
+    async fn received() -> anyhow::Error {
+        match Self::signal().await {
+            Ok(signal) => signal.into(),
+            Err(e) => anyhow::Error::new(e).context("cannot await signals"),
+        }
+    }
+
+    #[cfg(unix)]
+    async fn signal() -> std::io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            interrupt = tokio::signal::ctrl_c() => {
+                interrupt.map(|()| Self::Interrupt)
+            },
+            _ = terminate.recv() => Ok(Self::Terminate),
+        }
+    }
+
+    #[cfg(not(unix))]
+    async fn signal() -> std::io::Result<Self> {
+        tokio::signal::ctrl_c().await.map(|()| Self::Interrupt)
+    }
+
+    /// The exit code a shell reports for a process this signal ended.
+    fn exit_code(self) -> i32 {
+        match self {
+            Self::Interrupt => 130,
+            #[cfg(unix)]
+            Self::Terminate => 143,
+        }
     }
 }
 
@@ -251,7 +305,7 @@ async fn main() -> anyhow::Result<()> {
         },
         None => DigestManifest::default(),
     };
-    let summary = Triplify::new(cli.paths, output)
+    let outcome = Triplify::new(cli.paths, output)
         .with_known(known)
         .with_manifest_output(cli.write_manifest)
         .with_profile(cli.profile)
@@ -270,8 +324,17 @@ async fn main() -> anyhow::Result<()> {
                 Header::FirstRow
             },
         )
-        .run()
-        .await?;
+        .run_until(Interrupted::received())
+        .await;
+    // Everything is cleaned up by now; exit without waiting for readers
+    // that cannot be interrupted.
+    if let Err(e) = &outcome &&
+        let Some(signal) = e.downcast_ref::<Interrupted>()
+    {
+        eprintln!("Error: {e}");
+        std::process::exit(signal.exit_code());
+    }
+    let summary = outcome?;
     tracing::info!(?summary, "done");
     anyhow::ensure!(
         summary.failed == 0,

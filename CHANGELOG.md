@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+### Features
+
+- **`--canonical` no longer holds the dataset in memory.** It sorts within
+  `--canonical-memory` MiB (256 by default) and spills to the system's
+  temporary directory beyond that. The output is unchanged, byte for byte.
+  200,000 CSV rows take 15 s and 0.5 GiB instead of 83 s and 17.7 GiB.
+
+### Changes
+
+- Ctrl-C and `SIGTERM` remove temporary files and abort uploads before
+  triplify exits, with code 130 or 143.
+- When writing the output fails, the run reports why instead of "quad writer
+  has shut down".
+
 ## 0.3.7 (2026-12-20)
 ### Changes
 

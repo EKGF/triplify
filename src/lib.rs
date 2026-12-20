@@ -3,11 +3,12 @@
 #[cfg(feature = "standalone")]
 pub mod archive;
 #[cfg(feature = "standalone")]
+pub mod canonical;
+#[cfg(feature = "standalone")]
 pub mod checksum;
 pub mod compression;
 pub mod dialect;
 pub mod emit;
-#[cfg(feature = "standalone")]
 pub mod encode;
 pub mod formula;
 #[cfg(feature = "standalone")]

@@ -99,7 +99,7 @@ impl QuadBatch {
                 (GraphName::Iri(graph), triples)
             },
             Self::Triples { triples, .. } => (GraphName::Default, triples),
-            Self::Encoded { .. } => (GraphName::Default, Vec::new()),
+            Self::Encoded(_) => (GraphName::Default, Vec::new()),
         };
         Ok(triples
             .into_iter()

@@ -65,7 +65,8 @@ and whether the file differs from `HEAD`.
 ### Built for big dumps
 
 Files are processed concurrently, one per core, into a single writer. Output
-streams, optionally gzip-compressed, unless you ask for canonical RDF.
+streams, optionally gzip-compressed. Canonical RDF is sorted on disk, in a
+fixed amount of memory.
 
 ## Learn more
 

@@ -5,6 +5,7 @@
 
 use {
     crate::{
+        encode::EncodedLines,
         iri::{ColumnNumber, RowNumber, SourceIris, ViewIris, ViewNumber},
         mapping::{SourceMapping, ViewMapping},
         null::NullMarkers,
@@ -108,18 +109,18 @@ pub struct Triple {
 /// How a batch travels to the writer.
 #[derive(Debug)]
 pub enum QuadBatch {
-    /// Structured triples of one graph, for TriG and canonical output.
+    /// Structured triples of one graph, for TriG output.
     Triples { graph: Node, triples: Vec<Triple> },
     /// N-Quads or N-Triples lines, already encoded by the producer so that
     /// serialization runs in parallel across sources.
-    Encoded { bytes: Vec<u8>, quads: u64 },
+    Encoded(EncodedLines),
 }
 
 impl QuadBatch {
     pub fn quad_count(&self) -> u64 {
         match self {
             Self::Triples { triples, .. } => triples.len() as u64,
-            Self::Encoded { quads, .. } => *quads,
+            Self::Encoded(lines) => lines.quads(),
         }
     }
 
@@ -127,7 +128,7 @@ impl QuadBatch {
     pub fn into_quads(self, keep_graph: bool) -> impl Iterator<Item = Quad> {
         let (graph, triples) = match self {
             Self::Triples { graph, triples } => (Some(graph), triples),
-            Self::Encoded { .. } => (None, Vec::new()),
+            Self::Encoded(_) => (None, Vec::new()),
         };
         triples.into_iter().map(move |t| {
             let g = graph.as_deref().filter(|_| keep_graph);

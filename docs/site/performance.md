@@ -47,9 +47,24 @@ Each CSV row becomes about 43 quads: one `raw:Row`, plus four quads for each
 - **Typed fast paths.** XLSX is read cell by cell, and Parquet in Arrow record
   batches.
 
-TriG and `--canonical` output are serialized by a single writer. Canonical
-output also holds the whole dataset in memory, so for large inputs use
-N-Quads or N-Triples.
+TriG output is serialized by a single writer.
+
+## Canonical output
+
+`--canonical` sorts the encoded lines within a fixed memory budget
+(`--canonical-memory`, 256 MiB by default) and on disk beyond it. Measured on
+an Apple M3 Max with 16 cores, writing N-Quads to a file:
+
+| Input | Output lines | Time | CPU time | Peak memory |
+| --- | --- | --- | --- | --- |
+| CSV, 200,000 rows × 10 columns (17 MB), 0.3.7 | 10.2M | 82.8 s | 81 s | 17.7 GiB |
+| same, sorted on disk | 10.2M | 15.1 s | 16 s | 538 MiB |
+| CSV, 3.5M rows × 10 columns (295 MB), sorted on disk | 178M (32.6 GB) | 407 s | 399 s | 1,029 MiB |
+
+Peak memory is that of the whole process. Reading the 295 MB file takes about
+1 GiB with streamed output as well: suggesting column types keeps up to 16
+million values for each candidate column. The sort adds no more than its
+budget.
 
 ## Reproduce
 

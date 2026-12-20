@@ -4,11 +4,13 @@
 //! optionally followed by `.gz`. `.nt` writes the union of all graphs.
 //! An `http(s)://` output is an RDF store, loaded over the Graph Store
 //! Protocol (see [`crate::gsp`]).
-//! With `canonical`, output is RDFC-1.0 canonical N-Quads/N-Triples; that
-//! needs the whole dataset in memory, everything else streams.
+//! With `canonical`, output is RDFC-1.0 canonical N-Quads/N-Triples, sorted
+//! on disk when it outgrows its memory budget (see [`crate::canonical`]);
+//! everything else streams.
 
 use {
     crate::{
+        canonical::{CanonicalSorter, SortMemory},
         checksum::{
             ChecksumMode,
             Digesting,
@@ -26,14 +28,11 @@ use {
     async_compression::tokio::write::GzipEncoder,
     iri_namespace::PrefixLabel,
     iri_rfc3987::Iri,
-    oxrdf::{
-        Dataset,
-        NamedNode,
-        graph::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm},
-    },
+    oxrdf::NamedNode,
     rdf_turtle_codec::{RdfVersion, TurtleWriter, WriterLimits},
     std::{num::NonZeroUsize, path::PathBuf, pin::Pin, sync::Arc},
     tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter},
+    tokio_util::sync::CancellationToken,
 };
 
 const PREFIXES: &[(&str, &str)] = &[
@@ -167,7 +166,20 @@ pub struct Output {
     syntax:    Syntax,
     gzip:      bool,
     canonical: bool,
+    memory:    SortMemory,
     checksum:  ChecksumMode,
+}
+
+/// The run was stopped before the output was complete.
+#[derive(Debug, thiserror::Error)]
+#[error("the run was cancelled; the output is incomplete")]
+pub struct Cancelled;
+
+/// How many threads encode, and how many batches wait between stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Pipeline {
+    pub(crate) encoders: usize,
+    pub(crate) depth:    usize,
 }
 
 fn self_target(t: &Target) -> String {
@@ -186,6 +198,7 @@ impl Output {
             syntax: Syntax::NQuads,
             gzip: false,
             canonical,
+            memory: SortMemory::default(),
             checksum: ChecksumMode::default(),
         }
     }
@@ -229,6 +242,7 @@ impl Output {
             syntax,
             gzip,
             canonical,
+            memory: SortMemory::default(),
             checksum: ChecksumMode::default(),
         })
     }
@@ -247,6 +261,7 @@ impl Output {
             syntax,
             gzip: false,
             canonical,
+            memory: SortMemory::default(),
             checksum: ChecksumMode::None,
         }
     }
@@ -271,6 +286,13 @@ impl Output {
             None => ChecksumMode::Trailer,
         };
         Ok(self.with_checksum(mode))
+    }
+
+    /// How much memory canonical output may sort in; other output does not
+    /// sort.
+    pub fn with_sort_memory(mut self, memory: SortMemory) -> Self {
+        self.memory = memory;
+        self
     }
 
     /// Whether to end the output with a checksum of its own leading bytes.
@@ -349,12 +371,23 @@ impl Output {
     }
 
     /// The encoding producers apply themselves: line-based syntaxes stream
-    /// pre-encoded bytes; TriG and canonical output need structured triples.
+    /// pre-encoded bytes; TriG needs structured triples.
     pub fn encoding(&self) -> Option<Encoding> {
-        match (self.syntax, self.canonical) {
-            (_, true) | (Syntax::TriG, _) => None,
-            (Syntax::NQuads, false) => Some(Encoding::NQuads),
-            (Syntax::NTriples, false) => Some(Encoding::NTriples),
+        match self.syntax {
+            Syntax::TriG => None,
+            Syntax::NQuads => Some(Encoding::NQuads),
+            Syntax::NTriples => Some(Encoding::NTriples),
+        }
+    }
+
+    /// The stages before this writer. Sorting is slower than encoding, so
+    /// its queues are always full: keep them short, or they would hold more
+    /// than the sort itself.
+    pub(crate) fn pipeline(&self, concurrency: usize) -> Pipeline {
+        if self.canonical {
+            Pipeline { encoders: concurrency.min(4), depth: 2 }
+        } else {
+            Pipeline { encoders: concurrency, depth: concurrency * 4 }
         }
     }
 
@@ -362,23 +395,37 @@ impl Output {
     /// store output is published only if everything was written and
     /// `verdict` says the run succeeded; otherwise its upload is aborted, so
     /// a failed run never creates the object (or its S3 event) and never
-    /// posts to the store (unless streamed: see [`crate::gsp`]).
+    /// posts to the store (unless streamed: see [`crate::gsp`]). Cancelling
+    /// `cancel` stops the writer with [`Cancelled`]; it returns once its
+    /// upload and temporary files are gone.
     pub async fn run(
         self,
         rx: flume::Receiver<QuadBatch>,
         store: Arc<S3Store>,
         verdict: tokio::sync::oneshot::Receiver<bool>,
         trailer: TrailerIris,
+        cancel: CancellationToken,
     ) -> anyhow::Result<u64> {
         anyhow::ensure!(
             !(self.is_store() && self.checksum.is_trailer()),
             "a checksum trailer needs a file, not an RDF store output"
         );
+        let mut sorter = self
+            .canonical
+            .then(|| CanonicalSorter::new(self.memory))
+            .transpose()?;
         let mut upload =
             Upload::start(&self.target, &store, self.content_type()).await?;
         let pipe = upload.as_mut().map(Upload::writer);
         let target = self.target.clone();
-        let result = self.write(rx, pipe, trailer).await;
+        let written = cancel
+            .run_until_cancelled(self.write(rx, pipe, trailer, sorter.as_mut()))
+            .await;
+        let mut result = written.unwrap_or_else(|| Err(Cancelled.into()));
+        if let Some(sorter) = sorter {
+            let closed = sorter.close().await;
+            result = result.and_then(|count| closed.map(|()| count));
+        }
         match (upload, result) {
             (Some(upload), Ok(count)) => {
                 if verdict.await.unwrap_or(false) {
@@ -419,9 +466,10 @@ impl Output {
         rx: flume::Receiver<QuadBatch>,
         pipe: Option<Sink>,
         trailer: TrailerIris,
+        sorter: Option<&mut CanonicalSorter>,
     ) -> anyhow::Result<u64> {
         let spec = self.trailer_spec(trailer);
-        if self.gzip && self.encoding().is_some() {
+        if self.gzip && self.encoding().is_some() && sorter.is_none() {
             return tokio::task::spawn_blocking(move || {
                 self.write_encoded_parallel_gzip(&rx, pipe, spec)
             })
@@ -432,12 +480,12 @@ impl Output {
             // The encoder's shutdown ends the gzip member; Digesting keeps
             // the sink itself open for the trailer member.
             let mut gz = GzipEncoder::new(sink);
-            let count = self.write_body(&mut gz, rx).await?;
+            let count = self.write_body(&mut gz, rx, sorter).await?;
             gz.shutdown().await?;
             sink = gz.into_inner();
             count
         } else {
-            let count = self.write_body(&mut sink, rx).await?;
+            let count = self.write_body(&mut sink, rx, sorter).await?;
             sink.flush().await?;
             count
         };
@@ -455,11 +503,11 @@ impl Output {
         &self,
         sink: &mut W,
         rx: flume::Receiver<QuadBatch>,
+        sorter: Option<&mut CanonicalSorter>,
     ) -> anyhow::Result<u64> {
-        if self.canonical {
-            self.write_canonical(sink, rx).await
-        } else {
-            self.write_streaming(sink, rx).await
+        match sorter {
+            Some(sorter) => Self::write_canonical(sink, rx, sorter).await,
+            None => self.write_streaming(sink, rx).await,
         }
     }
 
@@ -483,11 +531,11 @@ impl Output {
     ) -> anyhow::Result<u64> {
         let mut count = 0u64;
         while let Ok(batch) = rx.recv_async().await {
-            let QuadBatch::Encoded { bytes, quads } = batch else {
+            let QuadBatch::Encoded(lines) = batch else {
                 anyhow::bail!("structured batch sent to a line-based writer");
             };
-            sink.write_all(&bytes).await?;
-            count += quads;
+            sink.write_all(lines.as_bytes()).await?;
+            count += lines.quads();
         }
         Ok(count)
     }
@@ -534,11 +582,11 @@ impl Output {
             .from_writer(out);
         let mut count = 0u64;
         for batch in rx.iter() {
-            let QuadBatch::Encoded { bytes, quads } = batch else {
+            let QuadBatch::Encoded(lines) = batch else {
                 anyhow::bail!("structured batch sent to a line-based writer");
             };
-            gz.write_all(&bytes)?;
-            count += quads;
+            gz.write_all(lines.as_bytes())?;
+            count += lines.quads();
         }
         gz.finish().map_err(|e| anyhow::anyhow!("gzip: {e}"))?;
         let (mut out, digest) = kept.into_parts()?;
@@ -582,35 +630,21 @@ impl Output {
         Ok(count)
     }
 
+    /// RDFC-1.0: the encoded lines, sorted and without duplicates.
     async fn write_canonical<W: AsyncWrite + Unpin + Send>(
-        &self,
         sink: &mut W,
         rx: flume::Receiver<QuadBatch>,
+        sorter: &mut CanonicalSorter,
     ) -> anyhow::Result<u64> {
-        let mut dataset = Dataset::new();
         let mut count = 0u64;
-        let keep = self.syntax.keeps_graphs();
         while let Ok(batch) = rx.recv_async().await {
-            count += batch.quad_count();
-            for quad in batch.into_quads(keep) {
-                dataset.insert(&quad);
-            }
+            let QuadBatch::Encoded(lines) = batch else {
+                anyhow::bail!("structured batch sent to a line-based writer");
+            };
+            count += lines.quads();
+            sorter.push(lines).await?;
         }
-        dataset.canonicalize(CanonicalizationAlgorithm::Rdfc10 {
-            hash_algorithm: CanonicalizationHashAlgorithm::Sha256,
-        });
-        let mut lines: Vec<String> = dataset
-            .iter()
-            .map(|q| {
-                let mut s = q.to_string();
-                s.push_str(" .\n");
-                s
-            })
-            .collect();
-        lines.sort_unstable();
-        for line in lines {
-            sink.write_all(line.as_bytes()).await?;
-        }
+        sorter.write_to(sink).await?;
         Ok(count)
     }
 }
