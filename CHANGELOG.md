@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.7 (2026-12-20)
 ### Changes
 
 - **TriG is written by `rdf-turtle-codec`.** The quads are the same; the text
