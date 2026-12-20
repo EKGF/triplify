@@ -16,7 +16,7 @@ use {
         temporal::XsdLexical,
         vocab::{dcat, prov, rdf, xsd},
         walk::{Candidate, Walker},
-        writer::Output,
+        writer::{Cancelled, Output, Pipeline},
     },
     futures::StreamExt,
     oxrdf::{Literal, NamedNode},
@@ -28,7 +28,9 @@ use {
             atomic::{AtomicU64, Ordering},
         },
     },
+    tokio::sync::oneshot,
     tokio_stream::wrappers::ReceiverStream,
+    tokio_util::sync::CancellationToken,
     tracing::{info, warn},
 };
 
@@ -178,15 +180,30 @@ impl Triplify {
     }
 
     pub async fn run(self) -> anyhow::Result<Summary> {
+        self.run_until(std::future::pending()).await
+    }
+
+    /// Like [`Self::run`], but give up with the error `stop` resolves to, if
+    /// it does so first. Uploads are aborted and temporary files removed
+    /// before this returns. Dropping the future stops the run as well, and
+    /// leaves that cleanup to the runtime.
+    pub async fn run_until(
+        self,
+        stop: impl Future<Output = anyhow::Error>,
+    ) -> anyhow::Result<Summary> {
+        tokio::pin!(stop);
         let started = jiff::Timestamp::now();
         let run = match self.activity.clone() {
             Some(activity) => RunIri::within(activity),
             None => RunIri::new(),
         };
         // producers -> [encoder pool] -> writer; bounded for backpressure.
-        let (to_writer, rx) = flume::bounded(self.concurrency * 4);
-        let (verdict, verdict_rx) = tokio::sync::oneshot::channel();
-        let writer = tokio::spawn(self.output.clone().run(
+        let pipeline = self.output.pipeline(self.concurrency);
+        let (to_writer, rx) = flume::bounded(pipeline.depth);
+        let (verdict, verdict_rx) = oneshot::channel();
+        let cancel = CancellationToken::new();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        let mut writer = tokio::spawn(self.output.clone().run(
             rx,
             Arc::clone(&self.store),
             verdict_rx,
@@ -195,12 +212,67 @@ impl Triplify {
                 run.checksum().clone(),
                 run.graph().clone(),
             ),
+            cancel.clone(),
         ));
+        let captured = tokio::select! {
+            biased;
+            reason = &mut stop => {
+                cancel.cancel();
+                let _ = (&mut writer).await;
+                return Err(reason);
+            },
+            captured = self.capture(&run, started, pipeline, to_writer, verdict)
+                => captured,
+        };
+        let (mut summary, produced) = match captured {
+            Ok(captured) => captured,
+            Err(error) => {
+                cancel.cancel();
+                // If the writer failed first, its error is the cause: the
+                // producers only noticed that it was gone.
+                return Err(match (&mut writer).await? {
+                    Err(cause) if !cause.is::<Cancelled>() => cause,
+                    _ => error,
+                });
+            },
+        };
+        summary.quads = tokio::select! {
+            biased;
+            reason = &mut stop => {
+                cancel.cancel();
+                let _ = (&mut writer).await;
+                return Err(reason);
+            },
+            written = &mut writer => written??,
+        };
+        // Record only a run whose output was published: every source
+        // succeeded, so nothing listed can be missing from some output.
+        if let Some(manifest) = &self.manifest &&
+            summary.failed == 0
+        {
+            let mut digests = DigestManifest::clone(&self.known);
+            digests.extend(produced.iter().map(|p| p.digest));
+            digests.save(manifest, &self.store).await?;
+            info!("wrote {} digest(s) to {manifest}", digests.len());
+        }
+        Ok(summary)
+    }
+
+    /// Read every source into `to_writer`, describe the run and give the
+    /// verdict. The summary does not count the quads yet.
+    async fn capture(
+        &self,
+        run: &RunIri,
+        started: jiff::Timestamp,
+        pipeline: Pipeline,
+        to_writer: QuadSender,
+        verdict: oneshot::Sender<bool>,
+    ) -> anyhow::Result<(Summary, Vec<Produced>)> {
         let (tx, encoders) = match self.output.encoding() {
             Some(encoding) => {
-                let (tx, input) = flume::bounded(self.concurrency * 4);
+                let (tx, input) = flume::bounded(pipeline.depth);
                 let pool =
-                    encoding.spawn_pool(self.concurrency, input, to_writer);
+                    encoding.spawn_pool(pipeline.encoders, input, to_writer);
                 (tx, pool)
             },
             None => (to_writer, Vec::new()),
@@ -247,7 +319,7 @@ impl Triplify {
                 Outcome::Failed => summary.failed += 1,
             }
         }
-        self.describe_run(&run, started, &produced, tx).await?;
+        self.describe_run(run, started, &produced, tx).await?;
         // All senders are gone now; the encoders drain and stop.
         let panicked = tokio::task::spawn_blocking(move || {
             encoders
@@ -264,18 +336,7 @@ impl Triplify {
         );
         // Publish (an S3 output) only if every source succeeded.
         let _ = verdict.send(summary.failed == 0);
-        summary.quads = writer.await??;
-        // Record only a run whose output was published: every source
-        // succeeded, so nothing listed can be missing from some output.
-        if let Some(manifest) = &self.manifest &&
-            summary.failed == 0
-        {
-            let mut digests = DigestManifest::clone(&self.known);
-            digests.extend(produced.iter().map(|p| p.digest));
-            digests.save(manifest, &self.store).await?;
-            info!("wrote {} digest(s) to {manifest}", digests.len());
-        }
-        Ok(summary)
+        Ok((summary, produced))
     }
 
     /// Turn an archive into its members; pass anything else through.

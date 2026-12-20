@@ -64,6 +64,9 @@ walk → source → reader::{csv, spreadsheet} → reader::TableBuilder → emit
   through a bounded channel.
 - `writer`: a single task that writes N-Quads, N-Triples or TriG, optionally
   gzip-compressed, optionally RDFC-1.0 canonical.
+- `canonical`: sorts the encoded lines for RDFC-1.0, spilling to disk. This is
+  canonical only because triplify emits no blank nodes; `encode` accepts
+  nothing else.
 
 A new input format is a new `SourceKind` variant plus a reader that feeds a
 `TableBuilder`. Every emitted vocabulary term is a constant in `src/vocab.rs`.

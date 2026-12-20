@@ -27,7 +27,8 @@ Options:
   -o, --output <OUTPUT>              Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout. An http:// or https:// URL is an RDF store's dataset endpoint: the output is POSTed to it as N-Quads (Graph Store Protocol) once the run succeeded. Credentials: user:password@ in the URL, or a bearer token in TRIPLIFY_GSP_TOKEN
       --gsp-graph <IRI>              With a store output: POST N-Triples into this one named graph (?graph=IRI, graphs merged) instead of N-Quads
       --gsp-stream                   With a store output: POST while the run writes (no temporary file). A failed run then aborts the request, and a store that does not load a request atomically may keep part of it
-      --canonical                    Emit RDFC-1.0 canonical N-Quads/N-Triples (buffers the dataset in memory)
+      --canonical                    Emit RDFC-1.0 canonical N-Quads/N-Triples: sorted, without duplicates. Output that outgrows --canonical-memory is sorted in the system's temporary directory
+      --canonical-memory <MIB>       How much memory --canonical may sort in, at least 16 (default 256)
       --profile                      Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
       --no-header                    CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet, Avro and ORC always use their schema
       --null-markers <FILE>          Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a, #N/A, #NULL!, NaN) with the lines of this text file, matched exactly against whole cells. Matching cells, empty or whitespace-only ones and a format's nulls are captured as no value. An empty file keeps only empty cells and nulls as no value
@@ -109,7 +110,7 @@ The output file name selects the syntax. Add `.gz` to compress it with gzip.
 | `*.trig`, `*.trig.gz` | TriG |
 
 Any other extension is an error. Output always streams, except with
-`--canonical`.
+[`--canonical`](#canonical-output), which is sorted first.
 
 An `http://` or `https://` output is an RDF store: see
 [Loading into a store](#loading-into-a-store).
@@ -251,13 +252,27 @@ triplify ./dumps/2026-12-18 -o raw-2026-12-18.nq.gz \
 ## Canonical output
 
 `--canonical` writes [RDFC-1.0](https://www.w3.org/TR/rdf-canon/) canonical
-N-Quads or N-Triples, so that two runs over the same input can be compared
-byte for byte. This mode buffers the whole dataset in memory. It does not
-support TriG.
+N-Quads or N-Triples: every statement once, in code point order, so that the
+source graphs of two runs over the same input can be compared byte for byte.
+The run's provenance graph differs between runs. This mode does not support
+TriG.
 
 ```sh
 triplify ./dumps --canonical -o raw.nq
+triplify ./dumps --canonical --canonical-memory 1024 -o raw.nq
 ```
+
+- **Memory.** Triplify emits no blank nodes, so canonicalizing is sorting. It
+  sorts within `--canonical-memory` MiB (256 by default), however large the
+  dataset is. Reading the sources takes memory of its own, as it does without
+  `--canonical`. A single statement too long to sort in the budget, such as
+  a cell of many megabytes, fails the run; raise the budget for it.
+- **Disk.** What does not fit in memory is sorted in the system's temporary
+  directory (`TMPDIR`, or `TEMP` on Windows). Allow about three times the
+  size of the uncompressed output there. The files are removed when the run
+  ends, also when it fails or is interrupted with Ctrl-C or `SIGTERM`.
+- **Time.** Nothing is written to the output until every source is read. See
+  [Performance](performance.md#canonical-output).
 
 ## Column profiles
 

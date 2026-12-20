@@ -4,7 +4,8 @@
 //! into lines and forwards bytes to the writer. Line-based RDF is a set, so
 //! batches may be encoded and written in any order. The encoder writes bytes
 //! directly instead of going through `fmt`, and produces exactly the bytes of
-//! oxrdf's `Display` (and so of oxttl's N-Quads serializer).
+//! oxrdf's `Display` (and so of oxttl's N-Quads serializer). That is also the
+//! canonical form of RDFC-1.0, so canonical output only has to sort the lines.
 
 use {
     crate::{
@@ -14,6 +15,31 @@ use {
     oxrdf::{LiteralRef, NamedNode, NamedNodeRef},
     std::thread::JoinHandle,
 };
+
+/// Encoded lines of ground quads: quads without blank nodes.
+///
+/// [`Encoding::encode`] is the only way to make one, and it can only encode a
+/// [`GroundTerm`]. Canonical output relies on this: RDFC-1.0 reduces to
+/// sorting only when there is no blank node to label.
+#[derive(Debug)]
+pub struct EncodedLines {
+    bytes: Vec<u8>,
+    quads: u64,
+}
+
+impl EncodedLines {
+    pub fn quads(&self) -> u64 { self.quads }
+
+    pub fn as_bytes(&self) -> &[u8] { &self.bytes }
+
+    pub fn into_bytes(self) -> Vec<u8> { self.bytes }
+}
+
+/// A term that is not a blank node. Never implement this for a term that is
+/// or can hold a blank node: `--canonical` would write wrong output.
+trait GroundTerm {
+    fn encode(self, buf: &mut Vec<u8>);
+}
 
 /// Line-based encodings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,7 +60,7 @@ impl Encoding {
         for t in &triples {
             line(&mut bytes, t, graph);
         }
-        QuadBatch::Encoded { bytes, quads: triples.len() as u64 }
+        QuadBatch::Encoded(EncodedLines { bytes, quads: triples.len() as u64 })
     }
 
     /// Start `threads` encoders between `input` and `output`. They stop when
@@ -64,36 +90,40 @@ impl Encoding {
 }
 
 fn line(buf: &mut Vec<u8>, t: &Triple, graph: Option<&NamedNode>) {
-    iri(buf, t.subject.as_ref().as_ref());
+    t.subject.as_ref().as_ref().encode(buf);
     buf.push(b' ');
-    iri(buf, t.predicate.as_ref());
+    t.predicate.as_ref().encode(buf);
     buf.push(b' ');
     match &t.object {
-        Object::Static(n) => iri(buf, *n),
-        Object::Node(n) => iri(buf, n.as_ref().as_ref()),
-        Object::Literal(l) => literal(buf, l.as_ref()),
+        Object::Static(n) => n.encode(buf),
+        Object::Node(n) => n.as_ref().as_ref().encode(buf),
+        Object::Literal(l) => l.as_ref().encode(buf),
     }
     if let Some(g) = graph {
         buf.push(b' ');
-        iri(buf, g.as_ref());
+        g.as_ref().encode(buf);
     }
     buf.extend_from_slice(b" .\n");
 }
 
-fn iri(buf: &mut Vec<u8>, n: NamedNodeRef<'_>) {
-    buf.push(b'<');
-    buf.extend_from_slice(n.as_str().as_bytes());
-    buf.push(b'>');
+impl GroundTerm for NamedNodeRef<'_> {
+    fn encode(self, buf: &mut Vec<u8>) {
+        buf.push(b'<');
+        buf.extend_from_slice(self.as_str().as_bytes());
+        buf.push(b'>');
+    }
 }
 
-fn literal(buf: &mut Vec<u8>, l: LiteralRef<'_>) {
-    quoted(buf, l.value());
-    if let Some(lang) = l.language() {
-        buf.push(b'@');
-        buf.extend_from_slice(lang.as_bytes());
-    } else if l.datatype() != xsd::STRING {
-        buf.extend_from_slice(b"^^");
-        iri(buf, l.datatype());
+impl GroundTerm for LiteralRef<'_> {
+    fn encode(self, buf: &mut Vec<u8>) {
+        quoted(buf, self.value());
+        if let Some(lang) = self.language() {
+            buf.push(b'@');
+            buf.extend_from_slice(lang.as_bytes());
+        } else if self.datatype() != xsd::STRING {
+            buf.extend_from_slice(b"^^");
+            self.datatype().encode(buf);
+        }
     }
 }
 

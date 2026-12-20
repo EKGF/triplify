@@ -39,6 +39,7 @@ standalone = [
     "dep:ignore",
     "dep:iri-namespace",
     "dep:iri-rfc3987",
+    "dep:memchr",
     "dep:orc-rust",
     "dep:orc-arrow",
     "dep:parquet",
@@ -47,17 +48,19 @@ standalone = [
     "dep:rdf-line-codec",
     "dep:rdf-structural-model",
     "dep:rdf-turtle-codec",
+    "dep:sort-governor",
     "dep:tar",
     "dep:tokio-stream",
     "dep:tokio-util",
     "dep:tracing",
     "dep:tracing-subscriber",
     "dep:zip",
-    "oxrdf/rdfc-10",
+    "bytes/serde",
     "tokio/fs",
     "tokio/io-std",
     "tokio/macros",
     "tokio/rt-multi-thread",
+    "tokio/signal",
     "tokio/sync",
 ]
 
@@ -115,6 +118,7 @@ jiff = { version = "1.1", default-features = false, features = ["std"] }
 # the Arrow C stream interface until it moves to arrow 60.
 orc-arrow = { package = "arrow", version = "59", default-features = false, features = ["ffi"], optional = true }
 orc-rust = { version = "0.9", default-features = false, optional = true }
+memchr = { version = "2", optional = true }
 oxrdf = "0.3.2"
 parquet = { version = "60.2", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "flate2-rust_backend", "brotli"], optional = true }
 percent-encoding = { version = "2.3", optional = true }
@@ -124,6 +128,7 @@ rdf-line-codec = { version = "0.0.16", optional = true }
 rdf-structural-model = { version = "0.7.36", optional = true }
 rdf-turtle-codec = { version = "0.0.10", optional = true }
 sha2 = "0.11"
+sort-governor = { version = "0.4.19", optional = true }
 tar = { version = "0.4.44", optional = true }
 tempfile = "3"
 thiserror = "2"
@@ -149,6 +154,8 @@ zip = { version = "9.6", default-features = false, features = ["deflate"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 arrow-array = "60.1"
 parquet = { version = "60.2", default-features = false, features = ["arrow"] }
+# Canonicalization, to compare canonical output with.
+oxrdf = { version = "0.3.2", features = ["rdfc-10"] }
 oxrdfio = "0.2.7"
 rust_xlsxwriter = { version = "0.102.0", features = ["constant_memory"] }
 uuid = { version = "1.29.3", features = ["v4"] }
