@@ -320,10 +320,12 @@ mod tests {
         encoding: Encoding,
     ) {
         for (graph, triples) in batches {
-            let batch = encoding.encode(QuadBatch::Triples {
-                graph:   Arc::clone(graph),
-                triples: triples.clone(),
-            });
+            let batch = encoding
+                .encode(QuadBatch::Triples {
+                    graph:   Arc::clone(graph),
+                    triples: triples.clone(),
+                })
+                .unwrap();
             let QuadBatch::Encoded(lines) = batch else {
                 panic!("not encoded")
             };
@@ -470,10 +472,12 @@ mod tests {
             predicate: raw::VALUE.into(),
             object:    Literal::new_simple_literal("x".repeat(16 * MIB)).into(),
         };
-        let batch = Encoding::NTriples.encode(QuadBatch::Triples {
-            graph:   node("urn:g".into()),
-            triples: vec![triple],
-        });
+        let batch = Encoding::NTriples
+            .encode(QuadBatch::Triples {
+                graph:   node("urn:g".into()),
+                triples: vec![triple],
+            })
+            .unwrap();
         let QuadBatch::Encoded(lines) = batch else {
             panic!("not encoded")
         };

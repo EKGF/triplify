@@ -18,6 +18,7 @@ use {
         walk::{Candidate, Walker},
         writer::{Cancelled, Output, Pipeline},
     },
+    anyhow::Context,
     futures::StreamExt,
     oxrdf::{Literal, NamedNode},
     std::{
@@ -321,19 +322,19 @@ impl Triplify {
         }
         self.describe_run(run, started, &produced, tx).await?;
         // All senders are gone now; the encoders drain and stop.
-        let panicked = tokio::task::spawn_blocking(move || {
+        let finished: Vec<_> = tokio::task::spawn_blocking(move || {
             encoders
                 .into_iter()
                 .map(std::thread::JoinHandle::join)
-                .filter(Result::is_err)
-                .count()
+                .collect()
         })
         .await?;
         // A lost batch must fail the run, not shorten the output silently.
-        anyhow::ensure!(
-            panicked == 0,
-            "{panicked} encoder thread(s) panicked"
-        );
+        for encoder in finished {
+            encoder
+                .map_err(|_| anyhow::anyhow!("an encoder thread panicked"))?
+                .context("cannot encode the output")?;
+        }
         // Publish (an S3 output) only if every source succeeded.
         let _ = verdict.send(summary.failed == 0);
         Ok((summary, produced))

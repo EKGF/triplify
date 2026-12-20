@@ -2,24 +2,35 @@
 //!
 //! Producers send structured batches; a pool of encoder threads turns them
 //! into lines and forwards bytes to the writer. Line-based RDF is a set, so
-//! batches may be encoded and written in any order. The encoder writes bytes
-//! directly instead of going through `fmt`, and produces exactly the bytes of
-//! oxrdf's `Display` (and so of oxttl's N-Quads serializer). That is also the
-//! canonical form of RDFC-1.0, so canonical output only has to sort the lines.
+//! batches may be encoded and written in any order. The lines come from
+//! `rdf-line-codec`, which reads every term where the batch holds it. They
+//! are canonical N-Quads, so canonical output only has to sort them.
 
+#[cfg(feature = "standalone")]
 use {
-    crate::{
-        emit::{Object, QuadBatch, Triple},
-        vocab::xsd,
+    crate::emit::{Object, QuadBatch, Triple},
+    oxrdf::{LiteralRef, NamedNodeRef},
+    rdf_line_codec::{
+        GraphView,
+        IriView,
+        LanguageView,
+        LineEncoder,
+        LiteralView,
+        ObjectView,
+        QuadView,
+        RdfVersion,
+        SubjectView,
+        TripleView,
+        WriteError,
     },
-    oxrdf::{LiteralRef, NamedNode, NamedNodeRef},
-    std::thread::JoinHandle,
+    rdf_structural_model::ModelError,
+    std::{num::NonZeroUsize, thread::JoinHandle},
 };
 
 /// Encoded lines of ground quads: quads without blank nodes.
 ///
-/// [`Encoding::encode`] is the only way to make one, and it can only encode a
-/// [`GroundTerm`]. Canonical output relies on this: RDFC-1.0 reduces to
+/// `Encoding::encode` is the only way to make one, and it can only encode a
+/// `GroundTerm`. Canonical output relies on this: RDFC-1.0 reduces to
 /// sorting only when there is no blank node to label.
 #[derive(Debug)]
 pub struct EncodedLines {
@@ -35,13 +46,28 @@ impl EncodedLines {
     pub fn into_bytes(self) -> Vec<u8> { self.bytes }
 }
 
-/// A term that is not a blank node. Never implement this for a term that is
-/// or can hold a blank node: `--canonical` would write wrong output.
-trait GroundTerm {
-    fn encode(self, buf: &mut Vec<u8>);
+/// A batch that has no line encoding.
+#[cfg(feature = "standalone")]
+#[derive(Debug, thiserror::Error)]
+pub enum EncodeError {
+    #[error("invalid literal: {0}")]
+    Literal(#[from] ModelError),
+    #[error(transparent)]
+    Line(#[from] WriteError),
+}
+
+/// A term that is not a blank node, viewed where it is. Never implement this
+/// for a term that is or can hold a blank node: `--canonical` would write
+/// wrong output.
+#[cfg(feature = "standalone")]
+trait GroundTerm<'a> {
+    type View;
+
+    fn view(self) -> Result<Self::View, EncodeError>;
 }
 
 /// Line-based encodings.
+#[cfg(feature = "standalone")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
     NQuads,
@@ -49,39 +75,60 @@ pub enum Encoding {
     NTriples,
 }
 
+#[cfg(feature = "standalone")]
 impl Encoding {
     /// Encode a structured batch; encoded batches pass through.
-    pub fn encode(self, batch: QuadBatch) -> QuadBatch {
+    pub fn encode(self, batch: QuadBatch) -> Result<QuadBatch, EncodeError> {
         let QuadBatch::Triples { graph, triples } = batch else {
-            return batch;
+            return Ok(batch);
         };
-        let graph = (self == Self::NQuads).then_some(graph.as_ref());
+        // Canonical lines are RDF 1.2 lines: 1.1 leaves most control
+        // characters unescaped. A cell has no maximum size, so neither has
+        // a line; nothing nests.
+        let encoder = LineEncoder::new(RdfVersion::V12, NonZeroUsize::MAX, 0);
+        let graph = match self {
+            Self::NQuads => GraphView::Iri(graph.as_ref().as_ref().view()?),
+            Self::NTriples => GraphView::Default,
+        };
         let mut bytes = Vec::with_capacity(triples.len() * 160);
         for t in &triples {
-            line(&mut bytes, t, graph);
+            encoder
+                .encode_nquad(QuadView::new(t.view()?, graph), &mut bytes)?;
         }
-        QuadBatch::Encoded(EncodedLines { bytes, quads: triples.len() as u64 })
+        Ok(QuadBatch::Encoded(EncodedLines {
+            bytes,
+            quads: triples.len() as u64,
+        }))
     }
 
     /// Start `threads` encoders between `input` and `output`. They stop when
-    /// every producer has dropped its sender.
+    /// every producer has dropped its sender. An encoder that fails still
+    /// drains its input, so that producers never wait for it, and returns
+    /// its first error.
     pub fn spawn_pool(
         self,
         threads: usize,
         input: flume::Receiver<QuadBatch>,
         output: flume::Sender<QuadBatch>,
-    ) -> Vec<JoinHandle<()>> {
+    ) -> Vec<JoinHandle<Result<(), EncodeError>>> {
         (0..threads.max(1))
             .map(|i| {
                 let (input, output) = (input.clone(), output.clone());
                 std::thread::Builder::new()
                     .name(format!("encode-{i}"))
                     .spawn(move || {
+                        let mut result = Ok(());
                         for batch in input.iter() {
-                            if output.send(self.encode(batch)).is_err() {
-                                break; // writer gone; it reports why
+                            match self.encode(batch) {
+                                Ok(lines) => {
+                                    if output.send(lines).is_err() {
+                                        break; // writer gone; it reports why
+                                    }
+                                },
+                                Err(error) => result = result.and(Err(error)),
                             }
                         }
+                        result
                     })
                     .expect("spawn encoder thread")
             })
@@ -89,95 +136,73 @@ impl Encoding {
     }
 }
 
-fn line(buf: &mut Vec<u8>, t: &Triple, graph: Option<&NamedNode>) {
-    t.subject.as_ref().as_ref().encode(buf);
-    buf.push(b' ');
-    t.predicate.as_ref().encode(buf);
-    buf.push(b' ');
-    match &t.object {
-        Object::Static(n) => n.encode(buf),
-        Object::Node(n) => n.as_ref().as_ref().encode(buf),
-        Object::Literal(l) => l.as_ref().encode(buf),
-    }
-    if let Some(g) = graph {
-        buf.push(b' ');
-        g.as_ref().encode(buf);
-    }
-    buf.extend_from_slice(b" .\n");
-}
+// IRIs and language tags are written as emitted: triplify mints or parses
+// each one before it reaches a batch, and N-Quads has never checked again.
+#[cfg(feature = "standalone")]
+impl<'a> GroundTerm<'a> for NamedNodeRef<'a> {
+    type View = IriView<'a>;
 
-impl GroundTerm for NamedNodeRef<'_> {
-    fn encode(self, buf: &mut Vec<u8>) {
-        buf.push(b'<');
-        buf.extend_from_slice(self.as_str().as_bytes());
-        buf.push(b'>');
+    #[inline]
+    fn view(self) -> Result<IriView<'a>, EncodeError> {
+        Ok(IriView::new_unchecked(self.as_str()))
     }
 }
 
-impl GroundTerm for LiteralRef<'_> {
-    fn encode(self, buf: &mut Vec<u8>) {
-        quoted(buf, self.value());
-        if let Some(lang) = self.language() {
-            buf.push(b'@');
-            buf.extend_from_slice(lang.as_bytes());
-        } else if self.datatype() != xsd::STRING {
-            buf.extend_from_slice(b"^^");
-            self.datatype().encode(buf);
-        }
+#[cfg(feature = "standalone")]
+impl<'a> GroundTerm<'a> for LiteralRef<'a> {
+    type View = LiteralView<'a>;
+
+    #[inline]
+    fn view(self) -> Result<LiteralView<'a>, EncodeError> {
+        Ok(match self.language() {
+            Some(tag) => {
+                LiteralView::language_tagged(
+                    self.value(),
+                    LanguageView::new_unchecked(tag),
+                )
+            },
+            None => LiteralView::typed(self.value(), self.datatype().view()?)?,
+        })
     }
 }
 
-/// Whether `s` contains anything oxrdf escapes: control characters, `"`,
-/// `\`, DEL, or U+FFFE/U+FFFF (UTF-8 `EF BF BE`/`EF BF BF`).
-fn needs_escape(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.iter().enumerate().any(|(i, &c)| {
-        c < 0x20 ||
-            c == b'"' ||
-            c == b'\\' ||
-            c == 0x7F ||
-            (c == 0xEF &&
-                b.get(i + 1) == Some(&0xBF) &&
-                matches!(b.get(i + 2), Some(0xBE | 0xBF)))
-    })
-}
+#[cfg(feature = "standalone")]
+impl<'a> GroundTerm<'a> for &'a Object {
+    type View = ObjectView<'a>;
 
-/// Same escaping as `oxrdf::literal::print_quoted_str`.
-fn quoted(buf: &mut Vec<u8>, s: &str) {
-    buf.push(b'"');
-    if needs_escape(s) {
-        for c in s.chars() {
-            match c {
-                '\u{8}' => buf.extend_from_slice(b"\\b"),
-                '\t' => buf.extend_from_slice(b"\\t"),
-                '\n' => buf.extend_from_slice(b"\\n"),
-                '\u{C}' => buf.extend_from_slice(b"\\f"),
-                '\r' => buf.extend_from_slice(b"\\r"),
-                '"' => buf.extend_from_slice(b"\\\""),
-                '\\' => buf.extend_from_slice(b"\\\\"),
-                '\0'..='\u{1F}' | '\u{7F}' | '\u{FFFE}' | '\u{FFFF}' => {
-                    buf.extend_from_slice(
-                        format!("\\u{:04X}", u32::from(c)).as_bytes(),
-                    );
-                },
-                _ => {
-                    let mut tmp = [0u8; 4];
-                    buf.extend_from_slice(c.encode_utf8(&mut tmp).as_bytes());
-                },
-            }
-        }
-    } else {
-        buf.extend_from_slice(s.as_bytes());
+    #[inline]
+    fn view(self) -> Result<ObjectView<'a>, EncodeError> {
+        Ok(match self {
+            Object::Static(n) => ObjectView::Iri(n.view()?),
+            Object::Node(n) => ObjectView::Iri(n.as_ref().as_ref().view()?),
+            Object::Literal(l) => ObjectView::Literal(l.as_ref().view()?),
+        })
     }
-    buf.push(b'"');
 }
 
-#[cfg(test)]
+#[cfg(feature = "standalone")]
+impl<'a> GroundTerm<'a> for &'a Triple {
+    type View = TripleView<'a>;
+
+    #[inline]
+    fn view(self) -> Result<TripleView<'a>, EncodeError> {
+        Ok(TripleView::new(
+            SubjectView::Iri(self.subject.as_ref().as_ref().view()?),
+            self.predicate.as_ref().view()?,
+            self.object.view()?,
+        ))
+    }
+}
+
+#[cfg(all(test, feature = "standalone"))]
 mod tests {
     use {
         super::*,
-        crate::{emit::Node, vocab::raw},
-        oxrdf::{Literal, QuadRef},
+        crate::{
+            emit::Node,
+            vocab::{raw, xsd},
+        },
+        oxrdf::{Literal, NamedNode, QuadRef},
         std::sync::Arc,
     };
 
@@ -198,9 +223,7 @@ mod tests {
             Literal::from(1.5_f64),
             Literal::from(true),
         ];
-        let graph = NamedNode::new_unchecked(
-            "urn:uuid:00000000-0000-8000-8000-000000000000",
-        );
+        let graph = node("urn:uuid:00000000-0000-8000-8000-000000000000");
         let s = node("urn:uuid:11111111-1111-8111-8111-111111111111");
         let objects = literals
             .into_iter()
@@ -212,9 +235,17 @@ mod tests {
                 predicate: raw::LITERAL_VALUE.into(),
                 object,
             };
-            for g in [Some(&graph), None] {
-                let mut ours = Vec::new();
-                line(&mut ours, &t, g);
+            for (encoding, g) in
+                [(Encoding::NQuads, Some(&graph)), (Encoding::NTriples, None)]
+            {
+                let batch = QuadBatch::Triples {
+                    graph:   graph.clone(),
+                    triples: vec![t.clone()],
+                };
+                let QuadBatch::Encoded(ours) = encoding.encode(batch).unwrap()
+                else {
+                    panic!("not encoded")
+                };
                 let theirs = format!(
                     "{} .\n",
                     QuadRef::new(
@@ -228,12 +259,42 @@ mod tests {
                                 oxrdf::TermRef::from(l.as_ref()),
                         },
                         g.map_or(oxrdf::GraphNameRef::DefaultGraph, |g| {
-                            g.as_ref().into()
+                            g.as_ref().as_ref().into()
                         }),
                     )
                 );
-                assert_eq!(String::from_utf8(ours).unwrap(), theirs);
+                assert_eq!(
+                    String::from_utf8(ours.into_bytes()).unwrap(),
+                    theirs
+                );
             }
         }
+    }
+
+    /// An encoder that cannot express a batch reports it, and goes on
+    /// taking batches.
+    #[test]
+    fn the_pool_returns_an_encoding_error() {
+        let lang_string = oxrdf::vocab::rdf::LANG_STRING;
+        let batch = |object: Literal| {
+            QuadBatch::Triples {
+                graph:   node("urn:x:g"),
+                triples: vec![Triple {
+                    subject:   node("urn:x:s"),
+                    predicate: raw::LITERAL_VALUE.into(),
+                    object:    object.into(),
+                }],
+            }
+        };
+        let (to_pool, input) = flume::bounded(1);
+        let (output, encoded) = flume::unbounded();
+        let mut pool = Encoding::NQuads.spawn_pool(1, input, output);
+        let untagged = Literal::new_typed_literal("chat", lang_string);
+        to_pool.send(batch(untagged)).unwrap();
+        to_pool.send(batch(Literal::from(true))).unwrap();
+        drop(to_pool);
+        let result = pool.remove(0).join().unwrap();
+        assert!(matches!(result, Err(EncodeError::Literal(_))));
+        assert_eq!(encoded.iter().count(), 1);
     }
 }

@@ -74,7 +74,14 @@ impl Syntax {
         ))
     }
 
-    pub(crate) fn keeps_graphs(self) -> bool { self != Self::NTriples }
+    /// The encoding of a line-based syntax, whose batches are encoded apart.
+    pub(crate) fn encoding(self) -> Option<Encoding> {
+        match self {
+            Self::TriG => None,
+            Self::NQuads => Some(Encoding::NQuads),
+            Self::NTriples => Some(Encoding::NTriples),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -372,13 +379,7 @@ impl Output {
 
     /// The encoding producers apply themselves: line-based syntaxes stream
     /// pre-encoded bytes; TriG needs structured triples.
-    pub fn encoding(&self) -> Option<Encoding> {
-        match self.syntax {
-            Syntax::TriG => None,
-            Syntax::NQuads => Some(Encoding::NQuads),
-            Syntax::NTriples => Some(Encoding::NTriples),
-        }
-    }
+    pub fn encoding(&self) -> Option<Encoding> { self.syntax.encoding() }
 
     /// The stages before this writer. Sorting is slower than encoding, so
     /// its queues are always full: keep them short, or they would hold more
@@ -617,14 +618,8 @@ impl Output {
         }
         let mut count = 0u64;
         while let Ok(batch) = rx.recv_async().await {
-            anyhow::ensure!(
-                matches!(batch, QuadBatch::Triples { .. }),
-                "encoded batch sent to a serializing writer"
-            );
             count += batch.quad_count();
-            for quad in batch.into_structural(self.syntax)? {
-                trig.write_dataset_item(&quad?.into()).await?;
-            }
+            batch.write_trig(&mut trig).await?;
         }
         trig.finish().await?;
         Ok(count)
