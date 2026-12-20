@@ -86,6 +86,7 @@ arrow-array = { version = "60.2", features = ["ffi"], optional = true }
 arrow-avro = { version = "60.2", default-features = false, features = ["deflate", "snappy", "zstd", "bzip2"], optional = true }
 arrow-cast = { version = "60.2", optional = true }
 arrow-schema = { version = "60.2", optional = true }
+async-fs-io = "0.2.21"
 async-compression = { version = "0.4.52", features = ["tokio", "gzip", "zstd"], optional = true }
 aws-config = { version = "1.13", features = ["behavior-version-latest"], optional = true }
 aws-sdk-s3 = { version = "1.161", optional = true }
@@ -132,7 +133,7 @@ sort-governor = { version = "0.4.19", optional = true }
 tar = { version = "0.4.44", optional = true }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["io-util"] }
+tokio = { version = "1", features = ["io-util", "rt"] }
 tokio-stream = { version = "0.1", optional = true }
 tokio-util = { version = "0.7.20", features = ["io", "io-util"], optional = true }
 toml = "0.9"

@@ -81,7 +81,7 @@ Most of the memory for CSV and Parquet is batches on their way to the encoders.
 Their number is fixed by the number of cores.
 
 - Values that wait for a [suggested datatype](output-model.md#suggested-values)
-  go to a temporary file beyond 16 KiB per column.
+  go to a temporary file beyond 16 KiB per column and 256 KiB per view.
 - Workbooks grow with their size: the formulas of a sheet are kept while it is
   read, and XLS and ODS sheets are loaded completely.
 - A run remembers every file until it ends, about 3 KiB each.

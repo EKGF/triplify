@@ -38,6 +38,7 @@ use {
     crate::{
         emit::{CellValue, Node},
         iri::{ColumnNumber, MappingIris, RowNumber, ViewNumber},
+        spill::SpillError,
     },
     std::{
         collections::{BTreeMap, HashMap, HashSet},
@@ -542,7 +543,7 @@ impl ViewMapping {
             "{at}: key column {} is blank",
             column.0
         );
-        if let Err(dup) = self.ledger.insert(&text, row)? {
+        if let Err(dup) = self.ledger.insert(&text, row) {
             anyhow::bail!("{}", self.duplicate(&dup));
         }
         let node = Arc::new(self.keyed_row(&text));
@@ -589,10 +590,18 @@ impl ViewMapping {
         (node, new)
     }
 
+    /// Whether [`Self::store`] has keys to spill.
+    pub fn is_full(&self) -> bool { self.ledger.is_full() }
+
+    /// Spill the keys in memory if there are enough.
+    pub async fn store(&mut self) -> Result<(), SpillError> {
+        self.ledger.store().await
+    }
+
     /// Check keys across spilled runs, at the end of the view.
-    pub fn finish(&mut self) -> anyhow::Result<()> {
+    pub async fn finish(&mut self) -> anyhow::Result<()> {
         let ledger = std::mem::take(&mut self.ledger);
-        if let Err(dup) = ledger.finish()? {
+        if let Err(dup) = ledger.finish().await? {
             anyhow::bail!("{}", self.duplicate(&dup));
         }
         Ok(())

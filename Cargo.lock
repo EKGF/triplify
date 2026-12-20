@@ -5249,6 +5249,7 @@ dependencies = [
  "arrow-cast 60.2.0",
  "arrow-schema 60.2.0",
  "async-compression",
+ "async-fs-io",
  "aws-config",
  "aws-sdk-s3",
  "aws-smithy-types",

@@ -560,14 +560,19 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
         }
     }
 
-    pub fn finish(mut self) -> anyhow::Result<()> {
+    /// [`Self::finish`] for a reader on a thread of its own.
+    pub fn finish_blocking(self) -> anyhow::Result<()> {
+        crate::spill::wait_on_thread(self.finish())?
+    }
+
+    pub async fn finish(mut self) -> anyhow::Result<()> {
         self.finish_header();
         self.flush_row()?;
         // Columns without any row are mapped too.
         if self.view.column_count() > 0 {
             self.resolve_mapping()?;
         }
-        self.view.finish_mapping()?;
+        self.view.finish_mapping().await?;
         self.view.finish_profiles();
         for (column, forms) in std::mem::take(&mut self.column_formulas) {
             if let [single] = forms.into_iter().collect::<Vec<_>>().as_slice() {

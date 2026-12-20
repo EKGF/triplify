@@ -108,8 +108,8 @@ the keyed row with `raw:valueOf`.
   That requires a strip rule for the key column.
 - **Bounded memory.** Duplicates are found by the SHA-256 of each key. Up to
   900,000 keys per view stay in memory (about 40 MiB) and fail at once.
-  Beyond that, sorted runs of 40 bytes per key are spilled to anonymous
-  temporary files and merged when the view ends, so a duplicate across runs
+  Beyond that, sorted runs of 40 bytes per key are spilled to an anonymous
+  temporary file and merged when the view ends, so a duplicate across runs
   fails the source at the end of its view.
 
 Keyed rows identify a row across versions of a file. Load two versions into

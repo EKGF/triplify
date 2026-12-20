@@ -64,11 +64,8 @@ pub async fn read(
             cursor.feed(part, store, &mut table).await?;
         }
         table.set_part(None)?;
-        table.finish()?;
-        let mut pending = view.take_suggestions();
-        while view.emit_suggestions(&mut pending)? {
-            view.out().flush_if_full().await?;
-        }
+        table.finish().await?;
+        view.emit_suggestions().await?;
     }
     emitter.out().flush().await?;
     Ok(emitter)
@@ -169,7 +166,7 @@ impl Cursor {
                 )?;
             }
             self.next_row += 1;
-            table.view().out().flush_if_full().await?;
+            table.view().flush_if_full().await?;
         }
         Ok(())
     }

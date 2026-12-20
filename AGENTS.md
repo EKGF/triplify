@@ -20,6 +20,12 @@ optional RDFC-1.0).
 A new input format is a new `SourceKind` variant plus a reader that feeds a
 `TableBuilder`.
 
+Emitting only takes memory. After every row a reader calls
+`ViewEmitter::flush_if_full`, which waits for the writer and for the view's
+temporary files (`src/spill.rs`). Never do blocking file I/O on a Tokio task.
+A reader built on a blocking library runs in `spawn_blocking` and calls the
+`_blocking` variants, which wait there for the same async code.
+
 ## Conventions
 
 - Rust 2024, pinned nightly (`rust-toolchain.toml`); rustfmt and clippy config

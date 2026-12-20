@@ -5,6 +5,7 @@
 use {
     std::{
         alloc::{GlobalAlloc, Layout, System},
+        cell::Cell,
         sync::atomic::{AtomicUsize, Ordering},
     },
     triplify::{
@@ -42,6 +43,11 @@ static HEAP: Counting = Counting {
 
 const KIB: usize = 1 << 10;
 
+/// A batch of suggestions. One more or one fewer can exist at the peak: the
+/// emitter fills the next batch while the last is being dropped, until it
+/// waits for the temporary file.
+const BATCH: usize = 1536 * KIB;
+
 /// One value of every kind of column that gets suggestions.
 fn cells(row: u64) -> [String; 7] {
     let (minute, second) = (row / 60 % 60, row % 60);
@@ -58,41 +64,53 @@ fn cells(row: u64) -> [String; 7] {
 
 /// Peak heap while emitting a view of `rows` rows whose batches are dropped
 /// at once, and the quads that came after its last row.
-fn peak(rows: u64) -> (usize, u64) {
+async fn peak(rows: u64) -> (usize, u64) {
     let before = HEAP.live.load(Ordering::Relaxed);
     HEAP.peak.store(before, Ordering::Relaxed);
-    let (tx, batches) = flume::unbounded();
+    let (tx, batches) = flume::bounded(0);
     let iris = SourceIris::new(ContentDigest::new([1; 32]));
     let mut source =
         SourceEmitter::new(iris.clone(), GraphEmitter::new(iris.graph(), tx));
-    let mut view = source.view(ViewNumber(1), None).unwrap();
-    for row in (0..rows).map(RowNumber) {
-        let cells = cells(row.0).map(CellValue::Text);
-        view.row(row, row.0 + 1, &[]).unwrap();
-        for (column, cell) in (1..).map(ColumnNumber).zip(&cells) {
-            view.value(row, column, cell).unwrap();
+    let after_rows = Cell::new(false);
+    let emit = async {
+        let mut view = source.view(ViewNumber(1), None).unwrap();
+        for row in (0..rows).map(RowNumber) {
+            let cells = cells(row.0).map(CellValue::Text);
+            view.row(row, row.0 + 1, &[]).unwrap();
+            for (column, cell) in (1..).map(ColumnNumber).zip(&cells) {
+                view.value(row, column, cell).unwrap();
+            }
+            view.flush_if_full().await.unwrap();
         }
-        view.out().flush_if_full_blocking().unwrap();
-        batches.drain().for_each(drop);
-    }
-    view.out().flush_blocking().unwrap();
-    batches.drain().for_each(drop);
-    let mut suggestions = view.take_suggestions();
+        view.out().flush().await.unwrap();
+        // Let the last batch of rows be dropped.
+        tokio::task::yield_now().await;
+        after_rows.set(true);
+        view.emit_suggestions().await.unwrap();
+        view.out().flush().await.unwrap();
+        tokio::task::yield_now().await;
+    };
+    tokio::pin!(emit);
     let mut quads = 0;
-    while view.emit_suggestions(&mut suggestions).unwrap() {
-        view.out().flush_if_full_blocking().unwrap();
-        quads += batches.drain().map(|b| b.quad_count()).sum::<u64>();
+    loop {
+        tokio::select! {
+            biased;
+            batch = batches.recv_async() => {
+                if after_rows.get() {
+                    quads += batch.unwrap().quad_count();
+                }
+            },
+            () = &mut emit => break,
+        }
     }
-    view.out().flush_blocking().unwrap();
-    quads += batches.drain().map(|b| b.quad_count()).sum::<u64>();
     (HEAP.peak.load(Ordering::Relaxed) - before, quads)
 }
 
-#[test]
-fn memory_does_not_grow_with_rows() {
+#[tokio::test]
+async fn memory_does_not_grow_with_rows() {
     const ROWS: u64 = 25_000;
-    let (small, small_quads) = peak(ROWS);
-    let (large, large_quads) = peak(4 * ROWS);
+    let (small, small_quads) = peak(ROWS).await;
+    let (large, large_quads) = peak(4 * ROWS).await;
     eprintln!(
         "peak {} KiB for {ROWS} rows, {} KiB for {} rows",
         small / KIB,
@@ -103,7 +121,7 @@ fn memory_does_not_grow_with_rows() {
     assert_eq!(small_quads, 7 * ROWS + 7 + 2);
     assert_eq!(large_quads, 7 * 4 * ROWS + 7 + 2);
     assert!(
-        large < small + 64 * KIB,
+        large < small + BATCH,
         "grew from {} to {} KiB",
         small / KIB,
         large / KIB
