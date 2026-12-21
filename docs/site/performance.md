@@ -10,12 +10,12 @@ grapharch:
 # Performance
 
 Triplify streams: memory does not grow with the number of rows, except for
-[workbooks](#memory). The most expensive step, encoding the output, runs on
-every core, even when the input is a single file.
+[workbooks](#memory). Several sources are read and encoded at the same time.
 
 ## Measurements
 
-These numbers are for triplify 0.1, measured on an Apple M3 Max with 16 cores,
+These numbers are for triplify 0.1, which still encoded on a pool of threads,
+measured on an Apple M3 Max with 16 cores,
 writing to stdout unless the case says otherwise.
 
 | Input | Output | Time | Peak memory | Throughput |
@@ -33,14 +33,16 @@ Each CSV row becomes about 43 quads: one `raw:Row`, plus four quads for each
 
 ## How it is fast
 
-- **One pass, streaming.** Each source is read once. Quads flow through
-  bounded channels to the writer, so memory does not grow with the
-  number of rows.
-- **Parallel encoding.** Producers hand structured batches to a pool of
-  encoder threads. N-Quads is a set of lines, so batches can be encoded and
-  written in any order, and one large file uses all cores. The encoder is
-  [rdf-line-codec](https://crates.io/crates/rdf-line-codec); it copies no term
-  before writing it.
+- **One pass, streaming.** Each source is read once, and each cell is encoded
+  as soon as it is read, into a buffer of fixed size. A source has four of
+  them, of 1 MiB each, and its reader waits while the writer holds them all.
+  So memory does not grow with the number of rows, and a slow output slows the
+  readers down.
+- **One pipeline for each source.** Up to `--concurrency` sources are read and
+  encoded at the same time, on all cores. A single large file uses one core
+  for reading and encoding, and another for writing and the checksum. The
+  encoder is [rdf-line-codec](https://crates.io/crates/rdf-line-codec); it
+  copies no term before writing it.
 - **Parallel gzip.** `.gz` output is compressed on all cores into a single
   standard gzip member, as `pigz` does, so any gzip reader can decompress it.
 - **Cheap identifiers.** Row and column IRIs are minted once and shared
@@ -49,8 +51,8 @@ Each CSV row becomes about 43 quads: one `raw:Row`, plus four quads for each
 - **Typed fast paths.** XLSX is read cell by cell, and Parquet in Arrow record
   batches.
 
-TriG output is serialized by a single writer. Each IRI is validated, but one
-that repeats within a batch is validated once.
+In TriG output each IRI is validated, but one that repeats is not validated
+again for every statement.
 
 ## Canonical output
 
@@ -88,9 +90,7 @@ N-Quads to `/dev/null` on an Apple M3 Max with 16 cores:
 | ODS × 5 text columns | 129 MiB (50,000 rows) | 354 MiB (200,000 rows) |
 | Small CSV files | 75 MiB (10,000 files) | 157 MiB (40,000 files) |
 
-Most of the memory for CSV and Parquet is batches on their way to the encoders.
-Their number is fixed by the number of cores.
-
+MEMNOTE
 - Values that wait for a [suggested datatype](output-model.md#suggested-values)
   go to a temporary file beyond 16 KiB per column and 256 KiB per view.
 - Workbooks grow with their size: the formulas of a sheet are kept while it is

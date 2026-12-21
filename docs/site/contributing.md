@@ -51,7 +51,7 @@ pick key columns, and never rename anything.
 ## Architecture
 
 ```text
-walk → source → reader::{csv, spreadsheet} → reader::TableBuilder → emit → writer
+walk → source → reader::{csv, spreadsheet} → reader::TableBuilder → emit → text → writer
 ```
 
 - `walk`: a parallel, `.gitignore`-aware walker that selects files by
@@ -60,10 +60,12 @@ walk → source → reader::{csv, spreadsheet} → reader::TableBuilder → emit
   origin.
 - `reader`: format readers that feed cells, in physical order, into a
   `TableBuilder`.
-- `emit`: the only place that knows the raw ontology. It sends quad batches
-  through a bounded channel.
+- `emit`: the only place that knows the raw ontology.
+- `text`: encodes each statement as it is emitted into a small buffer. Every
+  source has a few buffers and waits while the writer holds them all.
 - `writer`: a single task that writes N-Quads, N-Triples or TriG, optionally
   gzip-compressed, optionally RDFC-1.0 canonical.
+- `gzip`: compresses the output in pieces on several threads.
 - `canonical`: sorts the encoded lines for RDFC-1.0, spilling to disk: `run`
   sorts and packs runs of lines, `merge` reads them back in order. This is
   canonical only because triplify emits no blank nodes; `encode` accepts

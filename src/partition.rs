@@ -417,15 +417,19 @@ impl DatasetCandidate {
         ContentDigest::new(h.finalize().into())
     }
 
-    /// Fail on parts whose number would not fit (more than `u32::MAX`).
-    pub fn numbered(
-        &self,
-    ) -> anyhow::Result<impl Iterator<Item = (PartNumber, &PartCandidate)>>
-    {
+    /// The parts with their numbers. Fails if a number would not fit (more
+    /// than `u32::MAX`).
+    pub fn into_numbered(
+        self,
+    ) -> anyhow::Result<impl Iterator<Item = (PartNumber, PartCandidate)>> {
         let Ok(_) = u32::try_from(self.parts.len()) else {
             bail!("{}: too many parts", self.root)
         };
-        Ok(self.parts.iter().zip(1..).map(|(p, n)| (PartNumber(n), p)))
+        Ok(self
+            .parts
+            .into_iter()
+            .zip(1..)
+            .map(|(p, n)| (PartNumber(n), p)))
     }
 }
 
@@ -497,28 +501,29 @@ impl PartitionedDataset {
         candidate: DatasetCandidate,
         store: &S3Store,
     ) -> anyhow::Result<Self> {
-        let kind = candidate.kind;
-        let parts: Vec<Part> = futures::stream::iter(candidate.numbered()?)
-            .map(|(number, p)| {
-                async move {
-                    let source = Source::open(p.location.clone(), kind, store)
-                        .await
-                        .with_context(|| format!("part {}", p.path))?;
-                    anyhow::Ok(Part {
-                        number,
-                        path: p.path.clone(),
-                        partitions: p.partitions.clone(),
-                        source,
-                    })
-                }
-            })
-            .buffered(OPEN_CONCURRENCY)
-            .try_collect()
-            .await?;
+        let (root, kind) = (candidate.root.clone(), candidate.kind);
+        let parts: Vec<Part> =
+            futures::stream::iter(candidate.into_numbered()?)
+                .map(|(number, p)| {
+                    async move {
+                        let source = Source::open(p.location, kind, store)
+                            .await
+                            .with_context(|| format!("part {}", p.path))?;
+                        anyhow::Ok(Part {
+                            number,
+                            path: p.path,
+                            partitions: p.partitions,
+                            source,
+                        })
+                    }
+                })
+                .buffered(OPEN_CONCURRENCY)
+                .try_collect()
+                .await?;
         let digest = DatasetCandidate::digest(
             parts.iter().map(|p| (&p.path, p.source.digest())),
         );
-        let root = match candidate.root {
+        let root = match root {
             Location::Local(dir) => {
                 Location::Local(
                     async_fs_io::canonicalize(&dir).await.with_context(

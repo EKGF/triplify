@@ -11,6 +11,9 @@
 use {
     crate::{
         emit::{Node, Object, QuadBatch, Triple},
+        encode::EncodedLines,
+        structural::TrigBlocks,
+        text::UnwritableQuad,
         vocab::{raw, rdf, spdx, xsd},
         writer::Syntax,
     },
@@ -110,7 +113,7 @@ impl Trailer {
                 object:    o,
             }
         };
-        QuadBatch::Triples {
+        QuadBatch {
             graph:   Arc::new(self.iris.graph.clone()),
             triples: vec![
                 triple(&output, spdx::CHECKSUM, (&ck).into()),
@@ -138,29 +141,32 @@ impl Trailer {
         }
     }
 
+    fn text(&self, syntax: Syntax) -> Result<(Vec<u8>, u64), UnwritableQuad> {
+        let batch = self.batch();
+        let graph = batch.graph.as_ref().as_ref();
+        let triples = batch.triples.iter().map(Triple::as_ref);
+        let text = match syntax.encoding() {
+            Some(encoding) => {
+                let mut lines = EncodedLines::new(encoding);
+                for triple in triples {
+                    lines.push(graph, triple)?;
+                }
+                lines.into_bytes()
+            },
+            None => TrigBlocks::document(graph, triples)?,
+        };
+        Ok((text, batch.quad_count()))
+    }
+
     /// The trailer in the output's syntax, as its own gzip member when the
     /// output is gzipped, and its quad count. N-Triples drops the graph,
     /// like the data does.
-    async fn encode(
+    fn encode(
         &self,
         syntax: Syntax,
         gzip: bool,
     ) -> anyhow::Result<(Vec<u8>, u64)> {
-        let batch = self.batch();
-        let count = batch.quad_count();
-        let text = match syntax.encoding() {
-            Some(encoding) => {
-                let QuadBatch::Encoded(lines) = encoding.encode(batch)? else {
-                    anyhow::bail!("the trailer was not encoded");
-                };
-                lines.into_bytes()
-            },
-            None => {
-                let mut trig = Syntax::trig_writer(Vec::new())?;
-                batch.write_trig(&mut trig).await?;
-                trig.finish().await?
-            },
-        };
+        let (text, count) = self.text(syntax)?;
         if !gzip {
             return Ok((text, count));
         }
@@ -182,13 +188,11 @@ pub(crate) struct TrailerSpec {
 
 impl TrailerSpec {
     /// The encoded trailer and its quad count.
-    pub(crate) async fn render(
+    pub(crate) fn render(
         self,
         digest: ByteDigest,
     ) -> anyhow::Result<(Vec<u8>, u64)> {
-        Trailer::new(self.iris, digest.covered())
-            .encode(self.syntax, self.gzip)
-            .await
+        Trailer::new(self.iris, digest.covered()).encode(self.syntax, self.gzip)
     }
 }
 
@@ -313,8 +317,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn gzip_trailer_is_its_own_member_of_nquads() {
+    #[test]
+    fn gzip_trailer_is_its_own_member_of_nquads() {
         let mut d = ByteDigest::default();
         d.update(b"data");
         let spec = TrailerSpec {
@@ -322,7 +326,7 @@ mod tests {
             syntax: Syntax::NQuads,
             gzip:   true,
         };
-        let (bytes, quads) = spec.render(d).await.unwrap();
+        let (bytes, quads) = spec.render(d).unwrap();
         assert_eq!(quads, 5);
         let mut text = String::new();
         flate2::read::GzDecoder::new(&bytes[..])
@@ -334,14 +338,14 @@ mod tests {
         assert!(text.lines().all(|l| l.ends_with("<urn:g> .")));
     }
 
-    #[tokio::test]
-    async fn ntriples_trailer_drops_the_graph() {
+    #[test]
+    fn ntriples_trailer_drops_the_graph() {
         let spec = TrailerSpec {
             iris:   iris(),
             syntax: Syntax::NTriples,
             gzip:   false,
         };
-        let (bytes, _) = spec.render(ByteDigest::default()).await.unwrap();
+        let (bytes, _) = spec.render(ByteDigest::default()).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert!(!text.contains("<urn:g>"));
         assert_eq!(text.lines().count(), 5);
@@ -349,8 +353,8 @@ mod tests {
 
     /// The exact lines, which must not change: consumers read them with
     /// line tools, and a verifier reads the byte count from them.
-    #[tokio::test]
-    async fn nquads_trailer_lines() {
+    #[test]
+    fn nquads_trailer_lines() {
         let spec = TrailerSpec {
             iris:   iris(),
             syntax: Syntax::NQuads,
@@ -358,7 +362,7 @@ mod tests {
         };
         let mut d = ByteDigest::default();
         d.update(b"abc");
-        let (bytes, _) = spec.render(d).await.unwrap();
+        let (bytes, _) = spec.render(d).unwrap();
         assert_eq!(
             String::from_utf8(bytes).unwrap(),
             "<urn:out> <http://spdx.org/rdf/terms#checksum> <urn:ck> <urn:g> .

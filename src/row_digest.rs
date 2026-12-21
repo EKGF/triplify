@@ -17,8 +17,8 @@
 //! markers) contribute nothing; the header row is not data.
 
 use {
-    crate::{emit::CellValue, iri::ColumnNumber, vocab::xsd},
-    oxrdf::{Literal, LiteralRef},
+    crate::{emit::CellValue, iri::ColumnNumber},
+    oxrdf::LiteralRef,
     sha2::{Digest as _, Sha256},
     std::fmt,
 };
@@ -31,8 +31,12 @@ impl RowDigest {
     /// Lowercase hexadecimal, as `raw:rowDigest` states it.
     pub fn hex(&self) -> String { hex::encode(self.0) }
 
-    /// The `raw:rowDigest` literal.
-    pub fn literal(&self) -> Literal { Literal::new_simple_literal(self.hex()) }
+    /// The `raw:rowDigest` literal, its text in `hex`.
+    pub fn literal<'a>(&self, hex: &'a mut [u8; 64]) -> LiteralRef<'a> {
+        hex::encode_to_slice(self.0, hex).expect("two digits for each byte");
+        let text = std::str::from_utf8(hex).expect("digits are ASCII");
+        LiteralRef::new_simple_literal(text)
+    }
 }
 
 impl fmt::Display for RowDigest {
@@ -74,21 +78,19 @@ impl RowDigester {
 
 /// A reusable buffer for the canonical line of one value.
 #[derive(Debug, Default)]
-struct CanonicalLine(Vec<u8>);
+struct CanonicalLine {
+    line:    Vec<u8>,
+    literal: String,
+}
 
 impl CanonicalLine {
     /// The canonical line of `cell` in `column`.
     fn of(&mut self, column: ColumnNumber, cell: &CellValue) -> &[u8] {
-        let out = &mut self.0;
+        let out = &mut self.line;
         out.clear();
         out.extend_from_slice(itoa::Buffer::new().format(column.0).as_bytes());
         out.push(b'\t');
         match cell {
-            // The common case, without allocating the literal.
-            CellValue::Text(text) => {
-                write_quoted(out, text);
-                write_datatype(out, xsd::STRING.as_str());
-            },
             // Version 1 writes a composite as its class IRI; its members are
             // not part of the digest. It is never written as `null`, which
             // would make a list indistinguishable from a null.
@@ -98,8 +100,8 @@ impl CanonicalLine {
                 out.push(b'>');
             },
             other => {
-                match other.literal() {
-                    Some(literal) => write_literal(out, literal.as_ref()),
+                match other.literal_in(&mut self.literal) {
+                    Some(literal) => write_literal(out, literal),
                     None => out.extend_from_slice(b"null"),
                 }
             },

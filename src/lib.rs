@@ -9,12 +9,15 @@ pub mod checksum;
 pub mod compression;
 pub mod dialect;
 pub mod emit;
+#[cfg(feature = "standalone")]
 pub mod encode;
 pub mod formula;
 #[cfg(feature = "standalone")]
 pub mod git;
 #[cfg(feature = "standalone")]
 pub mod gsp;
+#[cfg(feature = "standalone")]
+mod gzip;
 pub mod iri;
 pub mod lexical;
 #[cfg(feature = "standalone")]
@@ -40,6 +43,8 @@ pub mod spill;
 pub mod structural;
 pub mod suggest;
 pub mod temporal;
+#[cfg(feature = "standalone")]
+mod text;
 #[cfg(feature = "standalone")]
 pub mod triplify;
 pub mod vocab;

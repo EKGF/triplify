@@ -28,8 +28,37 @@ const MAX_FILE_BYTES: usize = 16 << 20;
 /// [`NullMarkers::keep_all`], nothing at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NullMarkers {
-    markers: Arc<HashSet<Box<str>>>,
+    markers: Arc<Markers>,
     keep:    bool,
+}
+
+/// The marker texts. Few cells start like one, and only those are looked up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Markers {
+    texts:  HashSet<Box<str>>,
+    /// Whether a marker starts with this byte.
+    starts: [bool; 256],
+}
+
+impl Markers {
+    fn new<'a>(markers: impl IntoIterator<Item = &'a str>) -> Self {
+        let texts: HashSet<Box<str>> =
+            markers.into_iter().map(Box::from).collect();
+        let mut starts = [false; 256];
+        for text in &texts {
+            if let Some(&first) = text.as_bytes().first() {
+                starts[usize::from(first)] = true;
+            }
+        }
+        Self { texts, starts }
+    }
+
+    fn contains(&self, text: &str) -> bool {
+        text.as_bytes()
+            .first()
+            .is_some_and(|&first| self.starts[usize::from(first)]) &&
+            self.texts.contains(text)
+    }
 }
 
 impl Default for NullMarkers {
@@ -39,7 +68,7 @@ impl Default for NullMarkers {
 impl NullMarkers {
     pub fn new<'a>(markers: impl IntoIterator<Item = &'a str>) -> Self {
         Self {
-            markers: Arc::new(markers.into_iter().map(Box::from).collect()),
+            markers: Arc::new(Markers::new(markers)),
             keep:    false,
         }
     }
@@ -72,11 +101,13 @@ impl NullMarkers {
 
     /// Keep everything: empty text and markers stay text, and a format's
     /// nulls are `raw:NullValue`s (`--keep-nulls`).
-    pub fn keep_all() -> Self { Self { markers: Arc::default(), keep: true } }
+    pub fn keep_all() -> Self { Self { keep: true, ..Self::none() } }
 
     /// Whether `text` is captured as no value.
     pub fn is_absent(&self, text: &str) -> bool {
-        !self.keep && (text.trim().is_empty() || self.markers.contains(text))
+        !self.keep &&
+            (text.chars().all(char::is_whitespace) ||
+                self.markers.contains(text))
     }
 
     /// Whether `cell` is captured as no value: null-looking text, or a null
