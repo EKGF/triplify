@@ -19,7 +19,9 @@ captures every CSV, TSV, spreadsheet, Parquet, Avro, ORC, JSON, JSON Lines, XML,
 [Input formats](https://ekgf.org/triplify/formats/)), following the
 [EKGF Raw Data Ontology](https://ekgf.org/ekg-ontologies/spec/main/ekg-raw/index.html).
 Each source gets its own named graph, with a DCAT distribution, an SPDX SHA-256
-checksum, its Git origin and a PROV activity for the run.
+checksum, its Git origin and a PROV activity for the run. No local path is
+written unless `--record-paths` asks for it, since output gets shared and paths
+name users, clients and folders.
 
 **Documentation: <https://ekgf.org/triplify/>**
 

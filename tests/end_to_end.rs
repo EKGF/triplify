@@ -11,7 +11,7 @@ use {
     triplify::{
         Triplify,
         checksum::ChecksumMode,
-        vocab::{dcat, raw, rdf, rdfs, spdx, xsd},
+        vocab::{dcat, prov, raw, rdf, rdfs, spdx, xsd},
         writer::Output,
     },
 };
@@ -423,15 +423,23 @@ async fn output_is_a_distribution_of_every_dataset() {
     let out = out_dir.path().join("raw.nq");
     run(input.path(), &out, false).await;
     let ds = load(&support::read(&out).await, RdfFormat::NQuads);
-    let url = url::Url::from_file_path(&out).unwrap().to_string();
+    // The run generated one distribution: the output, whose local path is
+    // not written.
     let output = ds
         .iter()
         .find(|q| {
-            q.predicate == dcat::DOWNLOAD_URL &&
-                q.object.to_string() == format!("<{url}>")
+            q.predicate == prov::WAS_GENERATED_BY &&
+                ds.iter().any(|t| {
+                    t.subject == q.subject &&
+                        t.predicate == rdf::TYPE &&
+                        t.object == dcat::DISTRIBUTION.into()
+                })
         })
         .map(|q| q.subject.into_owned())
-        .expect("the output file is described with its download URL");
+        .expect("the output file is a distribution the run generated");
+    assert!(ds.iter().all(|q| {
+        q.subject != output.as_ref() || q.predicate != dcat::DOWNLOAD_URL
+    }));
     let linked = ds
         .iter()
         .filter(|q| {

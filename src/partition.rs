@@ -31,6 +31,7 @@ use {
             SourceIris,
         },
         location::Location,
+        path_record::{LocalPath, PathPolicy},
         s3::{S3Store, S3Url},
         source::{Source, SourceKind},
         vocab::{dcterms, prov, raw, rdf},
@@ -452,10 +453,11 @@ impl Part {
         &self,
         dataset: &Node,
         iris: &SourceIris,
+        paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) {
         let iris = iris.part(self.number);
-        self.source.describe(&iris, out);
+        self.source.describe(&iris, paths, out);
         let part: Node = Arc::new(iris.file());
         out.quad(dataset.clone(), raw::HAS_PART, &part);
         out.quad(
@@ -558,19 +560,27 @@ impl PartitionedDataset {
 
     /// The dataset as a `raw:PartitionedDataset` and each part as a file
     /// of its own.
-    pub fn describe(&self, iris: &SourceIris, out: &mut GraphEmitter) {
+    pub fn describe(
+        &self,
+        iris: &SourceIris,
+        paths: &PathPolicy,
+        out: &mut GraphEmitter,
+    ) {
         let s: Node = Arc::new(iris.source());
         for class in [raw::PARTITIONED_DATASET, raw::SOURCE, prov::ENTITY] {
             out.quad(s.clone(), rdf::TYPE, class);
         }
-        let location = match &self.root {
+        match &self.root {
             Location::Local(dir) => {
-                url::Url::from_directory_path(dir).ok().map(String::from)
+                if let Some(dir) = LocalPath::absolute(dir.clone()) {
+                    paths.describe_directory(&s, &dir, out);
+                }
             },
-            Location::S3(url) => Some(url.iri()),
-        };
-        if let Some(iri) = location.and_then(|l| NamedNode::new(l).ok()) {
-            out.quad(s.clone(), prov::AT_LOCATION, iri);
+            Location::S3(url) => {
+                if let Ok(iri) = NamedNode::new(url.iri()) {
+                    out.quad(s.clone(), prov::AT_LOCATION, iri);
+                }
+            },
         }
         if let Some(name) = self.name() {
             out.quad(
@@ -580,7 +590,7 @@ impl PartitionedDataset {
             );
         }
         for part in &self.parts {
-            part.describe(&s, iris, out);
+            part.describe(&s, iris, paths, out);
         }
     }
 }

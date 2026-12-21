@@ -21,6 +21,7 @@ use {
         gsp::{GspEndpoint, GspTarget, GspUpload},
         gzip::{Compressed, GzipPieces},
         location::Location,
+        path_record::LocalPath,
         s3::{S3Store, S3Upload, S3Url},
         structural::TrigBlocks,
         text::{BUFFER_BYTES, Statements, TextReceiver},
@@ -280,19 +281,31 @@ impl Output {
         self
     }
 
-    /// Where the output can be fetched: a `file:` or `s3:` IRI, or nothing
-    /// for stdout and a store.
+    /// Where the output can be fetched: an `s3:` IRI, or nothing for
+    /// stdout, a store and a local file, whose path is private (see
+    /// [`Self::local_path`]).
     pub fn download_url(&self) -> Option<NamedNode> {
-        let url = match &self.target {
-            Target::Stdout | Target::Store(_) => return None,
-            Target::File(p) => {
-                url::Url::from_file_path(std::path::absolute(p).ok()?)
-                    .ok()
-                    .map(String::from)?
-            },
-            Target::S3(u) => u.to_string(),
+        match &self.target {
+            Target::S3(u) => NamedNode::new(u.to_string()).ok(),
+            Target::Stdout | Target::Store(_) | Target::File(_) => None,
+        }
+    }
+
+    /// The canonical path of a local output file: its directory resolved,
+    /// as the file itself may not exist yet.
+    pub async fn local_path(&self) -> anyhow::Result<Option<LocalPath>> {
+        let Target::File(p) = &self.target else {
+            return Ok(None)
         };
-        NamedNode::new(url).ok()
+        let absolute = std::path::absolute(p)?;
+        let (Some(dir), Some(name)) = (absolute.parent(), absolute.file_name())
+        else {
+            return Ok(None);
+        };
+        let dir = async_fs_io::canonicalize(dir)
+            .await
+            .with_context(|| format!("cannot resolve {}", dir.display()))?;
+        Ok(LocalPath::absolute(dir.join(name)))
     }
 
     /// The store endpoint the output was loaded through (credentials

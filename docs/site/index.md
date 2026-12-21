@@ -41,7 +41,8 @@ sources, views, columns, rows and values, exactly as they physically are.
 
 Each source gets its own named graph, along with its metadata: a DCAT
 distribution, an SPDX SHA-256 checksum, its Git origin, and a PROV activity for
-the run. See [Output model](output-model.md) for the details.
+the run. No path on your machine is written unless `--record-paths` asks for
+it. See [Output model](output-model.md) for the details.
 
 ## Principles
 

@@ -12,7 +12,7 @@ use {
     std::{io::Write as _, path::Path},
     triplify::{
         Triplify,
-        vocab::{dcat, dcterms, raw, spdx},
+        vocab::{dcat, dcterms, prov, raw, spdx},
         writer::Output,
     },
 };
@@ -202,14 +202,9 @@ async fn zip_and_tar_gz_members_are_sources() {
             gz,
             "{name}"
         );
-        let Some(TermRef::NamedNode(url)) =
-            object(&ds, archive, dcat::DOWNLOAD_URL)
-        else {
-            panic!("archive has no download URL")
-        };
-        let file_name = archive_path.file_name().unwrap().to_str().unwrap();
-        assert!(url.as_str().starts_with("file://"), "{url}");
-        assert!(url.as_str().ends_with(file_name), "{url}");
+        // A local archive's path is private by default.
+        assert!(object(&ds, archive, dcat::DOWNLOAD_URL).is_none());
+        assert!(object(&ds, archive, prov::AT_LOCATION).is_none());
     }
 }
 

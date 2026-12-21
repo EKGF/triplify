@@ -2,18 +2,25 @@
 //! whether the bytes we read are what that commit holds. It comes from the
 //! work tree a local file is in, or from the metadata of an S3 object.
 
+mod remote;
+
+pub use remote::GitRemote;
 use {
-    crate::vocab::{prov, raw},
+    crate::{
+        emit::Node,
+        path_record::PathPolicy,
+        vocab::{dcat, prov, raw},
+    },
     async_fs_io::{BlockingFs, with_blocking_fs},
-    oxrdf::{Literal, NamedNode},
+    oxrdf::Literal,
     std::{fmt, path::PathBuf, str::FromStr},
     tracing::debug,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitOrigin {
-    /// Fetch URL of the default remote, verbatim (scp-style URLs aren't IRIs).
-    remote: Option<String>,
+    /// Fetch URL of the default remote, without credentials.
+    remote: Option<GitRemote>,
     commit: String,
     /// Path relative to the work tree, `/`-separated.
     path:   String,
@@ -73,9 +80,10 @@ impl GitOrigin {
             .find_default_remote(gix::remote::Direction::Fetch)
             .and_then(Result::ok)
             .and_then(|r| {
-                r.url(gix::remote::Direction::Fetch)
-                    .map(|u| u.to_bstring().to_string())
-            });
+                r.url(gix::remote::Direction::Fetch).map(GitRemote::new)
+            })
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
         Ok(Some(Self {
             remote,
             commit: commit.id.to_string(),
@@ -84,21 +92,48 @@ impl GitOrigin {
         }))
     }
 
+    /// The git origin of `source`, as far as `paths` allows. A work tree
+    /// with a network remote is named by it, its commit and the path in
+    /// it, which reveal nothing about this machine; one without is local
+    /// detail, recorded only with `--record-paths=full`.
     pub fn describe(
         &self,
-        source: &NamedNode,
+        source: &Node,
         working_blob: Option<&str>,
+        paths: &PathPolicy,
         out: &mut crate::emit::GraphEmitter,
     ) {
+        let network = self.remote.as_ref().is_some_and(GitRemote::is_network);
+        if !network && !paths.records_full_paths() {
+            return;
+        }
         let lit = Literal::new_simple_literal;
         if let Some(remote) = &self.remote {
-            out.quad(source.clone(), raw::GIT_REPOSITORY, lit(remote));
-            if let Ok(iri) = NamedNode::new(remote) {
+            let disclosures = paths.disclosures();
+            disclosures.note(
+                source,
+                raw::GIT_REPOSITORY,
+                disclosures.detector().in_text(&remote.to_string()),
+            );
+            out.quad(
+                source.clone(),
+                raw::GIT_REPOSITORY,
+                lit(remote.to_string()),
+            );
+            if let Some(iri) = remote.iri().filter(|_| network) {
                 out.quad(source.clone(), prov::WAS_DERIVED_FROM, iri);
             }
         }
-        out.quad(source.clone(), raw::GIT_COMMIT, lit(&self.commit));
-        out.quad(source.clone(), raw::GIT_PATH, lit(&self.path));
+        out.quad(
+            source.clone(),
+            raw::GIT_COMMIT,
+            lit(self.commit.clone()),
+        );
+        out.quad(
+            source.clone(),
+            raw::GIT_PATH,
+            lit(self.path.clone()),
+        );
         let modified = match (&self.state, working_blob) {
             (TreeState::Head(head), Some(blob)) => {
                 Some(head.as_deref() != Some(blob))
@@ -112,6 +147,15 @@ impl GitOrigin {
                 raw::GIT_MODIFIED,
                 Literal::from(modified),
             );
+        }
+        // Only bytes known to be the commit's are downloadable from it.
+        if modified == Some(false) &&
+            let Some(url) = self
+                .remote
+                .as_ref()
+                .and_then(|r| r.download_url(&self.commit, &self.path))
+        {
+            out.quad(source.clone(), dcat::DOWNLOAD_URL, url);
         }
     }
 }
@@ -280,12 +324,12 @@ impl GitMetadataKeys {
                 return Err(format!("{other:?} is not true or false"));
             },
         };
-        let origin = GitOrigin {
-            remote: remote.filter(|r| !r.is_empty()).map(str::to_owned),
-            commit,
-            path: path.to_owned(),
-            state,
-        };
+        let remote = remote
+            .filter(|r| !r.is_empty())
+            .map(GitRemote::parse)
+            .transpose()
+            .map_err(|e| format!("{}: {e}", self.repository))?;
+        let origin = GitOrigin { remote, commit, path: path.to_owned(), state };
         let used = [
             Some(&self.repository),
             Some(&self.commit),
@@ -322,7 +366,9 @@ mod tests {
         ]);
         let origin = GitMetadataKeys::default().take(&mut e).unwrap().unwrap();
         assert_eq!(origin, GitOrigin {
-            remote: Some("https://example.org/r.git".into()),
+            remote: Some(
+                GitRemote::parse("https://example.org/r.git").unwrap()
+            ),
             commit: COMMIT.into(),
             path:   "data/a.csv".into(),
             state:  TreeState::Unknown,

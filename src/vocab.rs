@@ -98,7 +98,7 @@ pub mod prov {
         WAS_DERIVED_FROM = "wasDerivedFrom",
         WAS_ASSOCIATED_WITH = "wasAssociatedWith",
         STARTED_AT_TIME = "startedAtTime", ENDED_AT_TIME = "endedAtTime",
-        AT_LOCATION = "atLocation",
+        AT_LOCATION = "atLocation", LOCATION = "Location",
     }
 }
 
@@ -131,6 +131,17 @@ pub mod spdx {
         CHECKSUM_CLASS = "Checksum", CHECKSUM = "checksum",
         ALGORITHM = "algorithm", CHECKSUM_VALUE = "checksumValue",
         SHA256 = "checksumAlgorithm_sha256",
+    }
+}
+
+pub mod sh {
+    terms! { "http://www.w3.org/ns/shacl#";
+        VALIDATION_REPORT = "ValidationReport", CONFORMS = "conforms",
+        RESULT = "result", VALIDATION_RESULT = "ValidationResult",
+        FOCUS_NODE = "focusNode", RESULT_PATH = "resultPath",
+        RESULT_SEVERITY = "resultSeverity", WARNING = "Warning",
+        SOURCE_CONSTRAINT_COMPONENT = "sourceConstraintComponent",
+        RESULT_MESSAGE = "resultMessage", VALUE = "value",
     }
 }
 

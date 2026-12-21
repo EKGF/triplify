@@ -15,6 +15,7 @@ use {
         manifest::DigestManifest,
         mapping::Mapping,
         null::NullMarkers,
+        path_record::PathPolicy,
         s3::S3Store,
         scratch::Scratch,
         source::{Input, Source},
@@ -66,6 +67,7 @@ pub struct Triplify {
     known:       Arc<DigestManifest>,
     manifest:    Option<Location>,
     activity:    Option<ActivityIri>,
+    paths:       PathPolicy,
 }
 
 /// The graphs triplified from one source. A run keeps one for every source
@@ -241,6 +243,7 @@ impl Triplify {
             known: Arc::new(DigestManifest::default()),
             manifest: None,
             activity: None,
+            paths: PathPolicy::default(),
         }
     }
 
@@ -283,6 +286,13 @@ impl Triplify {
     /// (`--write-manifest`). A failed run writes nothing.
     pub fn with_manifest_output(mut self, manifest: Option<Location>) -> Self {
         self.manifest = manifest;
+        self
+    }
+
+    /// Whether, and how, local paths are recorded (`--record-paths`). By
+    /// default none is.
+    pub fn with_path_policy(mut self, paths: PathPolicy) -> Self {
+        self.paths = paths;
         self
     }
 
@@ -539,7 +549,7 @@ impl Triplify {
         }
         let iris = SourceIris::new(source.digest());
         let mut out = GraphEmitter::text(iris.graph(), writer);
-        source.describe(&iris, &mut out);
+        source.describe(&iris, &self.paths, &mut out);
         let mut emitter = SourceEmitter::new(iris.clone(), out)
             .with_profile(self.profile)
             .with_header(self.header)
@@ -625,6 +635,15 @@ impl Triplify {
         if let Some(url) = self.output.download_url() {
             out.quad(output.clone(), dcat::DOWNLOAD_URL, url);
         }
+        if let Some(path) = self.output.local_path().await? {
+            self.paths
+                .describe(&Arc::new(output.clone()), &path, &mut out);
+        }
+        self.paths.disclosures().describe(
+            &run.report(),
+            |n| run.result(n),
+            &mut out,
+        );
         // Loaded into a store: no file to download, only the endpoint.
         if let Some(url) = self.output.access_url() {
             out.quad(output.clone(), dcat::ACCESS_URL, url);

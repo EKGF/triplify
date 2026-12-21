@@ -29,6 +29,10 @@ pub mod metadata;
 pub mod null;
 #[cfg(feature = "standalone")]
 pub mod partition;
+#[cfg(feature = "standalone")]
+pub mod path_record;
+#[cfg(feature = "standalone")]
+pub mod personal_data;
 pub mod profile;
 #[cfg(feature = "standalone")]
 pub mod reader;

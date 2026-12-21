@@ -17,6 +17,7 @@ use {
     crate::{
         git::GitOrigin,
         location::Location,
+        path_record::{LocalPath, PathPolicy},
         s3::{S3ObjectMeta, S3Store, S3Url},
     },
     anyhow::Context,
@@ -249,11 +250,12 @@ impl Input {
     pub fn describe(
         &self,
         iris: &crate::iri::SourceIris,
+        paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) {
         match self {
-            Self::File(s) => s.describe(iris, out),
-            Self::Dataset(d) => d.describe(iris, out),
+            Self::File(s) => s.describe(iris, paths, out),
+            Self::Dataset(d) => d.describe(iris, paths, out),
         }
     }
 }
@@ -432,29 +434,34 @@ impl Source {
 
     /// Emit the `raw:File` / `dcat:Distribution` description of this file,
     /// as the whole source or as one part of a partitioned dataset.
-    pub fn describe(&self, iris: &impl FileIris, out: &mut GraphEmitter) {
+    pub fn describe(
+        &self,
+        iris: &impl FileIris,
+        paths: &PathPolicy,
+        out: &mut GraphEmitter,
+    ) {
         if let Origin::Member { member, .. } = &self.origin {
-            self.describe_member(member, iris, out);
+            self.describe_member(member, iris, paths, out);
             return;
         }
         let (name, location, modified) = match &self.origin {
+            // A local path is recorded only as `paths` allows, below.
             Origin::Local { path, modified, .. } => {
                 (
                     path.file_name().map(|n| n.to_string_lossy().into_owned()),
-                    url::Url::from_file_path(path).ok().map(String::from),
+                    None,
                     *modified,
                 )
             },
             Origin::S3 { url, meta } => {
                 (
                     Some(url.file_name().to_owned()),
-                    Some(url.iri()),
+                    NamedNode::new(url.iri()).ok(),
                     meta.last_modified,
                 )
             },
             Origin::Member { .. } => unreachable!("described above"),
         };
-        let location = location.and_then(|iri| NamedNode::new(iri).ok());
         let s: Node = Arc::new(iris.file());
         FileDescription {
             kind: self.kind,
@@ -469,11 +476,17 @@ impl Source {
         }
         .emit(&s, iris, out);
         match &self.origin {
-            Origin::Local { git: Some(git), .. } => {
-                git.describe(&s, self.git_blob.as_deref(), out);
+            Origin::Local { path, git, .. } => {
+                if let Some(path) = LocalPath::absolute(path.clone()) {
+                    paths.describe(&s, &path, out);
+                }
+                if let Some(git) = git {
+                    git.describe(&s, self.git_blob.as_deref(), paths, out);
+                }
             },
-            Origin::Local { git: None, .. } => {},
-            Origin::S3 { url, meta } => describe_s3(&s, url, meta, iris, out),
+            Origin::S3 { url, meta } => {
+                describe_s3(&s, url, meta, iris, paths, out);
+            },
             Origin::Member { .. } => {},
         }
     }
@@ -485,6 +498,7 @@ impl Source {
         &self,
         member: &crate::archive::ArchiveMember,
         iris: &impl FileIris,
+        paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) {
         let s: Node = Arc::new(iris.file());
@@ -500,7 +514,7 @@ impl Source {
             compression: self.compression(),
         }
         .emit(&s, iris, out);
-        let archive = member.archive().describe(out);
+        let archive = member.archive().describe(paths, out);
         out.quad(s, dcterms::IS_PART_OF, archive);
     }
 }
@@ -609,11 +623,12 @@ pub(crate) fn describe_s3(
     url: &S3Url,
     m: &S3ObjectMeta,
     iris: &impl FileIris,
+    paths: &PathPolicy,
     out: &mut GraphEmitter,
 ) {
     out.quad(s.clone(), rdf::TYPE, raw::S3_OBJECT);
     if let Some(git) = &m.git {
-        git.describe(s, None, out);
+        git.describe(s, None, paths, out);
     }
     let mut text = |p: NamedNodeRef<'static>, v: Option<&str>| {
         if let Some(v) = v {

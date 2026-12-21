@@ -14,6 +14,8 @@ use {
         manifest::DigestManifest,
         mapping::{Mapping, Namespace},
         null::NullMarkers,
+        path_record::{PathPolicy, PathRecord},
+        personal_data::Disclosures,
         s3::S3Store,
         writer::{Destination, Output},
     },
@@ -154,6 +156,20 @@ struct Cli {
     /// which cannot have one.
     #[arg(long, value_enum)]
     checksum: Option<ChecksumMode>,
+
+    /// Record where each local file was read and the output written. By
+    /// default no local path is: output gets shared, and paths name users,
+    /// clients and folders. `full` (the default with the bare flag) adds
+    /// the path as a file: IRI and its SHA-256; `hash` only the SHA-256 of
+    /// the path, which anyone can match against a path they guess.
+    #[arg(
+        long,
+        value_name = "MODE",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "full"
+    )]
+    record_paths: Option<PathRecord>,
 
     #[command(flatten)]
     verbose: clap_verbosity_flag::Verbosity<clap_verbosity_flag::WarnLevel>,
@@ -314,6 +330,10 @@ async fn main() -> anyhow::Result<()> {
         .with_profile(cli.profile)
         .with_mapping(mapping)
         .with_activity(cli.activity)
+        .with_path_policy(PathPolicy::new(
+            cli.record_paths,
+            Disclosures::default(),
+        ))
         .with_git_metadata(GitMetadataKeys::from_iter(cli.git_metadata))
         .with_null_markers(nulls)
         .with_csv_options(CsvOptions {
