@@ -215,7 +215,6 @@ async fn s3_prefix_to_s3_gzip_with_object_metadata() {
         [Location::S3(input)],
         Output::to(Location::S3(output), false).unwrap(),
     )
-    .with_profile(true)
     .run()
     .await
     .unwrap();
@@ -304,7 +303,6 @@ async fn s3_prefix_to_s3_gzip_with_object_metadata() {
         [local.path().to_owned()],
         Output::file(out.clone(), false).unwrap(),
     )
-    .with_profile(true)
     .run()
     .await
     .unwrap();

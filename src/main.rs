@@ -16,6 +16,7 @@ use {
         null::NullMarkers,
         path_record::{PathPolicy, PathRecord},
         personal_data::Disclosures,
+        profile::{ProfileMemory, Profiling},
         s3::S3Store,
         writer::{Destination, Output},
     },
@@ -61,11 +62,19 @@ struct Cli {
     #[arg(long, value_name = "MIB", requires = "canonical")]
     canonical_memory: Option<SortMemory>,
 
-    /// Profile every column: exact value/null/distinct counts, most
-    /// frequent value, an inferred datatype with its conforming count, and
-    /// min/max/mean/std/percentiles. Costs memory per column and time.
-    #[arg(long)]
-    profile: bool,
+    /// Do not profile columns. By default every column gets exact
+    /// value/null/distinct counts, its most frequent value, an inferred
+    /// datatype with its conforming count, and min/max/mean/std/quartiles.
+    #[arg(long, conflicts_with = "profile_memory")]
+    no_profile: bool,
+
+    /// The memory all column profiles of the run may share, in MiB.
+    /// Defaults to a quarter of the memory this process may use (the cgroup
+    /// limit on Linux, physical memory elsewhere). When it is spent, the
+    /// columns holding the most drop their distinct counts, most frequent
+    /// values or quartiles, and a warning names each.
+    #[arg(long, value_name = "MIB")]
+    profile_memory: Option<ProfileMemory>,
 
     /// CSV/TSV files and worksheets have no header row: the first row is
     /// data and columns get no labels. Parquet, Avro and ORC always use
@@ -176,6 +185,15 @@ struct Cli {
 }
 
 impl Cli {
+    /// Whether and within which budget to profile columns.
+    fn profiling(&self) -> Profiling {
+        match (self.no_profile, self.profile_memory) {
+            (true, _) => Profiling::Off,
+            (false, Some(memory)) => Profiling::Within(memory),
+            (false, None) => Profiling::Detected,
+        }
+    }
+
     /// The mapping `--mapping` and `--all-columns` describe.
     async fn mapping(&self) -> anyhow::Result<Option<Mapping>> {
         let file = match &self.mapping {
@@ -324,10 +342,11 @@ async fn main() -> anyhow::Result<()> {
         },
         None => DigestManifest::default(),
     };
+    let profiling = cli.profiling();
     let outcome = Triplify::new(cli.paths, output)
         .with_known(known)
         .with_manifest_output(cli.write_manifest)
-        .with_profile(cli.profile)
+        .with_profile(profiling)
         .with_mapping(mapping)
         .with_activity(cli.activity)
         .with_path_policy(PathPolicy::new(
