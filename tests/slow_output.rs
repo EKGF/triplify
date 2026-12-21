@@ -110,8 +110,8 @@ async fn a_stalled_output_stops_the_readers() {
         body.len() / MIB
     );
     assert!(body.len() > 100 * MIB / 2, "{} bytes", body.len());
-    // Two buffers of 128 KiB for each file and what reading one takes.
-    assert!(peak < 16 * MIB, "{} MiB", peak / MIB);
+    // Four buffers for each file and what reading one takes.
+    assert!(peak < 3 * FILES * MIB, "{} MiB", peak / MIB);
     let text = String::from_utf8(body).unwrap();
     let lines: Vec<&str> = text.split_terminator('\n').collect();
     assert_eq!(lines.len() as u64, summary.quads);

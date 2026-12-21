@@ -1,10 +1,10 @@
 //! The text of one file on its way to the output.
 //!
 //! The pipeline of a file writes statements into a buffer of its own. When
-//! the buffer is full it goes to the writer, and the pipeline goes on with a
-//! second one. When that is full too, the pipeline waits until the writer
-//! gives the first one back. That is all a file can have on its way, so a
-//! slow output holds up the reader and memory stays bounded.
+//! the buffer is full it goes to the writer, and the pipeline goes on with
+//! the next one. It has [`BUFFERS`] of them. When all are full, it waits
+//! until the writer gives one back. That is all a file can have on its way,
+//! so a slow output holds up the reader and memory stays bounded.
 //!
 //! A buffer is handed over between two statements only, and the writer
 //! writes it in one go: statements of different files never mix.
@@ -17,15 +17,20 @@ use {
         writer::Syntax,
     },
     oxrdf::NamedNodeRef,
+    std::sync::{Arc, Mutex, MutexGuard, PoisonError},
     tokio::sync::mpsc,
 };
 
 /// How full a buffer gets before it goes to the writer. The statements of
 /// one row always stay together, so a very wide row takes more.
-pub(crate) const BUFFER_BYTES: usize = 128 << 10;
+pub(crate) const BUFFER_BYTES: usize = 256 << 10;
+
+/// The memory of a buffer: also for the row that fills it, if it is usual.
+const BUFFER_CAPACITY: usize = BUFFER_BYTES + (64 << 10);
 
 /// The buffers of one file: one is filled while the writer has the others.
-const BUFFERS: usize = 2;
+/// With two, a reader often waits although the writer keeps up on average.
+const BUFFERS: usize = 4;
 
 /// A quad that cannot be written in the syntax of the output.
 #[derive(Debug, thiserror::Error)]
@@ -46,8 +51,13 @@ pub(crate) enum Statements {
 impl Statements {
     pub(crate) fn new(syntax: Syntax) -> Self {
         match syntax.encoding() {
-            Some(encoding) => Self::Lines(EncodedLines::new(encoding)),
-            None => Self::Trig(Vec::new()),
+            Some(encoding) => {
+                Self::Lines(EncodedLines::with_capacity(
+                    encoding,
+                    BUFFER_CAPACITY,
+                ))
+            },
+            None => Self::Trig(Vec::with_capacity(BUFFER_CAPACITY)),
         }
     }
 
@@ -58,12 +68,34 @@ impl Statements {
         }
     }
 
+    /// Forget the statements and keep the memory of a usual buffer.
     fn clear(&mut self) {
         match self {
-            Self::Lines(lines) => lines.clear(2 * BUFFER_BYTES),
-            // Not written into again: `TrigBlocks` makes its own text.
-            Self::Trig(text) => *text = Vec::new(),
+            Self::Lines(lines) => lines.clear(BUFFER_CAPACITY),
+            Self::Trig(text) => {
+                text.clear();
+                text.shrink_to(BUFFER_CAPACITY);
+            },
         }
+    }
+}
+
+/// Empty buffers of files that ended, for the files after them: a small file
+/// would spend more on new memory than on its text. Never more than the
+/// files in progress had.
+#[derive(Debug, Clone, Default)]
+struct IdleBuffers(Arc<Mutex<Vec<Statements>>>);
+
+impl IdleBuffers {
+    fn list(&self) -> MutexGuard<'_, Vec<Statements>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take(&self) -> Option<Statements> { self.list().pop() }
+
+    fn put(&self, mut buffer: Statements) {
+        buffer.clear();
+        self.list().push(buffer);
     }
 }
 
@@ -73,6 +105,7 @@ pub(crate) struct Text {
     statements: Option<Statements>,
     quads:      u64,
     owner:      mpsc::Sender<Statements>,
+    idle:       IdleBuffers,
 }
 
 impl Text {
@@ -87,9 +120,11 @@ impl Drop for Text {
     fn drop(&mut self) {
         if let Some(mut statements) = self.statements.take() {
             statements.clear();
-            // The pipeline may have ended. If not, there is room for every
-            // buffer it does not fill itself.
-            let _ = self.owner.try_send(statements);
+            // There is room for every buffer the pipeline does not fill
+            // itself, unless it has ended.
+            if let Err(unowned) = self.owner.try_send(statements) {
+                self.idle.put(unowned.into_inner());
+            }
         }
     }
 }
@@ -102,6 +137,14 @@ pub(crate) type TextReceiver = mpsc::Receiver<Result<Text, UnwritableQuad>>;
 pub struct TextSender {
     syntax:    Syntax,
     to_writer: mpsc::Sender<Result<Text, UnwritableQuad>>,
+    idle:      IdleBuffers,
+}
+
+impl TextSender {
+    fn buffer(&self) -> Statements {
+        let idle = self.idle.take();
+        idle.unwrap_or_else(|| Statements::new(self.syntax))
+    }
 }
 
 impl TextSender {
@@ -111,7 +154,8 @@ impl TextSender {
         pipelines: usize,
     ) -> (Self, TextReceiver) {
         let (to_writer, texts) = mpsc::channel(pipelines * (BUFFERS - 1));
-        (Self { syntax, to_writer }, texts)
+        let idle = IdleBuffers::default();
+        (Self { syntax, to_writer, idle }, texts)
     }
 }
 
@@ -148,8 +192,8 @@ impl std::fmt::Debug for TextStream {
 impl TextStream {
     pub(crate) fn new(sender: TextSender) -> Self {
         let (returns, returned) = mpsc::channel(BUFFERS - 1);
-        Self {
-            filling: Statements::new(sender.syntax),
+        let mut this = Self {
+            filling: sender.buffer(),
             trig: (sender.syntax == Syntax::TriG).then(|| {
                 TrigText {
                     main:   TrigBlocks::new(),
@@ -162,6 +206,17 @@ impl TextStream {
             returned,
             unwritten: None,
             sender,
+        };
+        this.fill();
+        this
+    }
+
+    /// Let the TriG blocks write into the buffer to fill.
+    fn fill(&mut self) {
+        if let (Some(trig), Statements::Trig(empty)) =
+            (&mut self.trig, &mut self.filling)
+        {
+            trig.main.reuse(std::mem::take(empty));
         }
     }
 
@@ -225,7 +280,9 @@ impl TextStream {
         }
         if let Some(trig) = &mut self.trig {
             let mut text = trig.main.take()?;
-            text.append(&mut trig.mapped.take()?);
+            let mut mapped = trig.mapped.take()?;
+            text.append(&mut mapped);
+            trig.mapped.reuse(mapped);
             self.filling = Statements::Trig(text);
         }
         Ok(())
@@ -246,7 +303,7 @@ impl TextStream {
             Ok(empty) => empty,
             Err(_) if self.unused > 0 => {
                 self.unused -= 1;
-                Statements::new(self.sender.syntax)
+                self.sender.buffer()
             },
             Err(_) => {
                 tokio::select! {
@@ -262,9 +319,27 @@ impl TextStream {
             statements: Some(std::mem::replace(&mut self.filling, next)),
             quads:      std::mem::take(&mut self.quads),
             owner:      self.returns.clone(),
+            idle:       self.sender.idle.clone(),
         };
+        self.fill();
         let sent = self.sender.to_writer.send(Ok(text)).await;
         sent.map_err(|_| WriterGone)
+    }
+}
+
+impl Drop for TextStream {
+    fn drop(&mut self) {
+        // Those still with the writer follow when it is done with them.
+        self.returned.close();
+        while let Ok(buffer) = self.returned.try_recv() {
+            self.sender.idle.put(buffer);
+        }
+        let none = Statements::Trig(Vec::new());
+        let filling = match &mut self.trig {
+            Some(trig) => Statements::Trig(trig.main.unused()),
+            None => std::mem::replace(&mut self.filling, none),
+        };
+        self.sender.idle.put(filling);
     }
 }
 
@@ -302,8 +377,8 @@ mod tests {
         }
     }
 
-    /// With nobody writing, a reader stops after two buffers, and every
-    /// buffer the writer is done with lets it fill one more.
+    /// With nobody writing, a reader stops when its buffers are full, and
+    /// every buffer the writer is done with lets it fill one more.
     #[tokio::test]
     async fn a_reader_waits_for_the_writer() {
         for syntax in [Syntax::NQuads, Syntax::NTriples, Syntax::TriG] {
@@ -320,13 +395,38 @@ mod tests {
                 let text = texts.try_recv().unwrap().unwrap();
                 let size = text.statements().as_bytes().len();
                 assert!((BUFFER_BYTES..BUFFER_BYTES + 4096).contains(&size));
-                assert!(texts.try_recv().is_err(), "one at a time");
+                assert_eq!(texts.len(), BUFFERS - 2, "all but the full one");
                 assert!(poll!(&mut reader).is_pending());
                 assert_eq!(rows.get(), before, "not before it is written");
                 drop(text);
                 assert!(poll!(&mut reader).is_pending());
                 let more = rows.get() - before;
                 assert!(more > 0 && more <= filled, "{more} rows");
+            }
+        }
+    }
+
+    /// Many files one after the other take no more buffers than one.
+    #[tokio::test]
+    async fn ended_files_leave_their_buffers() {
+        for syntax in [Syntax::NQuads, Syntax::TriG] {
+            let (sender, mut texts) = TextSender::new(syntax, 1);
+            let idle = sender.idle.clone();
+            for _ in 0..20 {
+                let rows = Cell::new(0);
+                let mut reader = Box::pin(read(sender.clone(), &rows));
+                assert!(poll!(&mut reader).is_pending());
+                drop(texts.try_recv().unwrap());
+                let written = texts.try_recv().unwrap();
+                drop(reader);
+                drop(written);
+                while let Ok(text) = texts.try_recv() {
+                    drop(text);
+                }
+                assert_eq!(idle.list().len(), BUFFERS);
+                for buffer in idle.list().iter() {
+                    assert!(buffer.as_bytes().is_empty());
+                }
             }
         }
     }

@@ -34,9 +34,10 @@ Each CSV row becomes about 43 quads: one `raw:Row`, plus four quads for each
 ## How it is fast
 
 - **One pass, streaming.** Each source is read once, and each cell is encoded
-  as soon as it is read, into a buffer of fixed size. A source has two of
-  them, and its reader waits while the writer holds both. So memory does not
-  grow with the number of rows, and a slow output slows the readers down.
+  as soon as it is read, into a buffer of fixed size. A source has four of
+  them, of 256 KiB each, and its reader waits while the writer holds them all.
+  So memory does not grow with the number of rows, and a slow output slows the
+  readers down.
 - **One pipeline for each source.** Up to `--concurrency` sources are read and
   encoded at the same time, on all cores. A single large file uses one core
   for reading and encoding, and another for writing and the checksum. The

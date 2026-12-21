@@ -17,9 +17,9 @@ the git blob, plus `git` origin) → `reader::{csv, spreadsheet}` → `reader::T
 statement as it is emitted, into a small buffer) → `writer` (a single task:
 N-Quads, N-Triples or TriG, optional gzip, optional RDFC-1.0).
 
-Every source is one pipeline up to the writer. It has two buffers of fixed
-size and waits while the writer holds both; `--concurrency` bounds the number
-of pipelines. A buffer holds whole statements only. Do not add queues, worker
+Every source is one pipeline up to the writer. It has a few buffers of fixed
+size and waits while the writer holds them all; `--concurrency` bounds the
+number of pipelines. A buffer holds whole statements only. Do not add queues, worker
 pools or reordering between a reader and the writer. Only `gzip` compresses
 in pieces on several threads, and only `canonical` sorts on its own.
 

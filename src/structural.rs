@@ -194,11 +194,11 @@ struct MemoryWriter {
 impl MemoryWriter {
     /// An RDF 1.1 TriG writer. Cells have no maximum size, so neither do
     /// the statements that hold them.
-    fn new() -> Result<Self, TrigError> {
+    fn new(bytes: Vec<u8>) -> Result<Self, TrigError> {
         // Triplify mints IRIs only; the scope would name blank nodes.
         let scope = TrigError::iri("urn:triplify:document")?;
-        let len = Arc::new(AtomicUsize::new(0));
-        let memory = Memory { bytes: Vec::new(), len: Arc::clone(&len) };
+        let len = Arc::new(AtomicUsize::new(bytes.len()));
+        let memory = Memory { bytes, len: Arc::clone(&len) };
         let limits = WriterLimits {
             item_bytes: NonZeroUsize::MAX,
             prefixes:   PREFIXES.len(),
@@ -208,8 +208,8 @@ impl MemoryWriter {
         Ok(Self { writer, len })
     }
 
-    fn with_prefixes() -> Result<Self, TrigError> {
-        let mut this = Self::new()?;
+    fn with_prefixes(bytes: Vec<u8>) -> Result<Self, TrigError> {
+        let mut this = Self::new(bytes)?;
         for (prefix, namespace) in PREFIXES {
             let label = PrefixLabel::try_new(*prefix)?;
             let namespace = TrigError::iri(namespace)?;
@@ -244,6 +244,8 @@ pub(crate) struct TrigBlocks {
     /// The blocks, after the prefix declarations they need to be written.
     writer: Option<MemoryWriter>,
     start:  usize,
+    /// Empty, for the text of the next blocks.
+    memory: Vec<u8>,
 }
 
 impl TrigBlocks {
@@ -252,12 +254,13 @@ impl TrigBlocks {
             iris:   CheckedIris::new(),
             writer: None,
             start:  0,
+            memory: Vec::new(),
         }
     }
 
     /// What the output starts with: the prefix declarations.
     pub(crate) fn prologue() -> Result<Vec<u8>, TrigError> {
-        MemoryWriter::with_prefixes()?.finish()
+        MemoryWriter::with_prefixes(Vec::new())?.finish()
     }
 
     /// The quads as a document of their own, without prefixes.
@@ -265,12 +268,25 @@ impl TrigBlocks {
         graph: NamedNodeRef<'a>,
         triples: impl IntoIterator<Item = TripleRef<'a>>,
     ) -> Result<Vec<u8>, TrigError> {
-        let mut blocks =
-            Self { writer: Some(MemoryWriter::new()?), ..Self::new() };
+        let mut blocks = Self {
+            writer: Some(MemoryWriter::new(Vec::new())?),
+            ..Self::new()
+        };
         for triple in triples {
             blocks.push(graph, triple)?;
         }
         blocks.take()
+    }
+
+    /// Write the next blocks into this memory.
+    pub(crate) fn reuse(&mut self, mut memory: Vec<u8>) {
+        memory.clear();
+        self.memory = memory;
+    }
+
+    /// The memory that no blocks were written into.
+    pub(crate) fn unused(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.memory)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -287,7 +303,8 @@ impl TrigBlocks {
         let writer = match &mut self.writer {
             Some(writer) => writer,
             none => {
-                let writer = MemoryWriter::with_prefixes()?;
+                let memory = std::mem::take(&mut self.memory);
+                let writer = MemoryWriter::with_prefixes(memory)?;
                 self.start = writer.len();
                 none.insert(writer)
             },

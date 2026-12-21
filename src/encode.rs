@@ -49,6 +49,14 @@ impl EncodedLines {
         }
     }
 
+    /// Room for `capacity` bytes of lines.
+    pub(crate) fn with_capacity(encoding: Encoding, capacity: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(capacity),
+            ..Self::new(encoding)
+        }
+    }
+
     pub fn as_bytes(&self) -> &[u8] { &self.bytes }
 
     pub fn into_bytes(self) -> Vec<u8> { self.bytes }
