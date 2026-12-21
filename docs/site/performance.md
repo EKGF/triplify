@@ -84,18 +84,19 @@ N-Quads to `/dev/null` on an Apple M3 Max with 16 cores:
 
 | Input | Size | Four times the size |
 | --- | --- | --- |
-| CSV × 10 columns | 437 MiB (0.9M rows) | 430 MiB (3.5M rows) |
-| Parquet × 8 typed columns | 357 MiB (1.75M rows) | 370 MiB (7M rows) |
-| XLSX × 8 columns, one of them formulas | 57 MiB (175,000 rows) | 143 MiB (700,000 rows) |
-| ODS × 5 text columns | 129 MiB (50,000 rows) | 354 MiB (200,000 rows) |
-| Small CSV files | 75 MiB (10,000 files) | 157 MiB (40,000 files) |
+| CSV × 10 columns | 24 MiB (0.9M rows) | 25 MiB (3.5M rows) |
+| Parquet × 8 typed columns | 42 MiB (1.75M rows) | 44 MiB (7M rows) |
+| XLSX × 8 columns, one of them formulas | 52 MiB (175,000 rows) | 140 MiB (700,000 rows) |
+| ODS × 5 text columns | 54 MiB (50,000 rows) | 139 MiB (200,000 rows) |
+| Small CSV files | 36 MiB (10,000 files) | 44 MiB (40,000 files) |
 
 MEMNOTE
 - Values that wait for a [suggested datatype](output-model.md#suggested-values)
   go to a temporary file beyond 16 KiB per column and 256 KiB per view.
 - Workbooks grow with their size: the formulas of a sheet are kept while it is
   read, and XLS and ODS sheets are loaded completely.
-- A run remembers every file until it ends, about 3 KiB each.
+- A run remembers the SHA-256 of every file until it ends, to skip duplicates
+  and to describe the run. That takes about 0.3 KiB for each file.
 
 ## Reproduce
 
