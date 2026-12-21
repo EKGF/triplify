@@ -20,6 +20,10 @@
   SHA-256 of the path (`spdx:Checksum`) on a `prov:Location`;
   `--record-paths=hash` records only the SHA-256. The hash is unsalted, so
   an auditor can check it, and anyone can confirm a guessed path.
+- **Personal data warnings.** A recorded path or Git remote that holds a
+  local account name, this machine's name, an e-mail address or a credential
+  is reported as an `sh:Warning` in an `sh:ValidationReport` in the run
+  graph, naming the kind of data and never its value.
 - **Pinned download URLs for Git forges.** An unmodified file in a clone of a
   GitHub, GitLab, Codeberg or Bitbucket repository gets the URL of the file
   at its commit as `dcat:downloadURL`.

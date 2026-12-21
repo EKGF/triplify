@@ -549,7 +549,7 @@ impl Triplify {
         }
         let iris = SourceIris::new(source.digest());
         let mut out = GraphEmitter::text(iris.graph(), writer);
-        source.describe(&iris, self.paths, &mut out);
+        source.describe(&iris, &self.paths, &mut out);
         let mut emitter = SourceEmitter::new(iris.clone(), out)
             .with_profile(self.profile)
             .with_header(self.header)
@@ -639,6 +639,11 @@ impl Triplify {
             self.paths
                 .describe(&Arc::new(output.clone()), &path, &mut out);
         }
+        self.paths.disclosures().describe(
+            &run.report(),
+            |n| run.result(n),
+            &mut out,
+        );
         // Loaded into a store: no file to download, only the endpoint.
         if let Some(url) = self.output.access_url() {
             out.quad(output.clone(), dcat::ACCESS_URL, url);

@@ -470,16 +470,18 @@ pub struct RunIri {
     graph:    NamedNode,
     output:   NamedNode,
     checksum: NamedNode,
+    id:       Uuid,
 }
 
 impl RunIri {
     pub fn new() -> Self {
         let id = Uuid::now_v7();
         Self {
-            node:     urn(id),
-            graph:    urn(uuid_v8_sha256(id, "graph")),
-            output:   urn(uuid_v8_sha256(id, "output")),
+            node: urn(id),
+            graph: urn(uuid_v8_sha256(id, "graph")),
+            output: urn(uuid_v8_sha256(id, "output")),
             checksum: urn(uuid_v8_sha256(id, "output-checksum")),
+            id,
         }
     }
 
@@ -491,6 +493,14 @@ impl RunIri {
 
     /// The output file of the run, as a `dcat:Distribution`.
     pub fn output(&self) -> &NamedNode { &self.output }
+
+    /// The `sh:ValidationReport` on the run's own metadata.
+    pub fn report(&self) -> NamedNode { urn(uuid_v8_sha256(self.id, "report")) }
+
+    /// Result `n` of the report, from 1.
+    pub fn result(&self, n: usize) -> NamedNode {
+        urn(uuid_v8_sha256(self.id, &format!("result/{n}")))
+    }
 
     /// The checksum in the output's trailer.
     pub fn checksum(&self) -> &NamedNode { &self.checksum }

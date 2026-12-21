@@ -453,7 +453,7 @@ impl Part {
         &self,
         dataset: &Node,
         iris: &SourceIris,
-        paths: PathPolicy,
+        paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) {
         let iris = iris.part(self.number);
@@ -563,7 +563,7 @@ impl PartitionedDataset {
     pub fn describe(
         &self,
         iris: &SourceIris,
-        paths: PathPolicy,
+        paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) {
         let s: Node = Arc::new(iris.source());

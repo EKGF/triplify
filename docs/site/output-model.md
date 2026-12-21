@@ -235,6 +235,32 @@ anyone can confirm a guess: user names, client names and common folder
 layouts are easy to guess, so `hash` hides a path only from a reader who does
 not try. Leave the option out when the output leaves your organization.
 
+### Personal data in the metadata
+
+Triplify checks what it writes about the run itself, never the captured
+data, for personal data. The checks are exact, with no guessing:
+
+| Kind | Found in a recorded path or a Git remote |
+| --- | --- |
+| a local account name | a path below `/Users/<name>` (macOS), `/home/<name>` (Linux) or `C:\Users\<name>` (Windows), `Shared` and `Public` excepted |
+| this machine's name | a path segment or URL host that is the host name, with or without a domain |
+| an e-mail address | a path segment or URL user of the form `local@domain.tld` |
+| a credential | a user or password before `@` in a URL, or a query parameter such as `token`, `access_token`, `private_token`, `password`, `secret`, `key` or `sig` |
+
+Each finding is an `sh:ValidationResult` with `sh:resultSeverity sh:Warning`,
+`sh:sourceConstraintComponent <urn:triplify:constraint:NoPersonalData>`, the
+described resource as `sh:focusNode` and `prov:atLocation` or
+`raw:gitRepository` as `sh:resultPath`, in an `sh:ValidationReport` in the
+run graph. Its message names the kind of data, never the value, and there is
+no `sh:value`. Without findings there is no report. The usual cause is
+`--record-paths` with a path below a home directory.
+
+The report is about datasets that are not marked as sensitive. A table file
+cannot say that it is (with `dprod:informationSensitivityClassification` or a
+[DPV](https://w3id.org/dpv) personal data category on its `dcat:Dataset`), so
+triplify always reports what it finds; inference-engine, which reads RDF,
+leaves out findings for datasets marked that way.
+
 ## Nulls, empty text and null markers
 
 In data dumps a null, an empty field and text such as `NULL` almost always

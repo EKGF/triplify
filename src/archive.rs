@@ -467,7 +467,7 @@ impl ArchiveLocation {
 
     /// The archive's location as far as `paths` allows: an S3 object's
     /// IRI here, a local path through `paths`.
-    fn describe(&self, s: &Node, paths: PathPolicy, out: &mut GraphEmitter) {
+    fn describe(&self, s: &Node, paths: &PathPolicy, out: &mut GraphEmitter) {
         match self {
             Self::Local(p) => {
                 if let Some(path) = LocalPath::absolute(p.clone()) {
@@ -513,7 +513,7 @@ impl ArchiveRef {
     /// node.
     pub(crate) fn describe(
         &self,
-        paths: PathPolicy,
+        paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) -> Node {
         let s: Node = Arc::new(self.iris.file());

@@ -17,6 +17,7 @@ use {
     crate::{
         emit::{GraphEmitter, Node},
         iri::{ContentDigest, LocationIris},
+        personal_data::Disclosures,
         vocab::{prov, rdf, spdx, xsd},
     },
     oxrdf::{Literal, NamedNode},
@@ -47,21 +48,32 @@ impl fmt::Display for PathRecord {
 }
 
 /// The run's rule for local paths: none recorded, unless `--record-paths`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PathPolicy(Option<PathRecord>);
+/// It also notes the personal data in what it lets through.
+#[derive(Debug, Clone, Default)]
+pub struct PathPolicy {
+    record:      Option<PathRecord>,
+    disclosures: Disclosures,
+}
 
 impl PathPolicy {
-    pub fn new(record: Option<PathRecord>) -> Self { Self(record) }
+    pub fn new(record: Option<PathRecord>, disclosures: Disclosures) -> Self {
+        Self { record, disclosures }
+    }
 
     /// Whether the path itself, and other local detail such as a local
     /// repository's commit, may be written.
-    pub fn records_full_paths(self) -> bool { self.0 == Some(PathRecord::Full) }
+    pub fn records_full_paths(&self) -> bool {
+        self.record == Some(PathRecord::Full)
+    }
+
+    /// Where personal data in what was written is noted.
+    pub fn disclosures(&self) -> &Disclosures { &self.disclosures }
 
     /// State where `subject` was found on this machine, as far as the
     /// policy allows: `prov:atLocation` a `prov:Location` with the path's
     /// `spdx:Checksum`, named by the path's `file:` IRI with `full`.
     pub fn describe(
-        self,
+        &self,
         subject: &Node,
         path: &LocalPath,
         out: &mut GraphEmitter,
@@ -72,7 +84,7 @@ impl PathPolicy {
     /// The same for a directory, whose `file:` IRI ends with `/`. The
     /// SHA-256 is over its path without one.
     pub fn describe_directory(
-        self,
+        &self,
         subject: &Node,
         dir: &LocalPath,
         out: &mut GraphEmitter,
@@ -81,13 +93,20 @@ impl PathPolicy {
     }
 
     fn describe_at(
-        self,
+        &self,
         subject: &Node,
         path: &LocalPath,
         url: Option<NamedNode>,
         out: &mut GraphEmitter,
     ) {
-        let Some(record) = self.0 else { return };
+        let Some(record) = self.record else { return };
+        if record == PathRecord::Full {
+            self.disclosures.note(
+                subject,
+                prov::AT_LOCATION,
+                self.disclosures.detector().in_path(path.as_path()),
+            );
+        }
         let digest = path.digest();
         let iris = digest.iris();
         let location: Node = match (record, url) {

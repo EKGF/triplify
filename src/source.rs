@@ -250,7 +250,7 @@ impl Input {
     pub fn describe(
         &self,
         iris: &crate::iri::SourceIris,
-        paths: PathPolicy,
+        paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) {
         match self {
@@ -437,7 +437,7 @@ impl Source {
     pub fn describe(
         &self,
         iris: &impl FileIris,
-        paths: PathPolicy,
+        paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) {
         if let Origin::Member { member, .. } = &self.origin {
@@ -498,7 +498,7 @@ impl Source {
         &self,
         member: &crate::archive::ArchiveMember,
         iris: &impl FileIris,
-        paths: PathPolicy,
+        paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) {
         let s: Node = Arc::new(iris.file());
@@ -623,7 +623,7 @@ pub(crate) fn describe_s3(
     url: &S3Url,
     m: &S3ObjectMeta,
     iris: &impl FileIris,
-    paths: PathPolicy,
+    paths: &PathPolicy,
     out: &mut GraphEmitter,
 ) {
     out.quad(s.clone(), rdf::TYPE, raw::S3_OBJECT);

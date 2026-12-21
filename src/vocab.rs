@@ -134,6 +134,17 @@ pub mod spdx {
     }
 }
 
+pub mod sh {
+    terms! { "http://www.w3.org/ns/shacl#";
+        VALIDATION_REPORT = "ValidationReport", CONFORMS = "conforms",
+        RESULT = "result", VALIDATION_RESULT = "ValidationResult",
+        FOCUS_NODE = "focusNode", RESULT_PATH = "resultPath",
+        RESULT_SEVERITY = "resultSeverity", WARNING = "Warning",
+        SOURCE_CONSTRAINT_COMPONENT = "sourceConstraintComponent",
+        RESULT_MESSAGE = "resultMessage", VALUE = "value",
+    }
+}
+
 pub mod xsd {
     terms! { "http://www.w3.org/2001/XMLSchema#";
         STRING = "string", INTEGER = "integer", DOUBLE = "double",

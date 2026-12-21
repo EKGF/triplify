@@ -15,6 +15,7 @@ use {
         mapping::{Mapping, Namespace},
         null::NullMarkers,
         path_record::{PathPolicy, PathRecord},
+        personal_data::Disclosures,
         s3::S3Store,
         writer::{Destination, Output},
     },
@@ -329,7 +330,10 @@ async fn main() -> anyhow::Result<()> {
         .with_profile(cli.profile)
         .with_mapping(mapping)
         .with_activity(cli.activity)
-        .with_path_policy(PathPolicy::new(cli.record_paths))
+        .with_path_policy(PathPolicy::new(
+            cli.record_paths,
+            Disclosures::default(),
+        ))
         .with_git_metadata(GitMetadataKeys::from_iter(cli.git_metadata))
         .with_null_markers(nulls)
         .with_csv_options(CsvOptions {

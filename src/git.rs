@@ -100,7 +100,7 @@ impl GitOrigin {
         &self,
         source: &Node,
         working_blob: Option<&str>,
-        paths: PathPolicy,
+        paths: &PathPolicy,
         out: &mut crate::emit::GraphEmitter,
     ) {
         let network = self.remote.as_ref().is_some_and(GitRemote::is_network);
@@ -109,6 +109,12 @@ impl GitOrigin {
         }
         let lit = Literal::new_simple_literal;
         if let Some(remote) = &self.remote {
+            let disclosures = paths.disclosures();
+            disclosures.note(
+                source,
+                raw::GIT_REPOSITORY,
+                disclosures.detector().in_text(&remote.to_string()),
+            );
             out.quad(
                 source.clone(),
                 raw::GIT_REPOSITORY,
