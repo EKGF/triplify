@@ -12,7 +12,7 @@
 use {
     crate::{
         emit::{ObjectRef, TripleRef},
-        iri::Urn,
+        iri::UrnText,
     },
     futures::FutureExt as _,
     iri_namespace::PrefixLabel,
@@ -102,7 +102,7 @@ impl CheckedIris {
         node: NamedNodeRef<'a>,
     ) -> Result<IriView<'a>, TrigError> {
         let text = node.as_str();
-        if Urn::is(text) {
+        if UrnText::is(text) {
             return Ok(IriView::new_unchecked(text));
         }
         let recent = &mut self.recent[Self::slot(text)];

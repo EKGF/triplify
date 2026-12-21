@@ -23,7 +23,7 @@ use {
         location::Location,
         s3::{S3Store, S3Upload, S3Url},
         structural::TrigBlocks,
-        text::{Statements, TextReceiver},
+        text::{BUFFER_BYTES, Statements, TextReceiver},
     },
     anyhow::Context,
     async_fs_io::AsyncFile,
@@ -323,23 +323,21 @@ impl Output {
             Target::S3(_) | Target::Store(_) => {
                 upload.context("upload output without an upload")?
             },
-            // Unbuffered stdout costs one write system call per quad.
-            Target::Stdout => {
-                Box::pin(BufWriter::with_capacity(
-                    1 << 20,
-                    tokio::io::stdout(),
-                ))
-            },
+            Target::Stdout => Box::pin(Self::buffered(tokio::io::stdout())),
             Target::File(p) => {
-                Box::pin(BufWriter::with_capacity(
-                    1 << 20,
-                    AsyncFile::create(p).await.with_context(|| {
-                        format!("cannot create {}", p.display())
-                    })?,
-                ))
+                let file = AsyncFile::create(p).await.with_context(|| {
+                    format!("cannot create {}", p.display())
+                })?;
+                Box::pin(Self::buffered(file))
             },
         };
         Ok(raw)
+    }
+
+    /// Gathers what is smaller than a full buffer of a pipeline. A full one
+    /// goes straight to the output, without another copy.
+    fn buffered<W: AsyncWrite>(out: W) -> BufWriter<W> {
+        BufWriter::with_capacity(BUFFER_BYTES, out)
     }
 
     pub(crate) fn syntax(&self) -> Syntax { self.syntax }

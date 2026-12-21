@@ -18,7 +18,7 @@
 
 use {
     crate::{emit::CellValue, iri::ColumnNumber},
-    oxrdf::{Literal, LiteralRef},
+    oxrdf::LiteralRef,
     sha2::{Digest as _, Sha256},
     std::fmt,
 };
@@ -31,8 +31,12 @@ impl RowDigest {
     /// Lowercase hexadecimal, as `raw:rowDigest` states it.
     pub fn hex(&self) -> String { hex::encode(self.0) }
 
-    /// The `raw:rowDigest` literal.
-    pub fn literal(&self) -> Literal { Literal::new_simple_literal(self.hex()) }
+    /// The `raw:rowDigest` literal, its text in `hex`.
+    pub fn literal<'a>(&self, hex: &'a mut [u8; 64]) -> LiteralRef<'a> {
+        hex::encode_to_slice(self.0, hex).expect("two digits for each byte");
+        let text = std::str::from_utf8(hex).expect("digits are ASCII");
+        LiteralRef::new_simple_literal(text)
+    }
 }
 
 impl fmt::Display for RowDigest {

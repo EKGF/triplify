@@ -17,7 +17,6 @@ use {
         s3::S3Store,
     },
     anyhow::Context as _,
-    futures::StreamExt,
     std::sync::Arc,
     tokio::io::AsyncReadExt as _,
 };
@@ -132,10 +131,13 @@ impl Cursor {
             .has_headers(false)
             .flexible(true)
             .create_reader(text);
-        let mut records = reader.byte_records();
+        let mut record = csv_async::ByteRecord::new();
         let mut first = true;
-        while let Some(record) = records.next().await {
-            let record = record.with_context(|| part.label())?;
+        while reader
+            .read_byte_record(&mut record)
+            .await
+            .with_context(|| part.label())?
+        {
             if first {
                 first = false;
                 if self.header == Header::FirstRow {

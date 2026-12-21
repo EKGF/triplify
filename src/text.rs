@@ -22,8 +22,10 @@ use {
 };
 
 /// How full a buffer gets before it goes to the writer. The statements of
-/// one row always stay together, so a very wide row takes more.
-pub(crate) const BUFFER_BYTES: usize = 256 << 10;
+/// one row always stay together, so a very wide row takes more. Smaller
+/// buffers cost one large file more time: every hand-over wakes a thread, and
+/// every write to a file is a round trip to another one.
+pub(crate) const BUFFER_BYTES: usize = 1 << 20;
 
 /// The memory of a buffer: also for the row that fills it, if it is usual.
 const BUFFER_CAPACITY: usize = BUFFER_BYTES + (64 << 10);

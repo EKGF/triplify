@@ -85,25 +85,23 @@ impl NamePrefix {
         )
     }
 
-    /// IRI of `prefix ‖ n` (decimal).
-    fn iri_with(&self, n: u64) -> Urn {
+    /// UUID of `prefix ‖ n` (decimal).
+    fn uuid_with(&self, n: u64) -> Uuid {
         let mut digits = itoa::Buffer::new();
-        Urn::new(uuid_from(
-            self.0.clone().chain_update(digits.format(n)),
-        ))
+        uuid_from(self.0.clone().chain_update(digits.format(n)))
     }
 
-    /// IRI of `prefix ‖ n ‖ middle ‖ m` (decimals).
-    fn iri_with2(&self, n: u64, middle: &str, m: u64) -> Urn {
+    /// UUID of `prefix ‖ n ‖ middle ‖ m` (decimals).
+    fn uuid_with2(&self, n: u64, middle: &str, m: u64) -> Uuid {
         let mut a = itoa::Buffer::new();
         let mut b = itoa::Buffer::new();
-        Urn::new(uuid_from(
+        uuid_from(
             self.0
                 .clone()
                 .chain_update(a.format(n))
                 .chain_update(middle)
                 .chain_update(b.format(m)),
-        ))
+        )
     }
 }
 
@@ -128,21 +126,15 @@ impl ResourceName {
     pub fn iri(&self) -> NamedNode { urn(self.uuid()) }
 }
 
-/// A `urn:uuid:` IRI that takes no memory of its own: for the resources that
-/// are minted for every row or value and forgotten at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Urn([u8; Urn::LENGTH]);
+/// The text of a `urn:uuid:` IRI, used again for the next one: for the
+/// resources that are minted for every value and forgotten at once.
+#[derive(Debug, Clone, Default)]
+pub struct UrnText(String);
 
-impl Urn {
+impl UrnText {
     const LENGTH: usize = uuid::fmt::Urn::LENGTH;
 
-    fn new(uuid: Uuid) -> Self {
-        let mut text = [0; Self::LENGTH];
-        uuid.urn().encode_lower(&mut text);
-        Self(text)
-    }
-
-    /// Whether `iri` is one, which makes it a valid IRI.
+    /// Whether `iri` is a `urn:uuid:`, which makes it a valid IRI.
     #[cfg(feature = "standalone")]
     pub(crate) fn is(iri: &str) -> bool {
         iri.len() == Self::LENGTH &&
@@ -153,20 +145,19 @@ impl Urn {
             })
     }
 
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.0).expect("a URN is ASCII")
-    }
-
-    pub fn as_ref(&self) -> NamedNodeRef<'_> {
-        NamedNodeRef::new_unchecked(self.as_str())
+    fn write(&mut self, uuid: Uuid) -> NamedNodeRef<'_> {
+        self.0.clear();
+        self.0
+            .push_str(uuid.urn().encode_lower(&mut [0; Self::LENGTH]));
+        NamedNodeRef::new_unchecked(&self.0)
     }
 }
 
-impl From<Urn> for NamedNode {
-    fn from(urn: Urn) -> Self { urn.as_ref().into_owned() }
+fn urn(uuid: Uuid) -> NamedNode {
+    let mut text = UrnText::default();
+    text.write(uuid);
+    NamedNode::new_unchecked(text.0)
 }
-
-fn urn(uuid: Uuid) -> NamedNode { Urn::new(uuid).into() }
 
 /// SHA-256 identity of a source's bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -348,15 +339,21 @@ impl ViewIris {
     }
 
     pub fn column(&self, c: ColumnNumber) -> NamedNode {
-        self.column.iri_with(u64::from(c.0)).into()
+        urn(self.column.uuid_with(u64::from(c.0)))
     }
 
     pub fn row(&self, r: RowNumber) -> NamedNode {
-        self.rows.iri_with(r.0).into()
+        urn(self.rows.uuid_with(r.0))
     }
 
-    pub fn value(&self, r: RowNumber, c: ColumnNumber) -> Urn {
-        self.rows.iri_with2(r.0, "/column/", u64::from(c.0))
+    /// Written into `text`.
+    pub fn value<'a>(
+        &self,
+        r: RowNumber,
+        c: ColumnNumber,
+        text: &'a mut UrnText,
+    ) -> NamedNodeRef<'a> {
+        text.write(self.rows.uuid_with2(r.0, "/column/", u64::from(c.0)))
     }
 
     /// The name of a value, under which its members are named; its IRI is
@@ -503,7 +500,7 @@ mod tests {
         let (r, c) = (RowNumber(3), ColumnNumber(2));
         assert_eq!(
             view.value_name(r, c).iri(),
-            view.value(r, c).as_ref()
+            view.value(r, c, &mut UrnText::default())
         );
         let n = view.value_name(r, c);
         assert_ne!(n.member_index(0).iri(), n.member_key("0").iri());
@@ -512,12 +509,12 @@ mod tests {
     #[test]
     fn a_minted_iri_is_recognized() {
         let iri = RunIri::new().node().as_str().to_owned();
-        assert!(Urn::is(&iri));
+        assert!(UrnText::is(&iri));
         let space = iri.replace('-', " ");
         let long = format!("{iri}0");
         let other = iri.replace("urn:uuid:", "urn:uuix:");
         for iri in [&space, &long, &other, "", "urn:uuid:"] {
-            assert!(!Urn::is(iri), "{iri}");
+            assert!(!UrnText::is(iri), "{iri}");
         }
     }
 
@@ -539,7 +536,11 @@ mod tests {
             format!("source/{}/view/2/row/7/column/3", "ab".repeat(32))
         );
         assert_eq!(
-            v.value(RowNumber(7), ColumnNumber(3)).as_ref(),
+            v.value(
+                RowNumber(7),
+                ColumnNumber(3),
+                &mut UrnText::default()
+            ),
             name.iri()
         );
         // The prefix-hashed fast paths mint exactly the name-based IRIs.
@@ -552,7 +553,11 @@ mod tests {
             v.name.child("column").child(12).iri()
         );
         assert_eq!(
-            v.value(RowNumber(0), ColumnNumber(1)).as_ref(),
+            v.value(
+                RowNumber(0),
+                ColumnNumber(1),
+                &mut UrnText::default()
+            ),
             v.row_name(RowNumber(0)).child("column").child(1).iri()
         );
         assert!(name.iri().as_str().starts_with("urn:uuid:"));

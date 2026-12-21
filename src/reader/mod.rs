@@ -537,13 +537,13 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
             return Ok(());
         };
         self.resolve_mapping()?;
-        let cells = std::mem::take(&mut self.cells);
+        let mut cells = std::mem::take(&mut self.cells);
         {
             let refs: Vec<(ColumnNumber, &CellValue)> =
                 cells.iter().map(|p| (p.column, &p.cell)).collect();
             self.view.row(row, physical + 1, &refs)?;
         }
-        for p in cells {
+        for p in cells.drain(..) {
             self.view.value(row, p.column, &p.cell)?;
             if let Some((formula, r1c1)) = p.formula {
                 self.view.formula(row, p.column, &formula, &r1c1);
@@ -553,6 +553,8 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
                 }
             }
         }
+        // The next row uses its memory.
+        self.cells = cells;
         Ok(())
     }
 

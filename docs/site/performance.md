@@ -35,7 +35,7 @@ Each CSV row becomes about 43 quads: one `raw:Row`, plus four quads for each
 
 - **One pass, streaming.** Each source is read once, and each cell is encoded
   as soon as it is read, into a buffer of fixed size. A source has four of
-  them, of 256 KiB each, and its reader waits while the writer holds them all.
+  them, of 1 MiB each, and its reader waits while the writer holds them all.
   So memory does not grow with the number of rows, and a slow output slows the
   readers down.
 - **One pipeline for each source.** Up to `--concurrency` sources are read and

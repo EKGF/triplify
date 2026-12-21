@@ -5,7 +5,14 @@
 
 use {
     crate::{
-        iri::{ColumnNumber, RowNumber, SourceIris, ViewIris, ViewNumber},
+        iri::{
+            ColumnNumber,
+            RowNumber,
+            SourceIris,
+            UrnText,
+            ViewIris,
+            ViewNumber,
+        },
         mapping::{SourceMapping, ViewMapping},
         null::NullMarkers,
         profile::{ColumnProfile, ColumnProfiler},
@@ -743,6 +750,7 @@ impl SourceEmitter {
             derived: HashSet::new(),
             digester: RowDigester::default(),
             literal: String::new(),
+            urn: UrnText::default(),
         })
     }
 }
@@ -778,6 +786,8 @@ pub struct ViewEmitter<'a> {
     digester:   RowDigester,
     /// The text of a typed cell's literal.
     literal:    String,
+    /// The IRI of the value being emitted.
+    urn:        UrnText,
 }
 
 impl ViewEmitter<'_> {
@@ -921,7 +931,9 @@ impl ViewEmitter<'_> {
         formula: &crate::formula::Formula,
         r1c1: &crate::formula::R1C1,
     ) {
-        let value: Node = Arc::new(self.iris.value(row, column).into());
+        let mut urn = UrnText::default();
+        let iri = self.iris.value(row, column, &mut urn);
+        let value: Node = Arc::new(iri.into_owned());
         let out = &mut *self.out;
         out.quad(
             value.clone(),
@@ -983,9 +995,9 @@ impl ViewEmitter<'_> {
                 if let Some((row, literal)) =
                     suggestion.next_value().context(READ_BACK)?
                 {
-                    let node = self.iris.value(row, column);
+                    let node = self.iris.value(row, column, &mut self.urn);
                     self.out.emit(TripleRef::new(
-                        node.as_ref(),
+                        node,
                         raw::SUGGESTED_VALUE,
                         literal.as_ref(),
                     ));
@@ -1121,8 +1133,9 @@ impl ViewEmitter<'_> {
         if let Some(part) = &self.part {
             emit(raw::FROM_PART, part.into());
         }
-        let digest = self.digester.digest(cells).literal();
-        emit(raw::ROW_DIGEST, digest.as_ref().into());
+        let mut hex = [0; 64];
+        let digest = self.digester.digest(cells).literal(&mut hex);
+        emit(raw::ROW_DIGEST, digest.into());
         if let Some((key, _)) = keyed {
             let key = LiteralRef::new_simple_literal(key.as_str());
             emit(raw::ROW_KEY, key.into());
@@ -1143,14 +1156,13 @@ impl ViewEmitter<'_> {
                 self.column(ColumnNumber(c), None);
             }
         }
-        let iri = self.iris.value(row, column);
         let row_node = self.row_node(row);
         let column_node = self.column_node(column);
+        let iri = self.iris.value(row, column, &mut self.urn);
         let literal = cell.literal_in(&mut self.literal);
         let out = &mut *self.out;
-        let node = iri.as_ref();
         let mut emit = |p, o: ObjectRef<'_>| {
-            out.emit(TripleRef::new(node, p, o));
+            out.emit(TripleRef::new(iri, p, o));
         };
         emit(rdf::TYPE, cell.class().into());
         emit(raw::VALUE_OF, (&row_node).into());
@@ -1177,7 +1189,7 @@ impl ViewEmitter<'_> {
         if !cell.is_composite() && self.mapping.is_none() {
             return Ok(());
         }
-        let value: Node = Arc::new(iri.into());
+        let value: Node = Arc::new(iri.into_owned());
         if cell.is_composite() {
             let name = self.iris.value_name(row, column);
             cell.emit_members(
