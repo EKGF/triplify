@@ -274,25 +274,12 @@ impl Interrupted {
     }
 }
 
-/// Return large buffers to the system as soon as they are freed.
-///
-/// By default glibc raises the size above which it does so to that of the
-/// largest buffer freed so far, and then keeps the buffers of `--canonical`
-/// in every thread's arena: more than its whole budget again.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn return_large_buffers() {
-    const THRESHOLD: libc::c_int = 1 << 20;
-    // SAFETY: `mallopt` only sets a parameter of the allocator. A refusal
-    // leaves the default, which is correct but uses more memory.
-    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, THRESHOLD) };
-}
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     if cli.canonical {
-        return_large_buffers();
+        cli.canonical_memory.unwrap_or_default().limit_allocator();
     }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)

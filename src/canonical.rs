@@ -78,6 +78,26 @@ impl SortMemory {
         Ok(Self { mebibytes })
     }
 
+    /// Make glibc return freed memory to the system, for the whole process.
+    ///
+    /// By default glibc keeps ever larger freed buffers in every thread's
+    /// arena, which can take more than the budget again. Fixed limits
+    /// prevent that, but returning buffers too eagerly costs time, so a
+    /// larger budget lets it keep larger ones.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pub fn limit_allocator(self) {
+        const TRIM: libc::c_int = 8 << 20;
+        // A 64th of the budget.
+        let largest = (libc::c_int::from(self.mebibytes.get()) << 14)
+            .clamp(1 << 20, 4 << 20);
+        // SAFETY: `mallopt` only sets parameters of the allocator. A refusal
+        // leaves the default, which is correct but uses more memory.
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, largest);
+            libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM);
+        }
+    }
+
     fn bytes(self) -> usize { usize::from(self.mebibytes.get()) * MIB }
 
     /// What one `sort-governor` session may use. There are two while a
