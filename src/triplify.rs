@@ -68,13 +68,88 @@ pub struct Triplify {
     activity:    Option<ActivityIri>,
 }
 
-/// The graphs triplified from one source.
+/// The graphs triplified from one source. A run keeps one for every source
+/// until it ends, so it holds what names them, not their IRIs.
+#[derive(Debug, Clone, Copy)]
 struct Produced {
     digest: ContentDigest,
-    source: NamedNode,
-    graph:  NamedNode,
-    /// The mapped graph, when a mapping produced triples for this source.
-    mapped: Option<NamedNode>,
+    /// Whether a mapping produced triples for this source.
+    mapped: bool,
+}
+
+impl Produced {
+    /// Describe the graphs of this source in the run's graph.
+    fn describe(
+        self,
+        out: &mut GraphEmitter,
+        activity: &NamedNode,
+        output: &NamedNode,
+    ) {
+        let iris = SourceIris::new(self.digest);
+        let (source, graph) = (iris.source(), iris.graph());
+        out.quad(
+            graph.clone(),
+            dcat::DISTRIBUTION_P,
+            output.clone(),
+        );
+        out.quad(activity.clone(), prov::USED, source.clone());
+        Self::describe_dataset(out, &graph, source, activity);
+        // The mapped graph (`--mapping`) is derived from the raw one.
+        if self.mapped {
+            let mapped = iris.mapped_graph();
+            out.quad(
+                mapped.clone(),
+                dcat::DISTRIBUTION_P,
+                output.clone(),
+            );
+            Self::describe_dataset(out, &mapped, graph, activity);
+        }
+    }
+
+    fn describe_dataset(
+        out: &mut GraphEmitter,
+        graph: &NamedNode,
+        derived_from: NamedNode,
+        activity: &NamedNode,
+    ) {
+        out.quad(
+            graph.clone(),
+            rdf::TYPE,
+            dcat::DATASET.into_owned(),
+        );
+        out.quad(
+            graph.clone(),
+            prov::WAS_DERIVED_FROM,
+            derived_from,
+        );
+        out.quad(
+            graph.clone(),
+            prov::WAS_GENERATED_BY,
+            activity.clone(),
+        );
+    }
+}
+
+/// What became of the sources of a run.
+#[derive(Debug, Default)]
+struct Captured {
+    /// Does not count the quads yet.
+    summary:  Summary,
+    produced: Vec<Produced>,
+}
+
+impl Captured {
+    fn add(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Done(p) => {
+                self.summary.sources += 1;
+                self.produced.push(p);
+            },
+            Outcome::Duplicate => self.summary.skipped += 1,
+            Outcome::Known => self.summary.known += 1,
+            Outcome::Failed => self.summary.failed += 1,
+        }
+    }
 }
 
 /// One unit of work: a walker candidate, or a member of an archive that
@@ -305,7 +380,7 @@ impl Triplify {
             captured = this.capture(&run, started, pipelines, verdict, scratch)
                 => captured,
         };
-        let (mut summary, produced) = match captured {
+        let Captured { mut summary, produced } = match captured {
             Ok(captured) => captured,
             Err(error) => {
                 cancel.cancel();
@@ -340,7 +415,7 @@ impl Triplify {
     }
 
     /// Run the pipeline of every source, describe the run and give the
-    /// verdict. The summary does not count the quads yet.
+    /// verdict.
     async fn capture(
         &self,
         run: &RunIri,
@@ -348,7 +423,7 @@ impl Triplify {
         pipelines: Pipelines,
         verdict: oneshot::Sender<bool>,
         scratch: &Scratch,
-    ) -> anyhow::Result<(Summary, Vec<Produced>)> {
+    ) -> anyhow::Result<Captured> {
         let unlisted = Arc::new(AtomicU64::new(0));
         let candidates =
             ReceiverStream::new(Walker::new(self.roots.clone()).spawn(
@@ -357,40 +432,32 @@ impl Triplify {
                 Arc::clone(&unlisted),
             ));
         let broken = AtomicU64::new(0);
-        let outcomes: Vec<Outcome> = candidates
+        let mut captured = candidates
             .map(|c| self.expand(c, scratch, &broken))
             .buffer_unordered(self.concurrency)
             .flat_map(futures::stream::iter)
             .map(|t| pipelines.run(t))
             .buffer_unordered(self.concurrency)
-            .collect()
+            .fold(
+                Captured::default(),
+                async |mut captured, outcome| {
+                    captured.add(outcome);
+                    captured
+                },
+            )
             .await;
 
         // A root that could not be listed, or an archive that could not be
         // opened, is a failure, like a failed source.
-        let mut summary = Summary {
-            failed: unlisted.load(Ordering::Relaxed) +
-                broken.load(Ordering::Relaxed),
-            ..Summary::default()
-        };
-        let mut produced = Vec::new();
-        for o in outcomes {
-            match o {
-                Outcome::Done(p) => {
-                    summary.sources += 1;
-                    produced.push(p);
-                },
-                Outcome::Duplicate => summary.skipped += 1,
-                Outcome::Known => summary.known += 1,
-                Outcome::Failed => summary.failed += 1,
-            }
-        }
+        captured.summary.failed +=
+            unlisted.load(Ordering::Relaxed) + broken.load(Ordering::Relaxed);
         // The last sender: the writer ends after this.
         let Pipelines { writer, .. } = pipelines;
-        self.describe_run(run, started, &produced, writer).await?;
+        self.describe_run(run, started, &captured.produced, writer)
+            .await?;
         // Publish (an S3 output) only if every source succeeded.
-        let _ = verdict.send(summary.failed == 0);
-        Ok((summary, produced))
+        let _ = verdict.send(captured.summary.failed == 0);
+        Ok(captured)
     }
 
     /// Turn an archive into its members; pass anything else through.
@@ -490,9 +557,7 @@ impl Triplify {
         out.flush().await?;
         Ok(Outcome::Done(Produced {
             digest: source.digest(),
-            source: iris.source(),
-            graph:  iris.graph(),
-            mapped: out.used_mapped_graph(),
+            mapped: out.used_mapped_graph().is_some(),
         }))
     }
 
@@ -564,46 +629,22 @@ impl Triplify {
         if let Some(url) = self.output.access_url() {
             out.quad(output.clone(), dcat::ACCESS_URL, url);
         }
-        for Produced { source, graph, mapped, .. } in produced {
-            out.quad(
-                graph.clone(),
-                dcat::DISTRIBUTION_P,
-                output.clone(),
-            );
-            out.quad(a.clone(), prov::USED, source.clone());
-            out.quad(
-                graph.clone(),
-                rdf::TYPE,
-                dcat::DATASET.into_owned(),
-            );
-            out.quad(
-                graph.clone(),
-                prov::WAS_DERIVED_FROM,
-                source.clone(),
-            );
-            out.quad(graph.clone(), prov::WAS_GENERATED_BY, a.clone());
-            // The mapped graph (`--mapping`) is derived from the raw one.
-            if let Some(mapped) = mapped {
-                out.quad(
-                    mapped.clone(),
-                    dcat::DISTRIBUTION_P,
-                    output.clone(),
-                );
-                out.quad(
-                    mapped.clone(),
-                    rdf::TYPE,
-                    dcat::DATASET.into_owned(),
-                );
-                out.quad(
-                    mapped.clone(),
-                    prov::WAS_DERIVED_FROM,
-                    graph.clone(),
-                );
-                out.quad(mapped.clone(), prov::WAS_GENERATED_BY, a.clone());
-            }
+        for produced in produced {
+            produced.describe(&mut out, &a, &output);
             out.flush_if_full().await?;
         }
         out.flush().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run keeps this for every source until it ends.
+    #[test]
+    fn a_finished_source_takes_little_memory() {
+        assert_eq!(size_of::<Produced>(), 33);
     }
 }
