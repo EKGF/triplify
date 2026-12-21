@@ -3,6 +3,8 @@
 
 #![allow(dead_code, reason = "each test binary uses some of these")]
 
+pub mod cli;
+
 use std::path::Path;
 
 /// More than any file these tests read.

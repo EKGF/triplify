@@ -13,7 +13,8 @@
 //! `uuidv8_sha256(NameSpace_URL, "https://ekgf.org/ontology/raw#")`.
 //!
 //! Name grammar (ASCII, decimal integers without leading zeros, `<sha256>` =
-//! 64 lowercase hex digits of the SHA-256 of the source bytes):
+//! 64 lowercase hex digits of the SHA-256 of the source bytes, `<path
+//! sha256>` the same of a local path's bytes):
 //!
 //! ```text
 //! source/<sha256>
@@ -32,6 +33,8 @@
 //! archive/<sha256>/checksum
 //! archive/<sha256>/s3/<kind>/<percent-encoded key>
 //! agent/triplify/<semver>
+//! location/<path sha256>                        with --record-paths
+//! location/<path sha256>/checksum
 //! source/<sha256>/mapped                        with --mapping
 //! mapping/<source>/table/<id>/sheet/<name>/key/<key>
 //! mapping/<source>/table/<id>/view/<v>/key/<key>  views without a name
@@ -279,6 +282,25 @@ pub trait FileIris {
 
 impl FileIris for SourceIris {
     fn file_name(&self) -> &ResourceName { &self.name }
+}
+
+/// Mints the IRIs of a recorded local path (`--record-paths`), from the
+/// SHA-256 of the path's bytes.
+#[derive(Debug, Clone)]
+pub struct LocationIris {
+    name: ResourceName,
+}
+
+impl LocationIris {
+    pub fn new(digest: ContentDigest) -> Self {
+        Self { name: ResourceName(format!("location/{digest}")) }
+    }
+
+    /// The `prov:Location`, when the path itself is not recorded.
+    pub fn location(&self) -> NamedNode { self.name.iri() }
+
+    /// The `spdx:Checksum` of the path.
+    pub fn checksum(&self) -> NamedNode { self.name.child("checksum").iri() }
 }
 
 /// Mints the IRIs of a zip or tar archive whose members are sources,

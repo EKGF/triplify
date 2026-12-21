@@ -43,6 +43,7 @@ Options:
       --skip-known <MANIFEST>        Skip every source whose content SHA-256 is listed in this manifest (local file or s3://bucket/key): one lowercase hex SHA-256 per line; blank lines and lines starting with # are ignored, anything else fails the run. A partitioned dataset is matched by its dataset digest. Local files are still read once to fingerprint them; S3 objects with a full-object SHA-256 are skipped without reading
       --write-manifest <MANIFEST>    After a run in which every source succeeded, write the manifest (local file, replaced atomically, or s3://bucket/key): the --skip-known digests plus those of every source captured. Give the same file as --skip-known to keep one growing manifest. A failed run writes nothing
       --checksum <CHECKSUM>          End the output with the SHA-256 of all its preceding bytes, in the run's provenance graph: a final gzip member for .gz output, final lines otherwise. Verify with `head -c <checksumByteCount> FILE | sha256sum`. Defaults to trailer, or to none for a store output, which cannot have one [possible values: trailer, none]
+      --record-paths[=<MODE>]        Record where each local file was read and the output written. By default no local path is: output gets shared, and paths name users, clients and folders. `full` (the default with the bare flag) adds the path as a file: IRI and its SHA-256; `hash` only the SHA-256 of the path, which anyone can match against a path they guess [possible values: full, hash]
   -v, --verbose...                   Increase logging verbosity
   -q, --quiet...                     Decrease logging verbosity
   -h, --help                         Print help
@@ -118,6 +119,22 @@ meaning. For a fixed order, use `--canonical`. The checksum always comes last.
 
 An `http://` or `https://` output is an RDF store: see
 [Loading into a store](#loading-into-a-store).
+
+### Local paths
+
+By default the output names no path on this machine: not the input files,
+not their directories and not the output file. A file in a Git work tree is
+named by its remote repository, commit and path in the repository instead,
+when the remote is on another host. `--record-paths` records each path as a
+`file:` IRI with its SHA-256, and `--record-paths=hash` only the SHA-256,
+for audits; see [Local paths](../output-model/#local-paths), including why the
+hash is no protection against someone who guesses the path.
+
+```sh
+triplify ./exports -o raw.nq                     # no local paths
+triplify ./exports -o raw.nq --record-paths      # paths and their SHA-256
+triplify ./exports -o raw.nq --record-paths=hash # only the SHA-256
+```
 
 ## Loading into a store
 

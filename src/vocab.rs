@@ -98,7 +98,7 @@ pub mod prov {
         WAS_DERIVED_FROM = "wasDerivedFrom",
         WAS_ASSOCIATED_WITH = "wasAssociatedWith",
         STARTED_AT_TIME = "startedAtTime", ENDED_AT_TIME = "endedAtTime",
-        AT_LOCATION = "atLocation",
+        AT_LOCATION = "atLocation", LOCATION = "Location",
     }
 }
 

@@ -10,6 +10,7 @@ use {
         emit::{GraphEmitter, Node},
         iri::{ArchiveIris, ContentDigest, FileIris as _},
         location::Location,
+        path_record::{LocalPath, PathPolicy},
         reader::SqlDialect,
         s3::{S3ObjectMeta, S3Store, S3Url},
         scratch::{Scratch, ScratchDir},
@@ -464,14 +465,23 @@ impl ArchiveLocation {
         }
     }
 
-    fn iri(&self) -> Option<NamedNode> {
-        let iri = match self {
+    /// The archive's location as far as `paths` allows: an S3 object's
+    /// IRI here, a local path through `paths`.
+    fn describe(&self, s: &Node, paths: PathPolicy, out: &mut GraphEmitter) {
+        match self {
             Self::Local(p) => {
-                url::Url::from_file_path(p).ok().map(String::from)
+                if let Some(path) = LocalPath::absolute(p.clone()) {
+                    paths.describe(s, &path, out);
+                }
             },
-            Self::S3 { url, .. } => Some(url.iri()),
-        };
-        iri.and_then(|iri| NamedNode::new(iri).ok())
+            Self::S3 { url, .. } => {
+                if let Ok(iri) = NamedNode::new(url.iri()) {
+                    let iri = Arc::new(iri);
+                    out.quad(s.clone(), dcat::DOWNLOAD_URL, &iri);
+                    out.quad(s.clone(), prov::AT_LOCATION, iri);
+                }
+            },
+        }
     }
 }
 
@@ -501,7 +511,11 @@ impl ArchiveRef {
 
     /// Emit the archive's `dcat:Distribution` description and return its
     /// node.
-    pub(crate) fn describe(&self, out: &mut GraphEmitter) -> Node {
+    pub(crate) fn describe(
+        &self,
+        paths: PathPolicy,
+        out: &mut GraphEmitter,
+    ) -> Node {
         let s: Node = Arc::new(self.iris.file());
         let media =
             |t: &str| NamedNode::new_unchecked(format!("{MEDIA_TYPES}{t}"));
@@ -519,11 +533,7 @@ impl ArchiveRef {
             dcterms::TITLE,
             Literal::new_simple_literal(name),
         );
-        if let Some(iri) = self.location.iri() {
-            let iri = Arc::new(iri);
-            out.quad(s.clone(), dcat::DOWNLOAD_URL, &iri);
-            out.quad(s.clone(), prov::AT_LOCATION, iri);
-        }
+        self.location.describe(&s, paths, out);
         out.quad(
             s.clone(),
             dcat::PACKAGE_FORMAT,
@@ -550,7 +560,7 @@ impl ArchiveRef {
             Literal::new_typed_literal(self.digest.hex(), xsd::HEX_BINARY),
         );
         if let ArchiveLocation::S3 { url, meta } = &self.location {
-            describe_s3(&s, url, meta, &self.iris, out);
+            describe_s3(&s, url, meta, &self.iris, paths, out);
         }
         s
     }

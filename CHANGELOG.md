@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.16 (2026-12-21)
+### Breaking changes
+
+- **No local paths in the output by default.** Output gets shared, and a path
+  such as `file:///Users/<name>/clients/acme/export.csv` names a user, a
+  client and folders. Input files, archives, partitioned dataset directories
+  and the output file no longer get a `file:` `dcat:downloadURL` or
+  `prov:atLocation`. File name, size, media type, modification time and
+  checksums stay.
+- **Git remotes lose their credentials.** `raw:gitRepository` drops the user
+  name, password and query of the configured URL. A work tree without a
+  remote, or with a local-path remote, is recorded only with
+  `--record-paths=full`.
+
+### Features
+
+- **`--record-paths`** records each local path as a `file:` IRI with the
+  SHA-256 of the path (`spdx:Checksum`) on a `prov:Location`;
+  `--record-paths=hash` records only the SHA-256. The hash is unsalted, so
+  an auditor can check it, and anyone can confirm a guessed path.
+- **Pinned download URLs for Git forges.** An unmodified file in a clone of a
+  GitHub, GitLab, Codeberg or Bitbucket repository gets the URL of the file
+  at its commit as `dcat:downloadURL`.
+
 ## 0.3.8 (2026-12-20)
 ### Features
 

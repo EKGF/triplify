@@ -1,6 +1,6 @@
 ---
 title: "Output model"
-description: "What triplify emits: one named graph per source with the EKGF Raw Data Ontology, DCAT distribution metadata, SPDX SHA-256 checksums, Git origin, a PROV run graph, and recomputable urn:uuid identifiers."
+description: "What triplify emits: one named graph per source with the EKGF Raw Data Ontology, DCAT distribution metadata, SPDX SHA-256 checksums, Git origin, no local paths unless --record-paths, a PROV run graph, and recomputable urn:uuid identifiers."
 permalink: /output-model/
 nav_order: 5
 grapharch:
@@ -45,7 +45,7 @@ graph, with one view holding the rows of every part in part order:
 
 | Structure | Raw RDF |
 | --- | --- |
-| the dataset directory | `raw:PartitionedDataset`, `raw:Source`, `prov:Entity`, with `prov:atLocation` (a `file:` or `s3:` IRI) and `dcterms:title` (the directory name) |
+| the dataset directory | `raw:PartitionedDataset`, `raw:Source`, `prov:Entity`, with `dcterms:title` (the directory name), `prov:atLocation` its `s3:` IRI, and a local directory's [location](#local-paths) only with `--record-paths` |
 | a part file | linked with `raw:hasPart`, described like any [file](#distribution-metadata), with its own checksum, [git origin](#git-origin) or [S3 metadata](#s3-objects), plus `raw:partNumber` (1-based) and `raw:partPath` (relative to the dataset, `/`-separated) |
 | a `key=value` directory on its path | `raw:hivePartition` → `raw:HivePartition` with `raw:partitionKey` and `raw:partitionValue`, verbatim |
 | a row | also `raw:fromPart`, the part it was read from |
@@ -184,9 +184,56 @@ shortened):
 Each source is a `dcat:Distribution` with:
 
 - `raw:fileName` and `dcterms:title`: the file name;
-- `dcat:downloadURL` and `prov:atLocation`: its `file:` URL;
 - `dcat:mediaType`: its IANA media type;
-- `dcat:byteSize` and `dcterms:modified`.
+- `dcat:byteSize` and `dcterms:modified`;
+- `dcat:downloadURL`, only for a URL that downloads these exact bytes: an
+  S3 object's `s3://` URL, or a [Git forge URL](#git-origin) pinned to the
+  commit.
+
+A local file's path is not recorded, unless `--record-paths` asks for it.
+
+## Local paths
+
+Output gets shared, and a path such as
+`/Users/<name>/Work/clients/acme/export.csv` names a user, a client and its
+folders. By default triplify therefore writes no local path: not of an input
+file, an archive, a partitioned dataset's directory, the output file, or a
+Git remote that is a local path. A file in a Git work tree is named by its
+repository instead, when that is on another host (see [Git origin](#git-origin)).
+
+For forensic and audit work, `--record-paths` records where each local file
+was read and where the output was written, as a `prov:Location` with the
+SHA-256 of the path as an `spdx:Checksum`:
+
+| Option | `prov:atLocation` | Path checksum |
+| --- | --- | --- |
+| none (default) | none | none |
+| `--record-paths`, `--record-paths=full` | the path's `file:` IRI, percent-encoded (`file:///data/a%20b.csv`; a directory ends with `/`) | yes |
+| `--record-paths=hash` | `urn:uuid:` of `location/<path sha256>` | yes |
+
+```turtle
+<urn:uuid:8c48…> prov:atLocation <file:///srv/exports/orders.csv> .
+<file:///srv/exports/orders.csv> a prov:Location ;
+    spdx:checksum <urn:uuid:8e8f…> .
+<urn:uuid:8e8f…> a spdx:Checksum ;
+    spdx:algorithm spdx:checksumAlgorithm_sha256 ;
+    spdx:checksumValue "04385a8c…"^^xsd:hexBinary .
+```
+
+The path is the canonical absolute path: symbolic links are resolved, so a
+link records the file it points to. The checksum is over the path's bytes
+(UTF-8 on Windows), without a trailing `/`, so an auditor can check it
+against a path they know:
+
+```sh
+printf '%s' /srv/exports/orders.csv | sha256sum
+```
+
+The hash is not salted. A salted or keyed hash could only be checked by
+whoever holds the salt, which defeats its purpose. But it also means that
+anyone can confirm a guess: user names, client names and common folder
+layouts are easy to guess, so `hash` hides a path only from a reader who does
+not try. Leave the option out when the output leaves your organization.
 
 ## Nulls, empty text and null markers
 
@@ -345,13 +392,29 @@ follows the sorted canonical lines.
 
 ## Git origin
 
-For a file inside a Git work tree, the source also records:
+For a file inside a Git work tree whose default remote is on another host,
+the source also records:
 
-- `raw:gitRepository`: the fetch URL of the default remote, and
-  `prov:wasDerivedFrom` that URL when it is a valid IRI;
+- `raw:gitRepository`: the fetch URL of the default remote, without the user
+  name, password and query of the configured URL (tokens hide in all three),
+  and `prov:wasDerivedFrom` that URL when it is an IRI (an scp-style
+  `github.com:o/r.git` is not);
 - `raw:gitCommit`: the `HEAD` commit;
 - `raw:gitPath`: the path relative to the work tree;
-- `raw:gitModified`: whether the bytes read differ from that path in `HEAD`.
+- `raw:gitModified`: whether the bytes read differ from that path in `HEAD`
+  (`true` for an untracked file);
+- `dcat:downloadURL`, when the file is unmodified and the remote is on
+  GitHub, GitLab, Codeberg or Bitbucket: the URL of the file at that commit,
+  such as
+  `https://raw.githubusercontent.com/<owner>/<repo>/<commit>/<path>`. It
+  works once the commit is pushed, and for a private repository only for
+  those who can read it.
+
+A work tree without a remote, or whose remote is a local path
+(`/srv/git/acme.git`, `../acme`, `file://…`), says as much about this machine
+as a path does. Its origin is recorded only with `--record-paths=full`:
+`raw:gitCommit`, `raw:gitPath`, `raw:gitModified`, and the local remote, if
+any, verbatim as `raw:gitRepository`.
 
 A copy in S3 can carry its origin in its user metadata. The entries
 `git-repository`, `git-commit` and `git-path` (the headers
@@ -370,6 +433,7 @@ aws s3 cp data/orders.csv s3://dumps/orders.csv --metadata \
   with the commit. Absent means unknown, not unmodified. If your upload step
   knows, let it write `true` or `false` to a key and map that:
   `--git-metadata git-modified=gitModified`.
+- The repository URL loses its user name, password and query as above.
 - The commit must be a full commit id and the path relative to the
   repository, and both must be present. Otherwise triplify logs a warning and
   keeps all of the entries as plain user metadata.
@@ -406,8 +470,9 @@ with a `prov:SoftwareAgent` for this triplify version. The activity
 
 The output file is a `dcat:Distribution` of every one of those datasets
 (`dcat:distribution`). It records its `dcat:mediaType`, `dcat:compressFormat`
-for `.gz`, its `dcat:downloadURL` (a `file:` or `s3:` IRI, absent for stdout)
-and `prov:wasGeneratedBy` the run. Its checksum is in the
+for `.gz`, its `dcat:downloadURL` for an `s3:` output, a local output
+file's [location](#local-paths) only with `--record-paths`, and
+`prov:wasGeneratedBy` the run. Its checksum is in the
 [trailer](#output-checksum).
 
 A job that already has its own activity can pass it with `--activity <IRI>`.
