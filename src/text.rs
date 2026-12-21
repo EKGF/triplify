@@ -1,0 +1,260 @@
+//! The text of one file on its way to the output.
+//!
+//! The pipeline of a file writes statements into a buffer of its own. When
+//! the buffer is full it goes to the writer, and the pipeline goes on with a
+//! second one. When that is full too, the pipeline waits until the writer
+//! gives the first one back. That is all a file can have on its way, so a
+//! slow output holds up the reader and memory stays bounded.
+//!
+//! A buffer is handed over between two statements only, and the writer
+//! writes it in one go: statements of different files never mix.
+
+use {
+    crate::{
+        emit::{TripleRef, WriterGone},
+        encode::{EncodeError, EncodedLines},
+        structural::{TrigBlocks, TrigError},
+        writer::Syntax,
+    },
+    oxrdf::NamedNodeRef,
+    tokio::sync::mpsc,
+};
+
+/// How full a buffer gets before it goes to the writer. The statements of
+/// one row always stay together, so a very wide row takes more.
+pub(crate) const BUFFER_BYTES: usize = 128 << 10;
+
+/// A quad that cannot be written in the syntax of the output.
+#[derive(Debug, thiserror::Error)]
+pub enum UnwritableQuad {
+    #[error(transparent)]
+    Line(#[from] EncodeError),
+    #[error(transparent)]
+    Trig(#[from] TrigError),
+}
+
+/// Whole statements.
+#[derive(Debug)]
+pub(crate) enum Statements {
+    Lines(EncodedLines),
+    Trig(Vec<u8>),
+}
+
+impl Statements {
+    pub(crate) fn new(syntax: Syntax) -> Self {
+        match syntax.encoding() {
+            Some(encoding) => Self::Lines(EncodedLines::new(encoding)),
+            None => Self::Trig(Vec::new()),
+        }
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Lines(lines) => lines.as_bytes(),
+            Self::Trig(text) => text,
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Lines(lines) => lines.clear(2 * BUFFER_BYTES),
+            // Not written into again: `TrigBlocks` makes its own text.
+            Self::Trig(text) => *text = Vec::new(),
+        }
+    }
+}
+
+/// A buffer handed to the writer. Dropping it gives it back.
+#[derive(Debug)]
+pub(crate) struct Text {
+    statements: Option<Statements>,
+    quads:      u64,
+    owner:      mpsc::Sender<Statements>,
+}
+
+impl Text {
+    pub(crate) fn statements(&self) -> &Statements {
+        self.statements.as_ref().expect("present until dropped")
+    }
+
+    pub(crate) fn quads(&self) -> u64 { self.quads }
+}
+
+impl Drop for Text {
+    fn drop(&mut self) {
+        if let Some(mut statements) = self.statements.take() {
+            statements.clear();
+            // The pipeline may have ended; it never has more than one
+            // buffer out, so there is always room.
+            let _ = self.owner.try_send(statements);
+        }
+    }
+}
+
+/// What the writer receives: text, or why the output cannot be written.
+pub(crate) type TextReceiver = mpsc::Receiver<Result<Text, UnwritableQuad>>;
+
+/// Where the pipelines of all files send their text.
+#[derive(Debug, Clone)]
+pub struct TextSender {
+    syntax:    Syntax,
+    to_writer: mpsc::Sender<Result<Text, UnwritableQuad>>,
+}
+
+impl TextSender {
+    /// A sender for as many pipelines at once as `pipelines`.
+    pub(crate) fn new(
+        syntax: Syntax,
+        pipelines: usize,
+    ) -> (Self, TextReceiver) {
+        let (to_writer, texts) = mpsc::channel(pipelines);
+        (Self { syntax, to_writer }, texts)
+    }
+}
+
+/// The TriG text of a file: its two graphs, each in blocks of its own.
+struct TrigText {
+    main:   TrigBlocks,
+    mapped: TrigBlocks,
+}
+
+/// The buffers of one file's pipeline.
+pub(crate) struct TextStream {
+    filling:   Statements,
+    /// TriG statements stay open while others follow, until the text goes.
+    trig:      Option<TrigText>,
+    quads:     u64,
+    /// Whether the second buffer exists.
+    second:    bool,
+    returns:   mpsc::Sender<Statements>,
+    returned:  mpsc::Receiver<Statements>,
+    /// The first quad that could not be written; the output has failed.
+    unwritten: Option<UnwritableQuad>,
+    sender:    TextSender,
+}
+
+impl std::fmt::Debug for TextStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextStream")
+            .field("quads", &self.quads)
+            .field("second", &self.second)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TextStream {
+    pub(crate) fn new(sender: TextSender) -> Self {
+        let (returns, returned) = mpsc::channel(1);
+        Self {
+            filling: Statements::new(sender.syntax),
+            trig: (sender.syntax == Syntax::TriG).then(|| {
+                TrigText {
+                    main:   TrigBlocks::new(),
+                    mapped: TrigBlocks::new(),
+                }
+            }),
+            quads: 0,
+            second: false,
+            returns,
+            returned,
+            unwritten: None,
+            sender,
+        }
+    }
+
+    /// Add a statement of the file's own graph.
+    #[inline]
+    pub(crate) fn push(
+        &mut self,
+        graph: NamedNodeRef<'_>,
+        triple: TripleRef<'_>,
+    ) {
+        self.push_into(graph, triple, |t| &mut t.main);
+    }
+
+    /// Add a statement of the file's mapped graph.
+    pub(crate) fn push_mapped(
+        &mut self,
+        graph: NamedNodeRef<'_>,
+        triple: TripleRef<'_>,
+    ) {
+        self.push_into(graph, triple, |t| &mut t.mapped);
+    }
+
+    #[inline]
+    fn push_into(
+        &mut self,
+        graph: NamedNodeRef<'_>,
+        triple: TripleRef<'_>,
+        blocks: impl FnOnce(&mut TrigText) -> &mut TrigBlocks,
+    ) {
+        let written = match (&mut self.filling, &mut self.trig) {
+            (Statements::Lines(lines), _) => {
+                lines.push(graph, triple).map_err(UnwritableQuad::from)
+            },
+            (Statements::Trig(_), Some(trig)) => {
+                blocks(trig)
+                    .push(graph, triple)
+                    .map_err(UnwritableQuad::from)
+            },
+            (Statements::Trig(_), None) => unreachable!("TriG has its blocks"),
+        };
+        match written {
+            Ok(()) => self.quads += 1,
+            Err(error) => {
+                self.unwritten.get_or_insert(error);
+            },
+        }
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        let bytes = match &self.trig {
+            Some(trig) => trig.main.len() + trig.mapped.len(),
+            None => self.filling.as_bytes().len(),
+        };
+        bytes >= BUFFER_BYTES || self.unwritten.is_some()
+    }
+
+    /// Close the open TriG blocks.
+    fn finish_statements(&mut self) -> Result<(), UnwritableQuad> {
+        if let Some(error) = self.unwritten.take() {
+            return Err(error);
+        }
+        if let Some(trig) = &mut self.trig {
+            let mut text = trig.main.take()?;
+            text.append(&mut trig.mapped.take()?);
+            self.filling = Statements::Trig(text);
+        }
+        Ok(())
+    }
+
+    /// Hand the text over, once the writer is done with the text before it.
+    pub(crate) async fn flush(&mut self) -> Result<(), WriterGone> {
+        if let Err(error) = self.finish_statements() {
+            // The output cannot be completed: that is for the writer to
+            // report, not a failure of this file.
+            let _ = self.sender.to_writer.send(Err(error)).await;
+            return Err(WriterGone);
+        }
+        if self.quads == 0 {
+            return Ok(());
+        }
+        let next = if self.second {
+            tokio::select! {
+                biased;
+                Some(empty) = self.returned.recv() => empty,
+                () = self.sender.to_writer.closed() => return Err(WriterGone),
+            }
+        } else {
+            self.second = true;
+            Statements::new(self.sender.syntax)
+        };
+        let text = Text {
+            statements: Some(std::mem::replace(&mut self.filling, next)),
+            quads:      std::mem::take(&mut self.quads),
+            owner:      self.returns.clone(),
+        };
+        let sent = self.sender.to_writer.send(Ok(text)).await;
+        sent.map_err(|_| WriterGone)
+    }
+}

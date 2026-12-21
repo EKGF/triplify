@@ -1,10 +1,14 @@
-//! Orchestration: walk → fingerprint → read (concurrently) → one writer.
+//! Orchestration: walk → one pipeline per source → one writer.
+//!
+//! The pipeline of a source fingerprints it, reads it and encodes it as text,
+//! all in one task. A bounded number of them runs at once, and each waits for
+//! the writer when its buffers are full (see [`crate::text`]).
 
 use {
     crate::{
         checksum::TrailerIris,
         dialect::CsvOptions,
-        emit::{GraphEmitter, Header, QuadSender, SourceEmitter},
+        emit::{GraphEmitter, Header, SourceEmitter},
         git::GitMetadataKeys,
         iri::{ActivityIri, ContentDigest, RunIri, SourceIris},
         location::Location,
@@ -15,11 +19,11 @@ use {
         scratch::Scratch,
         source::{Input, Source},
         temporal::XsdLexical,
+        text::TextSender,
         vocab::{dcat, prov, rdf, xsd},
         walk::{Candidate, Walker},
-        writer::{Cancelled, Output, Pipeline},
+        writer::{Cancelled, Output},
     },
-    anyhow::Context,
     futures::StreamExt,
     oxrdf::{Literal, NamedNode},
     std::{
@@ -30,9 +34,9 @@ use {
             atomic::{AtomicU64, Ordering},
         },
     },
-    tokio::sync::oneshot,
+    tokio::{runtime::Handle, sync::oneshot},
     tokio_stream::wrappers::ReceiverStream,
-    tokio_util::sync::CancellationToken,
+    tokio_util::{sync::CancellationToken, task::TaskTracker},
     tracing::{info, warn},
 };
 
@@ -94,6 +98,51 @@ enum Outcome {
     Duplicate,
     Known,
     Failed,
+}
+
+/// Runs the pipelines of a run's sources, each as a task of its own.
+struct Pipelines {
+    triplify: Arc<Triplify>,
+    writer:   TextSender,
+    seen:     Arc<Mutex<HashSet<ContentDigest>>>,
+    cancel:   CancellationToken,
+    tasks:    TaskTracker,
+}
+
+impl Pipelines {
+    fn new(
+        triplify: Arc<Triplify>,
+        writer: TextSender,
+        cancel: CancellationToken,
+        tasks: TaskTracker,
+    ) -> Self {
+        Self {
+            triplify,
+            writer,
+            seen: Arc::default(),
+            cancel,
+            tasks,
+        }
+    }
+
+    /// Run the pipeline of one source to its end.
+    async fn run(&self, task: Task) -> Outcome {
+        let pipeline = Arc::clone(&self.triplify).triplify(
+            task,
+            self.writer.clone(),
+            Arc::clone(&self.seen),
+        );
+        let pipeline = self.cancel.clone().run_until_cancelled_owned(pipeline);
+        match self.tasks.spawn(pipeline).await {
+            Ok(outcome) => outcome.unwrap_or(Outcome::Failed),
+            Err(e) => {
+                match e.try_into_panic() {
+                    Ok(panic) => std::panic::resume_unwind(panic),
+                    Err(_) => Outcome::Failed,
+                }
+            },
+        }
+    }
 }
 
 impl Triplify {
@@ -210,13 +259,13 @@ impl Triplify {
             Some(activity) => RunIri::within(activity),
             None => RunIri::new(),
         };
-        // producers -> [encoder pool] -> writer; bounded for backpressure.
-        let pipeline = self.output.pipeline(self.concurrency);
-        let (to_writer, rx) = flume::bounded(pipeline.depth);
+        // pipelines -> writer; bounded for backpressure.
+        let (texts, rx) =
+            TextSender::new(self.output.syntax(), self.concurrency);
         let (verdict, verdict_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
         let _cancel_on_drop = cancel.clone().drop_guard();
-        let mut writer = tokio::spawn(self.output.clone().run(
+        let writer = self.output.clone().run(
             rx,
             Arc::clone(&self.store),
             verdict_rx,
@@ -226,15 +275,34 @@ impl Triplify {
                 run.graph().clone(),
             ),
             cancel.clone(),
-        ));
+        );
+        // On a thread of its own: a task woken by a pipeline is queued behind
+        // it on the same thread, and would not run beside it.
+        let runtime = Handle::current();
+        let mut writer =
+            tokio::task::spawn_blocking(move || runtime.block_on(writer));
+        let this = Arc::new(self);
+        let tasks = TaskTracker::new();
+        let pipelines = Pipelines::new(
+            Arc::clone(&this),
+            texts,
+            cancel.clone(),
+            tasks.clone(),
+        );
+        let stopped = async |reason| {
+            cancel.cancel();
+            tasks.close();
+            tasks.wait().await;
+            reason
+        };
         let captured = tokio::select! {
             biased;
             reason = &mut stop => {
-                cancel.cancel();
+                let reason = stopped(reason).await;
                 let _ = (&mut writer).await;
                 return Err(reason);
             },
-            captured = self.capture(&run, started, pipeline, to_writer, verdict, scratch)
+            captured = this.capture(&run, started, pipelines, verdict, scratch)
                 => captured,
         };
         let (mut summary, produced) = match captured {
@@ -252,7 +320,7 @@ impl Triplify {
         summary.quads = tokio::select! {
             biased;
             reason = &mut stop => {
-                cancel.cancel();
+                let reason = stopped(reason).await;
                 let _ = (&mut writer).await;
                 return Err(reason);
             },
@@ -260,39 +328,27 @@ impl Triplify {
         };
         // Record only a run whose output was published: every source
         // succeeded, so nothing listed can be missing from some output.
-        if let Some(manifest) = &self.manifest &&
+        if let Some(manifest) = &this.manifest &&
             summary.failed == 0
         {
-            let mut digests = DigestManifest::clone(&self.known);
+            let mut digests = DigestManifest::clone(&this.known);
             digests.extend(produced.iter().map(|p| p.digest));
-            digests.save(manifest, &self.store).await?;
+            digests.save(manifest, &this.store).await?;
             info!("wrote {} digest(s) to {manifest}", digests.len());
         }
         Ok(summary)
     }
 
-    /// Read every source into `to_writer`, describe the run and give the
+    /// Run the pipeline of every source, describe the run and give the
     /// verdict. The summary does not count the quads yet.
     async fn capture(
         &self,
         run: &RunIri,
         started: jiff::Timestamp,
-        pipeline: Pipeline,
-        to_writer: QuadSender,
+        pipelines: Pipelines,
         verdict: oneshot::Sender<bool>,
         scratch: &Scratch,
     ) -> anyhow::Result<(Summary, Vec<Produced>)> {
-        let (tx, encoders) = match self.output.encoding() {
-            Some(encoding) => {
-                let (tx, input) = flume::bounded(pipeline.depth);
-                let pool =
-                    encoding.spawn_pool(pipeline.encoders, input, to_writer);
-                (tx, pool)
-            },
-            None => (to_writer, Vec::new()),
-        };
-
-        let seen = Arc::new(Mutex::new(HashSet::<ContentDigest>::new()));
         let unlisted = Arc::new(AtomicU64::new(0));
         let candidates =
             ReceiverStream::new(Walker::new(self.roots.clone()).spawn(
@@ -305,7 +361,7 @@ impl Triplify {
             .map(|c| self.expand(c, scratch, &broken))
             .buffer_unordered(self.concurrency)
             .flat_map(futures::stream::iter)
-            .map(|t| self.triplify(t, tx.clone(), Arc::clone(&seen)))
+            .map(|t| pipelines.run(t))
             .buffer_unordered(self.concurrency)
             .collect()
             .await;
@@ -329,21 +385,9 @@ impl Triplify {
                 Outcome::Failed => summary.failed += 1,
             }
         }
-        self.describe_run(run, started, &produced, tx).await?;
-        // All senders are gone now; the encoders drain and stop.
-        let finished: Vec<_> = tokio::task::spawn_blocking(move || {
-            encoders
-                .into_iter()
-                .map(std::thread::JoinHandle::join)
-                .collect()
-        })
-        .await?;
-        // A lost batch must fail the run, not shorten the output silently.
-        for encoder in finished {
-            encoder
-                .map_err(|_| anyhow::anyhow!("an encoder thread panicked"))?
-                .context("cannot encode the output")?;
-        }
+        // The last sender: the writer ends after this.
+        let Pipelines { writer, .. } = pipelines;
+        self.describe_run(run, started, &produced, writer).await?;
         // Publish (an S3 output) only if every source succeeded.
         let _ = verdict.send(summary.failed == 0);
         Ok((summary, produced))
@@ -375,13 +419,13 @@ impl Triplify {
     }
 
     async fn triplify(
-        &self,
+        self: Arc<Self>,
         candidate: Task,
-        tx: QuadSender,
+        writer: TextSender,
         seen: Arc<Mutex<HashSet<ContentDigest>>>,
     ) -> Outcome {
         let path = candidate.to_string();
-        match self.triplify_inner(candidate, tx, seen).await {
+        match self.triplify_inner(candidate, writer, seen).await {
             Ok(done @ Outcome::Done(_)) => {
                 info!("triplified {path}");
                 done
@@ -397,7 +441,7 @@ impl Triplify {
     async fn triplify_inner(
         &self,
         task: Task,
-        tx: QuadSender,
+        writer: TextSender,
         seen: Arc<Mutex<HashSet<ContentDigest>>>,
     ) -> anyhow::Result<Outcome> {
         // S3 objects with a stored full-object SHA-256 are not read here;
@@ -427,7 +471,7 @@ impl Triplify {
             return Ok(Outcome::Duplicate);
         }
         let iris = SourceIris::new(source.digest());
-        let mut out = GraphEmitter::new(iris.graph(), tx);
+        let mut out = GraphEmitter::text(iris.graph(), writer);
         source.describe(&iris, &mut out);
         let mut emitter = SourceEmitter::new(iris.clone(), out)
             .with_profile(self.profile)
@@ -458,9 +502,9 @@ impl Triplify {
         run: &RunIri,
         started: jiff::Timestamp,
         produced: &[Produced],
-        tx: QuadSender,
+        writer: TextSender,
     ) -> anyhow::Result<()> {
-        let mut out = GraphEmitter::new(run.graph().clone(), tx);
+        let mut out = GraphEmitter::text(run.graph().clone(), writer);
         let a = run.node().clone();
         let agent = RunIri::agent();
         let time = |t: jiff::Timestamp| {
@@ -557,6 +601,7 @@ impl Triplify {
                 );
                 out.quad(mapped.clone(), prov::WAS_GENERATED_BY, a.clone());
             }
+            out.flush_if_full().await?;
         }
         out.flush().await?;
         Ok(())

@@ -48,7 +48,7 @@
 //! are events, not content, so they get a time-ordered UUIDv7 instead.
 
 use {
-    oxrdf::NamedNode,
+    oxrdf::{NamedNode, NamedNodeRef},
     sha2::{Digest, Sha256},
     std::{fmt, sync::LazyLock},
     uuid::Uuid,
@@ -86,18 +86,18 @@ impl NamePrefix {
     }
 
     /// IRI of `prefix ‖ n` (decimal).
-    fn iri_with(&self, n: u64) -> NamedNode {
+    fn iri_with(&self, n: u64) -> Urn {
         let mut digits = itoa::Buffer::new();
-        urn(uuid_from(
+        Urn::new(uuid_from(
             self.0.clone().chain_update(digits.format(n)),
         ))
     }
 
     /// IRI of `prefix ‖ n ‖ middle ‖ m` (decimals).
-    fn iri_with2(&self, n: u64, middle: &str, m: u64) -> NamedNode {
+    fn iri_with2(&self, n: u64, middle: &str, m: u64) -> Urn {
         let mut a = itoa::Buffer::new();
         let mut b = itoa::Buffer::new();
-        urn(uuid_from(
+        Urn::new(uuid_from(
             self.0
                 .clone()
                 .chain_update(a.format(n))
@@ -128,13 +128,34 @@ impl ResourceName {
     pub fn iri(&self) -> NamedNode { urn(self.uuid()) }
 }
 
-fn urn(uuid: Uuid) -> NamedNode {
-    let mut buf = Uuid::encode_buffer();
-    let mut iri = String::with_capacity(45);
-    iri.push_str("urn:uuid:");
-    iri.push_str(uuid.hyphenated().encode_lower(&mut buf));
-    NamedNode::new_unchecked(iri)
+/// A `urn:uuid:` IRI that takes no memory of its own: for the resources that
+/// are minted for every row or value and forgotten at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Urn([u8; Urn::LENGTH]);
+
+impl Urn {
+    const LENGTH: usize = uuid::fmt::Urn::LENGTH;
+
+    fn new(uuid: Uuid) -> Self {
+        let mut text = [0; Self::LENGTH];
+        uuid.urn().encode_lower(&mut text);
+        Self(text)
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("a URN is ASCII")
+    }
+
+    pub fn as_ref(&self) -> NamedNodeRef<'_> {
+        NamedNodeRef::new_unchecked(self.as_str())
+    }
 }
+
+impl From<Urn> for NamedNode {
+    fn from(urn: Urn) -> Self { urn.as_ref().into_owned() }
+}
+
+fn urn(uuid: Uuid) -> NamedNode { Urn::new(uuid).into() }
 
 /// SHA-256 identity of a source's bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -316,12 +337,14 @@ impl ViewIris {
     }
 
     pub fn column(&self, c: ColumnNumber) -> NamedNode {
-        self.column.iri_with(u64::from(c.0))
+        self.column.iri_with(u64::from(c.0)).into()
     }
 
-    pub fn row(&self, r: RowNumber) -> NamedNode { self.rows.iri_with(r.0) }
+    pub fn row(&self, r: RowNumber) -> NamedNode {
+        self.rows.iri_with(r.0).into()
+    }
 
-    pub fn value(&self, r: RowNumber, c: ColumnNumber) -> NamedNode {
+    pub fn value(&self, r: RowNumber, c: ColumnNumber) -> Urn {
         self.rows.iri_with2(r.0, "/column/", u64::from(c.0))
     }
 
@@ -467,7 +490,10 @@ mod tests {
     fn a_value_name_is_the_name_of_its_value_iri() {
         let view = SourceIris::new(ContentDigest([7; 32])).view(ViewNumber(1));
         let (r, c) = (RowNumber(3), ColumnNumber(2));
-        assert_eq!(view.value_name(r, c).iri(), view.value(r, c));
+        assert_eq!(
+            view.value_name(r, c).iri(),
+            view.value(r, c).as_ref()
+        );
         let n = view.value_name(r, c);
         assert_ne!(n.member_index(0).iri(), n.member_key("0").iri());
     }
@@ -489,7 +515,10 @@ mod tests {
             name.as_str(),
             format!("source/{}/view/2/row/7/column/3", "ab".repeat(32))
         );
-        assert_eq!(v.value(RowNumber(7), ColumnNumber(3)), name.iri());
+        assert_eq!(
+            v.value(RowNumber(7), ColumnNumber(3)).as_ref(),
+            name.iri()
+        );
         // The prefix-hashed fast paths mint exactly the name-based IRIs.
         assert_eq!(
             v.row(RowNumber(7)),
@@ -500,7 +529,7 @@ mod tests {
             v.name.child("column").child(12).iri()
         );
         assert_eq!(
-            v.value(RowNumber(0), ColumnNumber(1)),
+            v.value(RowNumber(0), ColumnNumber(1)).as_ref(),
             v.row_name(RowNumber(0)).child("column").child(1).iri()
         );
         assert!(name.iri().as_str().starts_with("urn:uuid:"));

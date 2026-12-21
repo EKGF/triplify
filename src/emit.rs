@@ -5,7 +5,6 @@
 
 use {
     crate::{
-        encode::EncodedLines,
         iri::{ColumnNumber, RowNumber, SourceIris, ViewIris, ViewNumber},
         mapping::{SourceMapping, ViewMapping},
         null::NullMarkers,
@@ -20,6 +19,7 @@ use {
     oxrdf::{
         GraphNameRef,
         Literal,
+        LiteralRef,
         NamedNode,
         NamedNodeRef,
         Quad,
@@ -31,6 +31,9 @@ use {
         sync::Arc,
     },
 };
+
+#[cfg(feature = "standalone")]
+use crate::text::{TextSender, TextStream};
 
 /// A shared IRI: cloning it is a reference-count bump, not an allocation.
 pub type Node = Arc<NamedNode>;
@@ -45,11 +48,40 @@ pub enum Object {
 }
 
 impl Object {
-    fn as_ref(&self) -> TermRef<'_> {
+    pub fn as_ref(&self) -> ObjectRef<'_> {
         match self {
-            Self::Static(n) => (*n).into(),
-            Self::Node(n) => n.as_ref().as_ref().into(),
-            Self::Literal(l) => l.as_ref().into(),
+            Self::Static(n) => ObjectRef::Iri(*n),
+            Self::Node(n) => ObjectRef::Iri(n.as_ref().as_ref()),
+            Self::Literal(l) => ObjectRef::Literal(l.as_ref()),
+        }
+    }
+}
+
+/// An object where its text is: never a blank node, which triplify does not
+/// emit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectRef<'a> {
+    Iri(NamedNodeRef<'a>),
+    Literal(LiteralRef<'a>),
+}
+
+impl<'a> From<NamedNodeRef<'a>> for ObjectRef<'a> {
+    fn from(n: NamedNodeRef<'a>) -> Self { Self::Iri(n) }
+}
+
+impl<'a> From<&'a Node> for ObjectRef<'a> {
+    fn from(n: &'a Node) -> Self { Self::Iri(n.as_ref().as_ref()) }
+}
+
+impl<'a> From<LiteralRef<'a>> for ObjectRef<'a> {
+    fn from(l: LiteralRef<'a>) -> Self { Self::Literal(l) }
+}
+
+impl<'a> From<ObjectRef<'a>> for TermRef<'a> {
+    fn from(o: ObjectRef<'a>) -> Self {
+        match o {
+            ObjectRef::Iri(n) => n.into(),
+            ObjectRef::Literal(l) => l.into(),
         }
     }
 }
@@ -108,44 +140,68 @@ pub struct Triple {
     pub object:    Object,
 }
 
-/// How a batch travels to the writer.
+impl Triple {
+    pub fn as_ref(&self) -> TripleRef<'_> {
+        TripleRef {
+            subject:   self.subject.as_ref().as_ref(),
+            predicate: self.predicate.as_ref(),
+            object:    self.object.as_ref(),
+        }
+    }
+}
+
+/// A triple whose terms are where the emitter holds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TripleRef<'a> {
+    pub subject:   NamedNodeRef<'a>,
+    pub predicate: NamedNodeRef<'a>,
+    pub object:    ObjectRef<'a>,
+}
+
+impl<'a> TripleRef<'a> {
+    pub fn new(
+        subject: NamedNodeRef<'a>,
+        predicate: NamedNodeRef<'a>,
+        object: impl Into<ObjectRef<'a>>,
+    ) -> Self {
+        Self { subject, predicate, object: object.into() }
+    }
+
+    pub fn into_owned(self) -> Triple {
+        Triple {
+            subject:   Arc::new(self.subject.into_owned()),
+            predicate: Predicate::Node(Arc::new(self.predicate.into_owned())),
+            object:    match self.object {
+                ObjectRef::Iri(n) => n.into_owned().into(),
+                ObjectRef::Literal(l) => l.into_owned().into(),
+            },
+        }
+    }
+}
+
+/// Structured triples of one graph, for a consumer that embeds triplify.
 #[derive(Debug)]
-pub enum QuadBatch {
-    /// Structured triples of one graph, for TriG output.
-    Triples { graph: Node, triples: Vec<Triple> },
-    /// N-Quads or N-Triples lines, already encoded by the producer so that
-    /// serialization runs in parallel across sources.
-    Encoded(EncodedLines),
+pub struct QuadBatch {
+    pub graph:   Node,
+    pub triples: Vec<Triple>,
 }
 
 impl QuadBatch {
-    pub fn quad_count(&self) -> u64 {
-        match self {
-            Self::Triples { triples, .. } => triples.len() as u64,
-            Self::Encoded(lines) => lines.quads(),
-        }
-    }
+    pub fn quad_count(&self) -> u64 { self.triples.len() as u64 }
 
-    /// Owned quads of a structured batch (empty for encoded batches).
+    /// Owned quads, in the default graph unless `keep_graph`.
     pub fn into_quads(self, keep_graph: bool) -> impl Iterator<Item = Quad> {
-        let (graph, triples) = match self {
-            Self::Triples { graph, triples } => (Some(graph), triples),
-            Self::Encoded(_) => (None, Vec::new()),
-        };
+        let Self { graph, triples } = self;
         triples.into_iter().map(move |t| {
-            let g = graph.as_deref().filter(|_| keep_graph);
-            quad_ref(&t, g).into_owned()
+            let t = t.as_ref();
+            let graph = if keep_graph {
+                graph.as_ref().as_ref().into()
+            } else {
+                GraphNameRef::DefaultGraph
+            };
+            QuadRef::new(t.subject, t.predicate, t.object, graph).into_owned()
         })
     }
-}
-
-fn quad_ref<'a>(t: &'a Triple, graph: Option<&'a NamedNode>) -> QuadRef<'a> {
-    QuadRef::new(
-        t.subject.as_ref().as_ref(),
-        t.predicate.as_ref(),
-        t.object.as_ref(),
-        graph.map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into()),
-    )
 }
 
 pub type QuadSender = flume::Sender<QuadBatch>;
@@ -288,74 +344,139 @@ impl CellValue {
     }
 
     pub(crate) fn literal(&self) -> Option<Literal> {
-        Some(match self {
-            Self::Text(s) => Literal::new_simple_literal(s),
-            Self::Integer(i) => Literal::from(*i),
-            Self::Double(d) => Literal::from(*d),
-            Self::Boolean(b) => Literal::from(*b),
-            Self::DateTime(dt) => {
-                Literal::new_typed_literal(dt.xsd_lexical(), xsd::DATE_TIME)
+        let mut text = String::new();
+        self.literal_in(&mut text).map(LiteralRef::into_owned)
+    }
+
+    /// The literal of this cell, in its own text if it has one and otherwise
+    /// in `text`: emitting a value need not allocate.
+    pub(crate) fn literal_in<'a>(
+        &'a self,
+        text: &'a mut String,
+    ) -> Option<LiteralRef<'a>> {
+        use std::fmt::Write as _;
+        text.clear();
+        let datatype = match self {
+            Self::Text(s) => return Some(LiteralRef::new_simple_literal(s)),
+            Self::Duration(d) => {
+                return Some(LiteralRef::new_typed_literal(d, xsd::DURATION));
             },
-            Self::Duration(d) => Literal::new_typed_literal(d, xsd::DURATION),
-            Self::Date(d) => {
-                Literal::new_typed_literal(d.xsd_lexical(), xsd::DATE)
+            Self::Decimal(s) => {
+                return Some(LiteralRef::new_typed_literal(s, xsd::DECIMAL));
+            },
+            Self::Integer(i) => {
+                text.push_str(itoa::Buffer::new().format(*i));
+                xsd::INTEGER
+            },
+            Self::Boolean(b) => {
+                text.push_str(if *b { "true" } else { "false" });
+                xsd::BOOLEAN
+            },
+            Self::Double(d) => {
+                // As XSD spells the special values, and like oxrdf.
+                if d.is_infinite() {
+                    text.push_str(if *d > 0.0 { "INF" } else { "-INF" });
+                } else {
+                    let _ = write!(text, "{d}");
+                }
+                xsd::DOUBLE
+            },
+            Self::DateTime(dt) => {
+                *text = dt.xsd_lexical();
+                xsd::DATE_TIME
             },
             Self::DateTimeUtc(dt) => {
-                Literal::new_typed_literal(dt.xsd_lexical(), xsd::DATE_TIME)
+                *text = dt.xsd_lexical();
+                xsd::DATE_TIME
             },
-            Self::Decimal(s) => Literal::new_typed_literal(s, xsd::DECIMAL),
+            Self::Date(d) => {
+                *text = d.xsd_lexical();
+                xsd::DATE
+            },
             Self::Time(t) => {
-                Literal::new_typed_literal(t.xsd_lexical(), xsd::TIME)
+                *text = t.xsd_lexical();
+                xsd::TIME
             },
             Self::Binary(b) => {
-                Literal::new_typed_literal(
-                    hex::encode_upper(b),
-                    xsd::HEX_BINARY,
-                )
+                *text = hex::encode_upper(b);
+                xsd::HEX_BINARY
             },
             Self::Null { .. } |
             Self::List(_) |
             Self::Struct(_) |
             Self::Map(_) => return None,
-        })
+        };
+        Some(LiteralRef::new_typed_literal(text, datatype))
     }
 }
 
-/// Buffers the triples of one named graph, and optionally of a second,
-/// mapped graph (`--mapping`), and ships them in batches.
+/// Emits the triples of one named graph, and optionally of a second, mapped
+/// graph (`--mapping`): as text into the buffer of the file's pipeline, or as
+/// structured batches for a consumer that embeds triplify.
 #[derive(Debug)]
 pub struct GraphEmitter {
     graph:  Node,
-    buffer: Vec<Triple>,
-    mapped: Option<MappedBuffer>,
+    mapped: Option<MappedGraph>,
+    out:    Destination,
+}
+
+/// The mapped graph, and whether anything was emitted into it.
+#[derive(Debug)]
+struct MappedGraph {
+    graph: Node,
+    used:  bool,
+}
+
+/// Where emitted triples go.
+#[derive(Debug)]
+enum Destination {
+    Quads(QuadBuffer),
+    #[cfg(feature = "standalone")]
+    Text(Box<TextStream>),
+}
+
+/// The triples that are not sent yet.
+#[derive(Debug)]
+struct QuadBuffer {
+    main:   Vec<Triple>,
+    mapped: Vec<Triple>,
     sender: QuadSender,
 }
 
-/// The mapped graph's buffer, and whether anything was emitted into it.
-#[derive(Debug)]
-struct MappedBuffer {
-    graph:  Node,
-    buffer: Vec<Triple>,
-    used:   bool,
+impl QuadBuffer {
+    fn is_full(&self) -> bool {
+        self.main.len() + self.mapped.len() >= BATCH_SIZE
+    }
 }
 
 impl GraphEmitter {
+    fn to(graph: NamedNode, out: Destination) -> Self {
+        Self { graph: Arc::new(graph), mapped: None, out }
+    }
+
+    /// Emit structured triples.
     pub fn new(graph: NamedNode, sender: QuadSender) -> Self {
-        Self {
-            graph: Arc::new(graph),
-            buffer: Vec::with_capacity(BATCH_SIZE),
-            mapped: None,
-            sender,
-        }
+        Self::to(
+            graph,
+            Destination::Quads(QuadBuffer {
+                main: Vec::with_capacity(BATCH_SIZE),
+                mapped: Vec::new(),
+                sender,
+            }),
+        )
+    }
+
+    /// Emit text: the start of a file's pipeline.
+    #[cfg(feature = "standalone")]
+    pub(crate) fn text(graph: NamedNode, sender: TextSender) -> Self {
+        let stream = Box::new(TextStream::new(sender));
+        Self::to(graph, Destination::Text(stream))
     }
 
     /// Accept quads for the mapped graph `graph` too.
     pub fn with_mapped_graph(mut self, graph: NamedNode) -> Self {
-        self.mapped = Some(MappedBuffer {
-            graph:  Arc::new(graph),
-            buffer: Vec::new(),
-            used:   false,
-        });
+        self.mapped =
+            Some(MappedGraph { graph: Arc::new(graph), used: false });
         self
     }
 
@@ -379,11 +500,18 @@ impl GraphEmitter {
     ) {
         let m = self.mapped.as_mut().expect("no mapped graph");
         m.used = true;
-        m.buffer.push(Triple {
+        let triple = Triple {
             subject:   s.into(),
             predicate: p.into(),
             object:    o.into(),
-        });
+        };
+        match &mut self.out {
+            Destination::Quads(quads) => quads.mapped.push(triple),
+            #[cfg(feature = "standalone")]
+            Destination::Text(text) => {
+                text.push_mapped(m.graph.as_ref().as_ref(), triple.as_ref());
+            },
+        }
     }
 
     pub fn quad(
@@ -392,47 +520,78 @@ impl GraphEmitter {
         p: NamedNodeRef<'static>,
         o: impl Into<Object>,
     ) {
-        self.buffer.push(Triple {
+        let triple = Triple {
             subject:   s.into(),
             predicate: p.into(),
             object:    o.into(),
-        });
-    }
-
-    pub fn is_full(&self) -> bool { self.len() >= BATCH_SIZE }
-
-    fn len(&self) -> usize {
-        self.buffer.len() + self.mapped.as_ref().map_or(0, |m| m.buffer.len())
-    }
-
-    /// The buffered batches: this graph's, then the mapped graph's.
-    fn take(&mut self) -> impl Iterator<Item = QuadBatch> + use<> {
-        let triples = std::mem::take(&mut self.buffer);
-        let main = (!triples.is_empty()).then(|| {
-            QuadBatch::Triples { graph: Arc::clone(&self.graph), triples }
-        });
-        let mapped = self.mapped.as_mut().and_then(|m| {
-            let triples = std::mem::take(&mut m.buffer);
-            (!triples.is_empty()).then(|| {
-                QuadBatch::Triples { graph: Arc::clone(&m.graph), triples }
-            })
-        });
-        self.buffer.reserve(BATCH_SIZE);
-        main.into_iter().chain(mapped)
-    }
-
-    /// Flush from a blocking (non-runtime) thread if the batch is full.
-    pub fn flush_if_full_blocking(&mut self) -> Result<(), WriterGone> {
-        if self.is_full() {
-            self.flush_blocking()
-        } else {
-            Ok(())
+        };
+        match &mut self.out {
+            Destination::Quads(quads) => quads.main.push(triple),
+            #[cfg(feature = "standalone")]
+            Destination::Text(text) => {
+                text.push(self.graph.as_ref().as_ref(), triple.as_ref());
+            },
         }
     }
 
-    pub fn flush_blocking(&mut self) -> Result<(), WriterGone> {
-        for batch in self.take() {
-            self.sender.send(batch).map_err(|_| WriterGone)?;
+    /// [`Self::quad`] with terms that stay where they are: text output only
+    /// reads them.
+    #[inline]
+    pub fn emit(&mut self, triple: TripleRef<'_>) {
+        match &mut self.out {
+            Destination::Quads(quads) => quads.main.push(triple.into_owned()),
+            #[cfg(feature = "standalone")]
+            Destination::Text(text) => {
+                text.push(self.graph.as_ref().as_ref(), triple);
+            },
+        }
+    }
+
+    pub fn is_full(&self) -> bool {
+        match &self.out {
+            Destination::Quads(quads) => quads.is_full(),
+            #[cfg(feature = "standalone")]
+            Destination::Text(text) => text.is_full(),
+        }
+    }
+
+    /// The buffered batches: this graph's, then the mapped graph's.
+    fn batches(
+        graph: &Node,
+        mapped: Option<&MappedGraph>,
+        quads: &mut QuadBuffer,
+    ) -> impl Iterator<Item = QuadBatch> + use<> {
+        let batch = |graph: &Node, triples: &mut Vec<Triple>| {
+            let triples = std::mem::take(triples);
+            (!triples.is_empty())
+                .then(|| QuadBatch { graph: Arc::clone(graph), triples })
+        };
+        let main = batch(graph, &mut quads.main);
+        let mapped = mapped.and_then(|m| batch(&m.graph, &mut quads.mapped));
+        quads.main.reserve(BATCH_SIZE);
+        main.into_iter().chain(mapped)
+    }
+
+    /// Flush from a blocking (non-runtime) thread if the buffer is full.
+    pub fn flush_if_full_blocking(&mut self) -> anyhow::Result<()> {
+        if self.is_full() {
+            self.flush_blocking()?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::flush`] for a reader on a thread of its own.
+    pub fn flush_blocking(&mut self) -> anyhow::Result<()> {
+        match &mut self.out {
+            Destination::Quads(quads) => {
+                let batches =
+                    Self::batches(&self.graph, self.mapped.as_ref(), quads);
+                for batch in batches {
+                    quads.sender.send(batch).map_err(|_| WriterGone)?;
+                }
+            },
+            #[cfg(feature = "standalone")]
+            Destination::Text(text) => spill::wait_on_thread(text.flush())??,
         }
         Ok(())
     }
@@ -445,14 +604,21 @@ impl GraphEmitter {
         }
     }
 
+    /// Send what is buffered, waiting while the output is busy.
     pub async fn flush(&mut self) -> Result<(), WriterGone> {
-        for batch in self.take() {
-            self.sender
-                .send_async(batch)
-                .await
-                .map_err(|_| WriterGone)?;
+        match &mut self.out {
+            Destination::Quads(quads) => {
+                let batches =
+                    Self::batches(&self.graph, self.mapped.as_ref(), quads);
+                for batch in batches {
+                    let sent = quads.sender.send_async(batch).await;
+                    sent.map_err(|_| WriterGone)?;
+                }
+                Ok(())
+            },
+            #[cfg(feature = "standalone")]
+            Destination::Text(text) => text.flush().await,
         }
-        Ok(())
     }
 }
 
@@ -576,6 +742,7 @@ impl SourceEmitter {
             mapping,
             derived: HashSet::new(),
             digester: RowDigester::default(),
+            literal: String::new(),
         })
     }
 }
@@ -609,6 +776,8 @@ pub struct ViewEmitter<'a> {
     derived:    HashSet<ColumnNumber>,
     /// Computes `raw:rowDigest`, reusing its buffers.
     digester:   RowDigester,
+    /// The text of a typed cell's literal.
+    literal:    String,
 }
 
 impl ViewEmitter<'_> {
@@ -653,7 +822,7 @@ impl ViewEmitter<'_> {
         Ok(())
     }
 
-    /// Send the batch if it is full, and spill what has outgrown memory.
+    /// Send the buffer if it is full, and spill what has outgrown memory.
     pub async fn flush_if_full(&mut self) -> anyhow::Result<()> {
         if self.must_spill() {
             self.spill().await?;
@@ -669,7 +838,7 @@ impl ViewEmitter<'_> {
         if self.must_spill() {
             spill::wait_on_thread(self.spill())??;
         }
-        Ok(self.out.flush_if_full_blocking()?)
+        self.out.flush_if_full_blocking()
     }
 
     /// The part file the following rows are read from (`raw:fromPart`).
@@ -752,7 +921,7 @@ impl ViewEmitter<'_> {
         formula: &crate::formula::Formula,
         r1c1: &crate::formula::R1C1,
     ) {
-        let value: Node = Arc::new(self.iris.value(row, column));
+        let value: Node = Arc::new(self.iris.value(row, column).into());
         let out = &mut *self.out;
         out.quad(
             value.clone(),
@@ -793,7 +962,7 @@ impl ViewEmitter<'_> {
     }
 
     /// Emit the suggestions of every column that turned out to have one, now
-    /// that each has been read completely. Full batches are sent on the way:
+    /// that each has been read completely. Full buffers are sent on the way:
     /// a column's suggestions can be as many quads as it has values.
     pub async fn emit_suggestions(&mut self) -> anyhow::Result<()> {
         const READ_BACK: &str = "cannot read suggested values back";
@@ -814,8 +983,12 @@ impl ViewEmitter<'_> {
                 if let Some((row, literal)) =
                     suggestion.next_value().context(READ_BACK)?
                 {
-                    let node: Node = Arc::new(self.iris.value(row, column));
-                    self.out.quad(node, raw::SUGGESTED_VALUE, literal);
+                    let node = self.iris.value(row, column);
+                    self.out.emit(TripleRef::new(
+                        node.as_ref(),
+                        raw::SUGGESTED_VALUE,
+                        literal.as_ref(),
+                    ));
                 }
             }
         }
@@ -935,27 +1108,24 @@ impl ViewEmitter<'_> {
             None => self.row_node(number),
         };
         let out = &mut *self.out;
-        out.quad(row.clone(), rdf::TYPE, raw::ROW);
-        out.quad(row.clone(), raw::IS_ROW_IN_VIEW, &self.view);
-        out.quad(
-            row.clone(),
-            raw::VIEW_ROW_NUMBER,
-            Literal::new_typed_literal(number.0.to_string(), xsd::INTEGER),
-        );
+        let node = row.as_ref().as_ref();
+        let mut emit = |p, o: ObjectRef<'_>| {
+            out.emit(TripleRef::new(node, p, o));
+        };
+        emit(rdf::TYPE, raw::ROW.into());
+        emit(raw::IS_ROW_IN_VIEW, (&self.view).into());
+        let mut digits = itoa::Buffer::new();
+        let number = digits.format(number.0);
+        let number = LiteralRef::new_typed_literal(number, xsd::INTEGER);
+        emit(raw::VIEW_ROW_NUMBER, number.into());
         if let Some(part) = &self.part {
-            out.quad(row.clone(), raw::FROM_PART, part);
+            emit(raw::FROM_PART, part.into());
         }
-        out.quad(
-            row.clone(),
-            raw::ROW_DIGEST,
-            self.digester.digest(cells).literal(),
-        );
+        let digest = self.digester.digest(cells).literal();
+        emit(raw::ROW_DIGEST, digest.as_ref().into());
         if let Some((key, _)) = keyed {
-            out.quad(
-                row,
-                raw::ROW_KEY,
-                Literal::new_simple_literal(key.as_str()),
-            );
+            let key = LiteralRef::new_simple_literal(key.as_str());
+            emit(raw::ROW_KEY, key.into());
         }
         Ok(())
     }
@@ -973,35 +1143,40 @@ impl ViewEmitter<'_> {
                 self.column(ColumnNumber(c), None);
             }
         }
-        let value: Node = Arc::new(self.iris.value(row, column));
+        let iri = self.iris.value(row, column);
         let row_node = self.row_node(row);
         let column_node = self.column_node(column);
+        let literal = cell.literal_in(&mut self.literal);
         let out = &mut *self.out;
-        out.quad(value.clone(), rdf::TYPE, cell.class());
-        out.quad(value.clone(), raw::VALUE_OF, &row_node);
-        out.quad(value.clone(), raw::FOR_COLUMN, &column_node);
-        let literal = cell.literal();
+        let mut emit = |p, o: ObjectRef<'_>| {
+            out.emit(TripleRef::new(iri.as_ref(), p, o));
+        };
+        emit(rdf::TYPE, cell.class().into());
+        emit(raw::VALUE_OF, (&row_node).into());
+        emit(raw::FOR_COLUMN, (&column_node).into());
         self.suggesters.entry(column.0).or_default().observe(
             row,
             cell,
             &mut self.spool,
         );
         if let Some(profiles) = &mut self.profiles {
+            let literal = literal.map(LiteralRef::into_owned);
             profiles
                 .entry(column.0)
                 .or_default()
                 .observe(cell, literal.as_ref());
         }
-        if let Some(lit) = literal {
-            out.quad(value.clone(), raw::LITERAL_VALUE, lit);
+        if let Some(literal) = literal {
+            emit(raw::LITERAL_VALUE, literal.into());
         }
         if let CellValue::Null { source_text: Some(t) } = cell {
-            out.quad(
-                value.clone(),
-                raw::SOURCE_TEXT,
-                Literal::new_simple_literal(t),
-            );
+            let text = LiteralRef::new_simple_literal(t);
+            emit(raw::SOURCE_TEXT, text.into());
         }
+        if !cell.is_composite() && self.mapping.is_none() {
+            return Ok(());
+        }
+        let value: Node = Arc::new(iri.into());
         if cell.is_composite() {
             let name = self.iris.value_name(row, column);
             cell.emit_members(
@@ -1010,7 +1185,7 @@ impl ViewEmitter<'_> {
                 &value,
                 &row_node,
                 &column_node,
-                out,
+                self.out,
             );
         }
         if self.mapping.is_some() {

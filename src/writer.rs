@@ -1,4 +1,9 @@
-//! The single writer task: serializes quad batches as they arrive.
+//! The single writer: writes the text of every file's pipeline as it arrives.
+//!
+//! The text of one file keeps its order. Nothing is promised about the order
+//! of files, whose text alternates: RDF is a set of statements, and canonical
+//! output sorts them all. Only the checksum trailer has a fixed place, at the
+//! end.
 //!
 //! Format follows the output file name: `.nq`, `.nt`, `.trig`, each
 //! optionally followed by `.gz`. `.nt` writes the union of all graphs.
@@ -11,40 +16,24 @@
 use {
     crate::{
         canonical::{CanonicalSorter, SortMemory},
-        checksum::{
-            ChecksumMode,
-            Digesting,
-            SharedDigesting,
-            TrailerIris,
-            TrailerSpec,
-        },
-        emit::QuadBatch,
+        checksum::{ChecksumMode, Digesting, TrailerIris, TrailerSpec},
         encode::Encoding,
         gsp::{GspEndpoint, GspTarget, GspUpload},
+        gzip::{Compressed, GzipPieces},
         location::Location,
         s3::{S3Store, S3Upload, S3Url},
+        structural::TrigBlocks,
+        text::{Statements, TextReceiver},
     },
     anyhow::Context,
-    async_compression::tokio::write::GzipEncoder,
     async_fs_io::AsyncFile,
-    iri_namespace::PrefixLabel,
-    iri_rfc3987::Iri,
     oxrdf::NamedNode,
-    rdf_turtle_codec::{RdfVersion, TurtleWriter, WriterLimits},
-    std::{num::NonZeroUsize, path::PathBuf, pin::Pin, sync::Arc},
+    std::{io::Write as _, path::PathBuf, pin::Pin, sync::Arc},
     tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter},
     tokio_util::sync::CancellationToken,
 };
 
-const PREFIXES: &[(&str, &str)] = &[
-    ("raw", crate::vocab::raw::NS),
-    ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
-    ("xsd", "http://www.w3.org/2001/XMLSchema#"),
-    ("prov", "http://www.w3.org/ns/prov#"),
-    ("dcat", "http://www.w3.org/ns/dcat#"),
-    ("dcterms", "http://purl.org/dc/terms/"),
-    ("spdx", "http://spdx.org/rdf/terms#"),
-];
+const UNWRITABLE: &str = "cannot encode the output";
 
 /// Where the writer puts bytes.
 pub type Sink = Pin<Box<dyn AsyncWrite + Send>>;
@@ -57,25 +46,7 @@ pub enum Syntax {
 }
 
 impl Syntax {
-    /// An RDF 1.1 TriG writer. Cells have no maximum size, so neither do
-    /// the statements that hold them.
-    pub(crate) fn trig_writer<W: AsyncWrite + Unpin>(
-        sink: W,
-    ) -> anyhow::Result<TurtleWriter<W>> {
-        // Triplify mints IRIs only; the scope would name blank nodes.
-        let scope = Iri::parse("urn:triplify:document")?.into();
-        Ok(TurtleWriter::with_limits(
-            sink,
-            scope,
-            RdfVersion::V11,
-            WriterLimits {
-                item_bytes: NonZeroUsize::MAX,
-                prefixes:   PREFIXES.len(),
-            },
-        ))
-    }
-
-    /// The encoding of a line-based syntax, whose batches are encoded apart.
+    /// The encoding of a line-based syntax.
     pub(crate) fn encoding(self) -> Option<Encoding> {
         match self {
             Self::TriG => None,
@@ -182,13 +153,6 @@ pub struct Output {
 #[derive(Debug, thiserror::Error)]
 #[error("the run was cancelled; the output is incomplete")]
 pub struct Cancelled;
-
-/// How many threads encode, and how many batches wait between stages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Pipeline {
-    pub(crate) encoders: usize,
-    pub(crate) depth:    usize,
-}
 
 fn self_target(t: &Target) -> String {
     match t {
@@ -378,31 +342,18 @@ impl Output {
         Ok(raw)
     }
 
-    /// The encoding producers apply themselves: line-based syntaxes stream
-    /// pre-encoded bytes; TriG needs structured triples.
-    pub fn encoding(&self) -> Option<Encoding> { self.syntax.encoding() }
+    pub(crate) fn syntax(&self) -> Syntax { self.syntax }
 
-    /// The stages before this writer. Sorting is slower than encoding, so
-    /// its queues are always full: keep them short, or they would hold more
-    /// than the sort itself.
-    pub(crate) fn pipeline(&self, concurrency: usize) -> Pipeline {
-        if self.canonical {
-            Pipeline { encoders: concurrency.min(4), depth: 2 }
-        } else {
-            Pipeline { encoders: concurrency, depth: concurrency * 4 }
-        }
-    }
-
-    /// Consume all batches; returns the number of quads received. An S3 or
+    /// Write all text; returns the number of quads received. An S3 or
     /// store output is published only if everything was written and
     /// `verdict` says the run succeeded; otherwise its upload is aborted, so
     /// a failed run never creates the object (or its S3 event) and never
     /// posts to the store (unless streamed: see [`crate::gsp`]). Cancelling
     /// `cancel` stops the writer with [`Cancelled`]; it returns once its
     /// upload and temporary files are gone.
-    pub async fn run(
+    pub(crate) async fn run(
         self,
-        rx: flume::Receiver<QuadBatch>,
+        texts: TextReceiver,
         store: Arc<S3Store>,
         verdict: tokio::sync::oneshot::Receiver<bool>,
         trailer: TrailerIris,
@@ -422,7 +373,12 @@ impl Output {
         let pipe = upload.as_mut().map(Upload::writer);
         let target = self.target.clone();
         let written = cancel
-            .run_until_cancelled(self.write(rx, pipe, trailer, sorter.as_mut()))
+            .run_until_cancelled(self.write(
+                texts,
+                pipe,
+                trailer,
+                sorter.as_mut(),
+            ))
             .await;
         let mut result = written.unwrap_or_else(|| Err(Cancelled.into()));
         if let Some(sorter) = sorter {
@@ -466,32 +422,21 @@ impl Output {
 
     async fn write(
         self,
-        rx: flume::Receiver<QuadBatch>,
+        texts: TextReceiver,
         pipe: Option<Sink>,
         trailer: TrailerIris,
         sorter: Option<&mut CanonicalSorter>,
     ) -> anyhow::Result<u64> {
         let spec = self.trailer_spec(trailer);
-        if self.gzip && self.encoding().is_some() && sorter.is_none() {
-            return self.write_encoded_parallel_gzip(rx, pipe, spec).await;
+        if self.gzip {
+            return self.write_gzip(texts, pipe, spec, sorter).await;
         }
         let mut sink = Digesting::new(self.sink(pipe).await?, spec.is_some());
-        let mut count = if self.gzip {
-            // The encoder's shutdown ends the gzip member; Digesting keeps
-            // the sink itself open for the trailer member.
-            let mut gz = GzipEncoder::new(sink);
-            let count = self.write_body(&mut gz, rx, sorter).await?;
-            gz.shutdown().await?;
-            sink = gz.into_inner();
-            count
-        } else {
-            let count = self.write_body(&mut sink, rx, sorter).await?;
-            sink.flush().await?;
-            count
-        };
+        let mut count = self.write_body(&mut sink, texts, sorter).await?;
+        sink.flush().await?;
         let (mut raw, digest) = sink.into_parts();
         if let (Some(spec), Some(digest)) = (spec, digest) {
-            let (bytes, quads) = spec.render(digest).await?;
+            let (bytes, quads) = spec.render(digest)?;
             raw.write_all(&bytes).await?;
             count += quads;
         }
@@ -502,53 +447,98 @@ impl Output {
     async fn write_body<W: AsyncWrite + Unpin + Send>(
         &self,
         sink: &mut W,
-        rx: flume::Receiver<QuadBatch>,
+        texts: TextReceiver,
         sorter: Option<&mut CanonicalSorter>,
     ) -> anyhow::Result<u64> {
         match sorter {
-            Some(sorter) => Self::write_canonical(sink, rx, sorter).await,
-            None => self.write_streaming(sink, rx).await,
+            Some(sorter) => Self::write_canonical(sink, texts, sorter).await,
+            None => self.write_streaming(sink, texts).await,
         }
     }
 
+    /// The text of each pipeline as it arrives. Each piece is written
+    /// completely before the next, so no statement is ever split.
     async fn write_streaming<W: AsyncWrite + Unpin + Send>(
         &self,
         sink: &mut W,
-        rx: flume::Receiver<QuadBatch>,
+        mut texts: TextReceiver,
     ) -> anyhow::Result<u64> {
-        if self.encoding().is_some() {
-            Self::write_encoded(sink, rx).await
-        } else {
-            self.write_serialized(sink, rx).await
+        if self.syntax == Syntax::TriG {
+            sink.write_all(&TrigBlocks::prologue()?).await?;
         }
-    }
-
-    /// Line-based output: producers already encoded every batch, so the
-    /// writer only moves bytes.
-    async fn write_encoded<W: AsyncWrite + Unpin + Send>(
-        sink: &mut W,
-        rx: flume::Receiver<QuadBatch>,
-    ) -> anyhow::Result<u64> {
         let mut count = 0u64;
-        while let Ok(batch) = rx.recv_async().await {
-            let QuadBatch::Encoded(lines) = batch else {
-                anyhow::bail!("structured batch sent to a line-based writer");
-            };
-            sink.write_all(lines.as_bytes()).await?;
-            count += lines.quads();
+        while let Some(text) = texts.recv().await {
+            let text = text.context(UNWRITABLE)?;
+            sink.write_all(text.statements().as_bytes()).await?;
+            count += text.quads();
         }
         Ok(count)
     }
 
-    /// Gzipped line-based output on a thread of its own, since the
-    /// compressor writes synchronously.
-    async fn write_encoded_parallel_gzip(
+    /// RDFC-1.0: the encoded lines, sorted and without duplicates.
+    async fn write_canonical<W: AsyncWrite + Unpin + Send>(
+        sink: &mut W,
+        mut texts: TextReceiver,
+        sorter: &mut CanonicalSorter,
+    ) -> anyhow::Result<u64> {
+        let mut count = 0u64;
+        while let Some(text) = texts.recv().await {
+            let text = text.context(UNWRITABLE)?;
+            let Statements::Lines(lines) = text.statements() else {
+                anyhow::bail!("TriG text sent to the canonical sort");
+            };
+            sorter.push(lines).await?;
+            count += text.quads();
+        }
+        sorter.write_to(sink).await?;
+        Ok(count)
+    }
+
+    /// The same text through the compressor, which writes to the target
+    /// itself, on a thread of its own.
+    async fn write_gzip(
         &self,
-        rx: flume::Receiver<QuadBatch>,
+        texts: TextReceiver,
+        pipe: Option<Sink>,
+        spec: Option<TrailerSpec>,
+        sorter: Option<&mut CanonicalSorter>,
+    ) -> anyhow::Result<u64> {
+        let (mut text, pieces) = GzipPieces::new();
+        let write = async move {
+            let count = self.write_body(text.sink(), texts, sorter).await?;
+            text.finish().await?;
+            anyhow::Ok(count)
+        };
+        let (written, compressed) =
+            tokio::join!(write, self.compress(pieces, pipe, spec));
+        // If the compressor failed, the writer only noticed that it was gone.
+        let trailer = compressed?;
+        Ok(written? + trailer)
+    }
+
+    /// Compress `pieces` and write the trailer; returns its quad count.
+    async fn compress(
+        &self,
+        pieces: GzipPieces,
         pipe: Option<Sink>,
         spec: Option<TrailerSpec>,
     ) -> anyhow::Result<u64> {
-        let pipe: Box<dyn std::io::Write + Send> = match &self.target {
+        let compress = move |out| -> anyhow::Result<u64> {
+            let Some(Compressed { mut out, digest }) =
+                pieces.compress(out, spec.is_some())?
+            else {
+                return Ok(0);
+            };
+            let mut count = 0;
+            if let (Some(spec), Some(digest)) = (spec, digest) {
+                let (bytes, quads) = spec.render(digest)?;
+                out.write_all(&bytes)?;
+                count = quads;
+            }
+            out.flush()?;
+            Ok(count)
+        };
+        let out: Box<dyn std::io::Write + Send> = match &self.target {
             Target::File(p) => {
                 let file = AsyncFile::create(p).await.with_context(|| {
                     format!("cannot create {}", p.display())
@@ -556,8 +546,7 @@ impl Output {
                 return file
                     .with_blocking_io(move |file| {
                         // The compressor owns what it writes to.
-                        let out = Box::new(file.try_clone()?);
-                        Self::compress_parallel(out, &rx, spec)
+                        compress(Box::new(file.try_clone()?))
                     })
                     .await;
             },
@@ -568,98 +557,7 @@ impl Output {
                 ))
             },
         };
-        tokio::task::spawn_blocking(move || {
-            Self::compress_parallel(pipe, &rx, spec)
-        })
-        .await?
-    }
-
-    /// Encoded lines, compressed on all cores into a single
-    /// standard gzip member (blocks share their predecessor's dictionary,
-    /// like pigz), so every gzip reader can decompress it.
-    fn compress_parallel(
-        out: Box<dyn std::io::Write + Send>,
-        rx: &flume::Receiver<QuadBatch>,
-        spec: Option<TrailerSpec>,
-    ) -> anyhow::Result<u64> {
-        use {
-            gzp::{
-                ZWriter,
-                deflate::Gzip,
-                par::compress::{ParCompress, ParCompressBuilder},
-            },
-            std::io::Write as _,
-        };
-        let (out, kept) = SharedDigesting::new(out, spec.is_some());
-        let threads =
-            std::thread::available_parallelism().map_or(4, |n| n.get());
-        // Level 6, as gzip and the single-threaded encoder default to. With
-        // zlib-ng it costs half the CPU of zlib at a slightly better ratio.
-        let mut gz: ParCompress<Gzip, _> = ParCompressBuilder::new()
-            .compression_level(gzp::Compression::new(6))
-            .num_threads(threads)
-            .map_err(|e| anyhow::anyhow!("gzip threads: {e}"))?
-            .from_writer(out);
-        let mut count = 0u64;
-        for batch in rx.iter() {
-            let QuadBatch::Encoded(lines) = batch else {
-                anyhow::bail!("structured batch sent to a line-based writer");
-            };
-            gz.write_all(lines.as_bytes())?;
-            count += lines.quads();
-        }
-        gz.finish().map_err(|e| anyhow::anyhow!("gzip: {e}"))?;
-        let (mut out, digest) = kept.into_parts()?;
-        if let (Some(spec), Some(digest)) = (spec, digest) {
-            // On a blocking thread; rendering into memory never waits.
-            let (bytes, quads) = tokio::runtime::Handle::current()
-                .block_on(spec.render(digest))?;
-            out.write_all(&bytes)?;
-            count += quads;
-        }
-        out.flush()?;
-        Ok(count)
-    }
-
-    /// TriG: serialized here, where prefixes and graph blocks are known.
-    async fn write_serialized<W: AsyncWrite + Unpin + Send>(
-        &self,
-        sink: &mut W,
-        rx: flume::Receiver<QuadBatch>,
-    ) -> anyhow::Result<u64> {
-        let mut trig = Syntax::trig_writer(sink)?;
-        for (prefix, ns) in PREFIXES {
-            trig.write_prefix(
-                &PrefixLabel::try_new(*prefix)?,
-                &Iri::parse(ns)?.into(),
-            )
-            .await?;
-        }
-        let mut count = 0u64;
-        while let Ok(batch) = rx.recv_async().await {
-            count += batch.quad_count();
-            batch.write_trig(&mut trig).await?;
-        }
-        trig.finish().await?;
-        Ok(count)
-    }
-
-    /// RDFC-1.0: the encoded lines, sorted and without duplicates.
-    async fn write_canonical<W: AsyncWrite + Unpin + Send>(
-        sink: &mut W,
-        rx: flume::Receiver<QuadBatch>,
-        sorter: &mut CanonicalSorter,
-    ) -> anyhow::Result<u64> {
-        let mut count = 0u64;
-        while let Ok(batch) = rx.recv_async().await {
-            let QuadBatch::Encoded(lines) = batch else {
-                anyhow::bail!("structured batch sent to a line-based writer");
-            };
-            count += lines.quads();
-            sorter.push(lines).await?;
-        }
-        sorter.write_to(sink).await?;
-        Ok(count)
+        tokio::task::spawn_blocking(move || compress(out)).await?
     }
 }
 

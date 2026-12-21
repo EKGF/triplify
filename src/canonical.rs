@@ -250,14 +250,13 @@ impl CanonicalSorter {
         anyhow::Error::new(error).context(hint)
     }
 
-    /// Add the lines of one batch, sorting a run when there are enough.
+    /// Add lines, sorting a run when there are enough.
     pub(crate) async fn push(
         &mut self,
-        lines: EncodedLines,
+        lines: &EncodedLines,
     ) -> anyhow::Result<()> {
         let size = self.memory.run_bytes();
-        self.gathering.push(&lines, size);
-        drop(lines);
+        self.gathering.push(lines, size);
         if self.gathering.bytes() >= size {
             self.sort_gathered().await?;
         }
@@ -482,7 +481,7 @@ mod tests {
     ) -> String {
         let mut dataset = Dataset::new();
         for (graph, triples) in batches {
-            let batch = QuadBatch::Triples {
+            let batch = QuadBatch {
                 graph:   Arc::clone(graph),
                 triples: triples.clone(),
             };
@@ -509,16 +508,11 @@ mod tests {
             triples.chunks(4096).map(move |part| (graph, part))
         });
         for (graph, triples) in parts {
-            let batch = encoding
-                .encode(QuadBatch::Triples {
-                    graph:   Arc::clone(graph),
-                    triples: triples.to_vec(),
-                })
-                .unwrap();
-            let QuadBatch::Encoded(lines) = batch else {
-                panic!("not encoded")
-            };
-            sorter.push(lines).await.unwrap();
+            let mut lines = EncodedLines::new(encoding);
+            for t in triples {
+                lines.push(graph.as_ref().as_ref(), t.as_ref()).unwrap();
+            }
+            sorter.push(&lines).await.unwrap();
         }
     }
 
@@ -695,16 +689,12 @@ mod tests {
             predicate: raw::VALUE.into(),
             object:    Literal::new_simple_literal("x".repeat(16 * MIB)).into(),
         };
-        let batch = Encoding::NTriples
-            .encode(QuadBatch::Triples {
-                graph:   node("urn:g".into()),
-                triples: vec![triple],
-            })
+        let mut lines = EncodedLines::new(Encoding::NTriples);
+        let graph = node("urn:g".into());
+        lines
+            .push(graph.as_ref().as_ref(), triple.as_ref())
             .unwrap();
-        let QuadBatch::Encoded(lines) = batch else {
-            panic!("not encoded")
-        };
-        sorter.push(lines).await.unwrap();
+        sorter.push(&lines).await.unwrap();
         let error = sorter.write_to(&mut tokio::io::sink()).await.unwrap_err();
         assert!(
             error.to_string().contains("--canonical-memory"),
