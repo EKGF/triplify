@@ -1148,8 +1148,9 @@ impl ViewEmitter<'_> {
         let column_node = self.column_node(column);
         let literal = cell.literal_in(&mut self.literal);
         let out = &mut *self.out;
+        let node = iri.as_ref();
         let mut emit = |p, o: ObjectRef<'_>| {
-            out.emit(TripleRef::new(iri.as_ref(), p, o));
+            out.emit(TripleRef::new(node, p, o));
         };
         emit(rdf::TYPE, cell.class().into());
         emit(raw::VALUE_OF, (&row_node).into());

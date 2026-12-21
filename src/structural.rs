@@ -6,11 +6,14 @@
 //!
 //! A view of an IRI is proof that it is valid, so writing cannot emit an
 //! invalid one. Parsing is the expensive part and the same few IRIs repeat
-//! (the predicates, a row for each of its cells, a cell for each of its
-//! quads), so [`CheckedIris`] remembers what it parsed.
+//! (predicates, classes and datatypes), so [`CheckedIris`] remembers what it
+//! parsed. The IRIs that triplify mints are recognized by their form.
 
 use {
-    crate::emit::{ObjectRef, TripleRef},
+    crate::{
+        emit::{ObjectRef, TripleRef},
+        iri::Urn,
+    },
     futures::FutureExt as _,
     iri_namespace::PrefixLabel,
     iri_rfc3987::{Iri, IriParseError},
@@ -99,6 +102,9 @@ impl CheckedIris {
         node: NamedNodeRef<'a>,
     ) -> Result<IriView<'a>, TrigError> {
         let text = node.as_str();
+        if Urn::is(text) {
+            return Ok(IriView::new_unchecked(text));
+        }
         let recent = &mut self.recent[Self::slot(text)];
         // The empty string is not an IRI, so an unused entry matches none.
         if !text.is_empty() && recent == text {

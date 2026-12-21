@@ -142,6 +142,16 @@ impl Urn {
         Self(text)
     }
 
+    /// Whether `iri` is one, which makes it a valid IRI.
+    pub(crate) fn is(iri: &str) -> bool {
+        iri.len() == Self::LENGTH &&
+            iri.strip_prefix("urn:uuid:").is_some_and(|uuid| {
+                uuid.bytes().fold(true, |valid, b| {
+                    valid & (b.is_ascii_hexdigit() | (b == b'-'))
+                })
+            })
+    }
+
     pub fn as_str(&self) -> &str {
         std::str::from_utf8(&self.0).expect("a URN is ASCII")
     }
@@ -496,6 +506,18 @@ mod tests {
         );
         let n = view.value_name(r, c);
         assert_ne!(n.member_index(0).iri(), n.member_key("0").iri());
+    }
+
+    #[test]
+    fn a_minted_iri_is_recognized() {
+        let iri = RunIri::new().node().as_str().to_owned();
+        assert!(Urn::is(&iri));
+        let space = iri.replace('-', " ");
+        let long = format!("{iri}0");
+        let other = iri.replace("urn:uuid:", "urn:uuix:");
+        for iri in [&space, &long, &other, "", "urn:uuid:"] {
+            assert!(!Urn::is(iri), "{iri}");
+        }
     }
 
     #[test]
