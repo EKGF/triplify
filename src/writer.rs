@@ -26,6 +26,7 @@ use {
     },
     anyhow::Context,
     async_compression::tokio::write::GzipEncoder,
+    async_fs_io::AsyncFile,
     iri_namespace::PrefixLabel,
     iri_rfc3987::Iri,
     oxrdf::NamedNode,
@@ -368,7 +369,7 @@ impl Output {
             Target::File(p) => {
                 Box::pin(BufWriter::with_capacity(
                     1 << 20,
-                    tokio::fs::File::create(p).await.with_context(|| {
+                    AsyncFile::create(p).await.with_context(|| {
                         format!("cannot create {}", p.display())
                     })?,
                 ))
@@ -411,10 +412,11 @@ impl Output {
             !(self.is_store() && self.checksum.is_trailer()),
             "a checksum trailer needs a file, not an RDF store output"
         );
-        let mut sorter = self
-            .canonical
-            .then(|| CanonicalSorter::new(self.memory))
-            .transpose()?;
+        let mut sorter = if self.canonical {
+            Some(CanonicalSorter::new(self.memory).await?)
+        } else {
+            None
+        };
         let mut upload =
             Upload::start(&self.target, &store, self.content_type()).await?;
         let pipe = upload.as_mut().map(Upload::writer);
@@ -471,10 +473,7 @@ impl Output {
     ) -> anyhow::Result<u64> {
         let spec = self.trailer_spec(trailer);
         if self.gzip && self.encoding().is_some() && sorter.is_none() {
-            return tokio::task::spawn_blocking(move || {
-                self.write_encoded_parallel_gzip(&rx, pipe, spec)
-            })
-            .await?;
+            return self.write_encoded_parallel_gzip(rx, pipe, spec).await;
         }
         let mut sink = Digesting::new(self.sink(pipe).await?, spec.is_some());
         let mut count = if self.gzip {
@@ -541,13 +540,46 @@ impl Output {
         Ok(count)
     }
 
-    /// Gzipped line-based output, compressed on all cores into a single
+    /// Gzipped line-based output on a thread of its own, since the
+    /// compressor writes synchronously.
+    async fn write_encoded_parallel_gzip(
+        &self,
+        rx: flume::Receiver<QuadBatch>,
+        pipe: Option<Sink>,
+        spec: Option<TrailerSpec>,
+    ) -> anyhow::Result<u64> {
+        let pipe: Box<dyn std::io::Write + Send> = match &self.target {
+            Target::File(p) => {
+                let file = AsyncFile::create(p).await.with_context(|| {
+                    format!("cannot create {}", p.display())
+                })?;
+                return file
+                    .with_blocking_io(move |file| {
+                        // The compressor owns what it writes to.
+                        let out = Box::new(file.try_clone()?);
+                        Self::compress_parallel(out, &rx, spec)
+                    })
+                    .await;
+            },
+            Target::Stdout => Box::new(std::io::stdout()),
+            Target::S3(_) | Target::Store(_) => {
+                Box::new(tokio_util::io::SyncIoBridge::new(
+                    pipe.context("upload output without an upload")?,
+                ))
+            },
+        };
+        tokio::task::spawn_blocking(move || {
+            Self::compress_parallel(pipe, &rx, spec)
+        })
+        .await?
+    }
+
+    /// Encoded lines, compressed on all cores into a single
     /// standard gzip member (blocks share their predecessor's dictionary,
     /// like pigz), so every gzip reader can decompress it.
-    fn write_encoded_parallel_gzip(
-        &self,
+    fn compress_parallel(
+        out: Box<dyn std::io::Write + Send>,
         rx: &flume::Receiver<QuadBatch>,
-        pipe: Option<Sink>,
         spec: Option<TrailerSpec>,
     ) -> anyhow::Result<u64> {
         use {
@@ -557,19 +589,6 @@ impl Output {
                 par::compress::{ParCompress, ParCompressBuilder},
             },
             std::io::Write as _,
-        };
-        let out: Box<dyn std::io::Write + Send> = match &self.target {
-            Target::Stdout => Box::new(std::io::stdout()),
-            Target::S3(_) | Target::Store(_) => {
-                Box::new(tokio_util::io::SyncIoBridge::new(
-                    pipe.context("upload output without an upload")?,
-                ))
-            },
-            Target::File(p) => {
-                Box::new(std::fs::File::create(p).with_context(|| {
-                    format!("cannot create {}", p.display())
-                })?)
-            },
         };
         let (out, kept) = SharedDigesting::new(out, spec.is_some());
         let threads =
