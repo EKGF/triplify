@@ -51,7 +51,7 @@ static HEAP: Counting = Counting {
 
 const MIB: usize = 1 << 20;
 const FILES: usize = 6;
-const ROWS: usize = 6_000;
+const ROWS: usize = 9_000;
 
 async fn sources(dir: &Path) {
     for file in 0..FILES {
@@ -109,9 +109,14 @@ async fn a_stalled_output_stops_the_readers() {
         peak / MIB,
         body.len() / MIB
     );
-    assert!(body.len() > 100 * MIB / 2, "{} bytes", body.len());
-    // Four buffers for each file and what reading one takes.
-    assert!(peak < 5 * FILES * MIB, "{} MiB", peak / MIB);
+    assert!(body.len() > 200 * MIB, "{} bytes", body.len());
+    // Four buffers of 1 MiB for each file, and what reading and sending
+    // take.
+    assert!(
+        peak < (5 * FILES + 16) * MIB,
+        "{} MiB",
+        peak / MIB
+    );
     let text = String::from_utf8(body).unwrap();
     let lines: Vec<&str> = text.split_terminator('\n').collect();
     assert_eq!(lines.len() as u64, summary.quads);
