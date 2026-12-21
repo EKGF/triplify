@@ -265,7 +265,7 @@ impl Triplify {
         let (verdict, verdict_rx) = oneshot::channel();
         let cancel = CancellationToken::new();
         let _cancel_on_drop = cancel.clone().drop_guard();
-        let writer = self.output.clone().run(
+        let output = self.output.clone().run(
             rx,
             Arc::clone(&self.store),
             verdict_rx,
@@ -280,7 +280,7 @@ impl Triplify {
         // it on the same thread, and would not run beside it.
         let runtime = Handle::current();
         let mut writer =
-            tokio::task::spawn_blocking(move || runtime.block_on(writer));
+            tokio::task::spawn_blocking(move || runtime.block_on(output));
         let this = Arc::new(self);
         let tasks = TaskTracker::new();
         let pipelines = Pipelines::new(
