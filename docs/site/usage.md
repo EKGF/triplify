@@ -112,6 +112,10 @@ The output file name selects the syntax. Add `.gz` to compress it with gzip.
 Any other extension is an error. Output always streams, except with
 [`--canonical`](#canonical-output), which is sorted first.
 
+Sources are read at the same time, so their statements alternate in the
+output, and two runs can put them in a different order. RDF gives the order no
+meaning. For a fixed order, use `--canonical`. The checksum always comes last.
+
 An `http://` or `https://` output is an RDF store: see
 [Loading into a store](#loading-into-a-store).
 

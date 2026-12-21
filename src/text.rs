@@ -258,3 +258,105 @@ impl TextStream {
         sent.map_err(|_| WriterGone)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        crate::{
+            emit::{CellValue, GraphEmitter, SourceEmitter},
+            iri::{
+                ColumnNumber,
+                ContentDigest,
+                RowNumber,
+                SourceIris,
+                ViewNumber,
+            },
+        },
+        futures::poll,
+        std::cell::Cell,
+    };
+
+    /// Emit rows as a reader does, counting them.
+    async fn read(sender: TextSender, rows: &Cell<u64>) -> anyhow::Result<()> {
+        let iris = SourceIris::new(ContentDigest::new([1; 32]));
+        let out = GraphEmitter::text(iris.graph(), sender);
+        let mut source = SourceEmitter::new(iris, out);
+        let mut view = source.view(ViewNumber(1), None)?;
+        loop {
+            let row = RowNumber(rows.get());
+            let cell = CellValue::Text("x".repeat(100));
+            view.row(row, row.0 + 1, &[(ColumnNumber(1), &cell)])?;
+            view.value(row, ColumnNumber(1), &cell)?;
+            view.flush_if_full().await?;
+            rows.set(row.0 + 1);
+        }
+    }
+
+    /// With nobody writing, a reader stops after two buffers, and every
+    /// buffer the writer is done with lets it fill one more.
+    #[tokio::test]
+    async fn a_reader_waits_for_the_writer() {
+        for syntax in [Syntax::NQuads, Syntax::NTriples, Syntax::TriG] {
+            let (sender, mut texts) = TextSender::new(syntax, 4);
+            let rows = Cell::new(0);
+            let mut reader = Box::pin(read(sender, &rows));
+            assert!(poll!(&mut reader).is_pending());
+            let filled = rows.get();
+            assert!(filled > 0);
+            assert!(poll!(&mut reader).is_pending());
+            assert_eq!(rows.get(), filled, "it does not read on");
+            for _ in 0..5 {
+                let before = rows.get();
+                let text = texts.try_recv().unwrap().unwrap();
+                let size = text.statements().as_bytes().len();
+                assert!((BUFFER_BYTES..BUFFER_BYTES + 4096).contains(&size));
+                assert!(texts.try_recv().is_err(), "one at a time");
+                assert!(poll!(&mut reader).is_pending());
+                assert_eq!(rows.get(), before, "not before it is written");
+                drop(text);
+                assert!(poll!(&mut reader).is_pending());
+                let more = rows.get() - before;
+                assert!(more > 0 && more <= filled, "{more} rows");
+            }
+        }
+    }
+
+    /// A writer that is gone ends a reader that waits for a buffer, whether
+    /// its text was still on the way or being written.
+    #[tokio::test]
+    async fn a_reader_ends_with_the_writer() {
+        for taken in [false, true] {
+            let (sender, mut texts) = TextSender::new(Syntax::NQuads, 4);
+            let rows = Cell::new(0);
+            let mut reader = Box::pin(read(sender, &rows));
+            assert!(poll!(&mut reader).is_pending());
+            let text = taken.then(|| texts.try_recv().unwrap());
+            drop(texts);
+            let error = reader.await.unwrap_err();
+            assert!(error.is::<WriterGone>(), "{error:#}");
+            drop(text);
+        }
+    }
+
+    /// The writer learns why the output cannot be completed; the text before
+    /// it is not sent, and the reader ends.
+    #[tokio::test]
+    async fn an_unwritable_quad_is_for_the_writer() {
+        let (sender, mut texts) = TextSender::new(Syntax::TriG, 1);
+        let bad = oxrdf::NamedNode::new_unchecked("urn:x:a b");
+        let mut out = GraphEmitter::text(bad, sender);
+        let node = oxrdf::NamedNode::new_unchecked("urn:x:s");
+        out.quad(
+            node,
+            crate::vocab::rdf::TYPE,
+            crate::vocab::raw::ROW,
+        );
+        assert!(out.is_full(), "to be sent at once");
+        out.flush().await.unwrap_err();
+        assert!(matches!(
+            texts.recv().await,
+            Some(Err(UnwritableQuad::Trig(TrigError::Iri { .. })))
+        ));
+    }
+}

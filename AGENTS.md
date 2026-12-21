@@ -13,14 +13,20 @@ file, and the predicates `--all-columns` names after the headers, added beside t
 
 `walk` (parallel `ignore` walker) → `source` (one streaming pass for SHA-256 and
 the git blob, plus `git` origin) → `reader::{csv, spreadsheet}` → `reader::TableBuilder`
-→ `emit` (the only place that knows the raw ontology) → bounded channel of
-quad batches → `writer` (a single task: N-Quads, N-Triples or TriG, optional gzip,
-optional RDFC-1.0).
+→ `emit` (the only place that knows the raw ontology) → `text` (encodes every
+statement as it is emitted, into a small buffer) → `writer` (a single task:
+N-Quads, N-Triples or TriG, optional gzip, optional RDFC-1.0).
+
+Every source is one pipeline up to the writer. It has two buffers of fixed
+size and waits while the writer holds both; `--concurrency` bounds the number
+of pipelines. A buffer holds whole statements only. Do not add queues, worker
+pools or reordering between a reader and the writer. Only `gzip` compresses
+in pieces on several threads, and only `canonical` sorts on its own.
 
 A new input format is a new `SourceKind` variant plus a reader that feeds a
 `TableBuilder`.
 
-Emitting only takes memory. After every row a reader calls
+Emitting never waits. After every row a reader calls
 `ViewEmitter::flush_if_full`, which waits for the writer and for the view's
 temporary files (`src/spill.rs`).
 
@@ -64,7 +70,7 @@ cargo test --tests
 ```
 
 Performance: run `scripts/bench.sh 0.1` before and after changes to the
-emit, encode or writer path. Output must stay byte-identical: compare the
+emit, text or writer path. Output must stay byte-identical: compare the
 sorted N-Quads of the old and new builds, excluding the run graph.
 
 S3: `tests/s3.rs` runs against any S3 API when `TRIPLIFY_TEST_S3=1`:

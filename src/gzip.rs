@@ -101,3 +101,63 @@ impl GzipPieces {
         Ok(Some(Compressed { out, digest }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use {
+        super::*,
+        std::sync::{Arc, Mutex},
+    };
+
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+
+    /// Compress `text`, finishing it or stopping halfway.
+    async fn compress(text: &[u8], finish: bool) -> (Vec<u8>, bool) {
+        let out = Shared::default();
+        let (mut gzip, pieces) = GzipPieces::new();
+        let sink = Box::new(out.clone());
+        let compressor =
+            tokio::task::spawn_blocking(move || pieces.compress(sink, true));
+        gzip.sink().write_all(text).await.unwrap();
+        if finish {
+            gzip.finish().await.unwrap();
+        } else {
+            drop(gzip);
+        }
+        let complete = compressor.await.unwrap().unwrap().is_some();
+        let bytes = out.0.lock().unwrap().clone();
+        (bytes, complete)
+    }
+
+    #[tokio::test]
+    async fn the_pieces_are_one_member() {
+        let text: Vec<u8> = (0..300_000)
+            .flat_map(|i: u32| format!("line {i}\n").into_bytes())
+            .collect();
+        let (bytes, complete) = compress(&text, true).await;
+        assert!(complete);
+        // Decodes one member only.
+        let mut member = flate2::bufread::GzDecoder::new(&bytes[..]);
+        let mut read = Vec::new();
+        member.read_to_end(&mut read).unwrap();
+        assert!(read == text);
+        assert!(member.into_inner().is_empty(), "nothing after it");
+    }
+
+    /// What a failed or cancelled writer leaves is not taken for complete,
+    /// so it gets no trailer.
+    #[tokio::test]
+    async fn text_that_ends_early_is_not_complete() {
+        assert!(!compress(b"half a li", false).await.1);
+    }
+}
