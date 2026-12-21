@@ -118,10 +118,17 @@ impl Upload {
         }
     }
 
-    async fn commit(self) -> anyhow::Result<()> {
+    /// Publish the output. A store's request is cancelled, and its
+    /// connection dropped, if `cancel` fires while it waits for the store.
+    async fn commit(self, cancel: &CancellationToken) -> anyhow::Result<()> {
         match self {
             Self::S3(u) => u.commit().await,
-            Self::Store(u) => u.commit().await,
+            Self::Store(u) => {
+                cancel
+                    .run_until_cancelled(u.commit())
+                    .await
+                    .unwrap_or_else(|| Err(Cancelled.into()))
+            },
         }
     }
 
@@ -386,7 +393,7 @@ impl Output {
         match (upload, result) {
             (Some(upload), Ok(count)) => {
                 if verdict.await.unwrap_or(false) {
-                    upload.commit().await?;
+                    upload.commit(&cancel).await?;
                 } else {
                     upload.abort().await;
                     tracing::warn!(
