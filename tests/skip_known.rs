@@ -3,6 +3,8 @@
 
 #![cfg(feature = "standalone")]
 
+mod support;
+
 use {
     oxrdf::Dataset,
     oxrdfio::{RdfFormat, RdfParser},
@@ -44,8 +46,8 @@ async fn run(
     .await
 }
 
-fn graphs(out: &Path) -> usize {
-    let bytes = std::fs::read(out).unwrap();
+async fn graphs(out: &Path) -> usize {
+    let bytes = support::read(out).await;
     let ds: Dataset = RdfParser::from_format(RdfFormat::NQuads)
         .for_slice(&bytes)
         .map(Result::unwrap)
@@ -75,10 +77,10 @@ async fn manifest(path: &Path) -> DigestManifest {
 async fn second_run_skips_known_and_captures_only_changes() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
-    std::fs::create_dir(&data).unwrap();
-    std::fs::write(data.join("a.csv"), "x\n1\n").unwrap();
-    std::fs::write(data.join("b.csv"), "y\n2\n").unwrap();
-    std::fs::write(data.join("c.csv"), "z\n3\n").unwrap();
+    async_fs_io::create_dir(&data).await.unwrap();
+    support::write(data.join("a.csv"), "x\n1\n").await;
+    support::write(data.join("b.csv"), "y\n2\n").await;
+    support::write(data.join("c.csv"), "z\n3\n").await;
     let m = tmp.path().join("known.txt");
     let out = tmp.path().join("out.nq");
 
@@ -95,16 +97,16 @@ async fn second_run_skips_known_and_captures_only_changes() {
         (0, 3, 0)
     );
     // Only the run's own provenance graph.
-    assert_eq!(graphs(&out), 1);
+    assert_eq!(graphs(&out).await, 1);
     assert_eq!(manifest(&m).await.len(), 3);
 
-    std::fs::write(data.join("b.csv"), "y\n22\n").unwrap();
+    support::write(data.join("b.csv"), "y\n22\n").await;
     let third = run(&data, &out, Some(&m), &m).await.unwrap();
     assert_eq!(
         (third.sources, third.known, third.failed),
         (1, 2, 0)
     );
-    assert_eq!(graphs(&out), 2);
+    assert_eq!(graphs(&out).await, 2);
     let after = manifest(&m).await;
     assert_eq!(after.len(), 4);
     assert!(after.contains(&sha256(b"y\n22\n")));
@@ -114,9 +116,9 @@ async fn second_run_skips_known_and_captures_only_changes() {
 async fn failed_run_records_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
-    std::fs::create_dir(&data).unwrap();
-    std::fs::write(data.join("good.csv"), "x\n1\n").unwrap();
-    std::fs::write(data.join("bad.xlsx"), b"not a workbook").unwrap();
+    async_fs_io::create_dir(&data).await.unwrap();
+    support::write(data.join("good.csv"), "x\n1\n").await;
+    support::write(data.join("bad.xlsx"), b"not a workbook").await;
     let m = tmp.path().join("known.txt");
     let out = tmp.path().join("out.nq");
 
@@ -128,7 +130,9 @@ async fn failed_run_records_nothing() {
     );
 
     // Once the bad source is gone, the run records only what succeeded.
-    std::fs::remove_file(data.join("bad.xlsx")).unwrap();
+    async_fs_io::remove_file(data.join("bad.xlsx"))
+        .await
+        .unwrap();
     let s = run(&data, &out, None, &m).await.unwrap();
     assert_eq!((s.sources, s.failed), (1, 0));
     let recorded = manifest(&m).await;
@@ -141,7 +145,7 @@ async fn failed_run_records_nothing() {
 async fn malformed_manifest_fails_with_line_number() {
     let tmp = tempfile::tempdir().unwrap();
     let m = tmp.path().join("known.txt");
-    std::fs::write(&m, "# ok\n\nnope\n").unwrap();
+    support::write(&m, "# ok\n\nnope\n").await;
     let e = DigestManifest::load(&Location::Local(m), &S3Store::default())
         .await
         .unwrap_err();

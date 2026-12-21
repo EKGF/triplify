@@ -14,22 +14,24 @@ use {
         RecordBatchReader,
         ffi_stream::{FFI_ArrowArrayStream, RecordBatchStreamReader},
     },
+    async_fs_io::{BlockingFs, with_blocking_fs},
     orc_rust::{ArrowReaderBuilder, reader::ChunkReader},
 };
 
+/// Read the file `open` gives, on a thread of its own.
 pub async fn read<T: ChunkReader + Send + 'static>(
-    input: T,
+    open: impl FnOnce(&BlockingFs) -> anyhow::Result<T> + Send + 'static,
     emitter: SourceEmitter,
 ) -> anyhow::Result<SourceEmitter> {
-    tokio::task::spawn_blocking(move || {
-        let reader = ArrowReaderBuilder::try_new(input)?
+    with_blocking_fs(move |fs| {
+        let reader = ArrowReaderBuilder::try_new(open(fs)?)?
             .with_batch_size(BATCH_ROWS)
             .build();
         let reader = bridge(reader)?;
         let schema = reader.schema();
         RecordBatches::new(schema, reader.map(|b| Ok(b?))).emit_into(emitter)
     })
-    .await?
+    .await
 }
 
 /// orc-rust decodes into its own Arrow major version; its batches cross

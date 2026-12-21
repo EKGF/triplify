@@ -9,6 +9,7 @@ use {
         s3::{S3Store, S3Url},
         source::SourceKind,
     },
+    async_fs_io::{BlockingFs, FsError, with_blocking_fs},
     std::{
         path::PathBuf,
         sync::{
@@ -208,12 +209,35 @@ impl Walker {
             });
         }
         if !self.roots.is_empty() {
-            tokio::task::spawn_blocking(move || self.walk(&tx, &failed));
+            tokio::spawn(async move {
+                // Keeps the channel open until a failure is counted.
+                let open = tx.clone();
+                let counter = Arc::clone(&failed);
+                let walked = with_blocking_fs(move |fs| {
+                    self.walk(fs, &tx, &failed);
+                    Ok::<_, FsError>(())
+                })
+                .await;
+                if let Err(e) = walked {
+                    error!("cannot list the sources: {e}");
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+                drop(open);
+            });
         }
         rx
     }
 
-    fn walk(self, tx: &mpsc::Sender<Candidate>, failed: &AtomicU64) {
+    /// List the local roots. The `ignore` crate lists directories and reads
+    /// ignore files itself, on its own threads; they end before this returns,
+    /// so the whole walk stays inside one native filesystem job. What this
+    /// crate reads while walking goes through `fs`.
+    fn walk(
+        self,
+        fs: &BlockingFs,
+        tx: &mpsc::Sender<Candidate>,
+        failed: &AtomicU64,
+    ) {
         let Some((first, rest)) = self.roots.split_first() else {
             return
         };
@@ -245,7 +269,10 @@ impl Walker {
                     },
                 };
                 if entry.file_type().is_some_and(|t| t.is_dir()) {
-                    return match DatasetCandidate::detect_local(entry.path()) {
+                    return match DatasetCandidate::detect_local(
+                        fs,
+                        entry.path(),
+                    ) {
                         Ok(None) => Continue,
                         Ok(Some(d)) => {
                             if tx.blocking_send(Candidate::Dataset(d)).is_err()
@@ -289,7 +316,7 @@ impl Walker {
                 };
                 // A `.sql` file is a source only when it is a SQL dump.
                 if kind == SourceKind::Sql {
-                    let Some(dialect) = SqlDialect::of_file(&path) else {
+                    let Some(dialect) = SqlDialect::of_file(fs, &path) else {
                         debug!("{}: not a SQL dump, skipped", path.display());
                         return Continue;
                     };

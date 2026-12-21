@@ -28,6 +28,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      - name: Check that all file I/O goes through async-fs-io
+        if: runner.os == 'Linux'
+        run: ./.scripts/lint-fs-io.sh --allow-path src/writer.rs --allow-path src/canonical.rs
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check

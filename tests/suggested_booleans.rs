@@ -1,5 +1,7 @@
 //! Boolean columns get suggested values beside their captured text.
 
+mod support;
+
 use {
     oxrdf::{Dataset, Literal, NamedNode, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -25,7 +27,7 @@ async fn capture(input: &Path) -> Dataset {
     .await
     .unwrap();
     RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap())
+        .for_slice(&support::read(&file).await)
         .collect::<Result<_, _>>()
         .unwrap()
 }
@@ -62,11 +64,11 @@ fn object<'a>(
 #[tokio::test]
 async fn a_y_n_column_gets_suggested_booleans_and_keeps_its_text() {
     let input = tempfile::tempdir().unwrap();
-    std::fs::write(
+    support::write(
         input.path().join("flags.csv"),
         "active,size,mixed\nY,S,yes\nN,M,no\n,L,Y\nY,S,no\n",
     )
-    .unwrap();
+    .await;
     let ds = capture(input.path()).await;
 
     let active = column(&ds, "active");

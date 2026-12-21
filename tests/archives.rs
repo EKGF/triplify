@@ -3,6 +3,8 @@
 
 #![cfg(feature = "standalone")]
 
+mod support;
+
 use {
     oxrdf::{Dataset, NamedNodeRef, NamedOrBlankNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -21,8 +23,9 @@ const ORDERS: &[u8] = b"order,amount\n42,9.5\n";
 
 fn sha256(bytes: &[u8]) -> String { hex::encode(sha2::Sha256::digest(bytes)) }
 
-fn write_zip(path: &Path, members: &[(&str, &[u8])]) {
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+async fn write_zip(path: &Path, members: &[(&str, &[u8])]) {
+    let mut file = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut file);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     for (name, bytes) in members {
@@ -30,11 +33,12 @@ fn write_zip(path: &Path, members: &[(&str, &[u8])]) {
         zip.write_all(bytes).unwrap();
     }
     zip.finish().unwrap();
+    support::write(path, file.into_inner()).await;
 }
 
-fn write_tar_gz(path: &Path, members: &[(&str, &[u8])]) {
+async fn write_tar_gz(path: &Path, members: &[(&str, &[u8])]) {
     let gz = flate2::write::GzEncoder::new(
-        std::fs::File::create(path).unwrap(),
+        Vec::new(),
         flate2::Compression::default(),
     );
     let mut tar = tar::Builder::new(gz);
@@ -45,7 +49,8 @@ fn write_tar_gz(path: &Path, members: &[(&str, &[u8])]) {
         header.set_cksum();
         tar.append_data(&mut header, name, *bytes).unwrap();
     }
-    tar.into_inner().unwrap().finish().unwrap();
+    let file = tar.into_inner().unwrap().finish().unwrap();
+    support::write(path, file).await;
 }
 
 async fn run(dir: &Path, out: &Path) -> triplify::Summary {
@@ -92,16 +97,17 @@ async fn zip_and_tar_gz_members_are_sources() {
         ("data/cities.tsv", CITIES),
         ("notes.txt", b"hello"),
         ("__MACOSX/data/._people.csv", b"junk"),
-    ]);
+    ])
+    .await;
     let tgz_path = input.path().join("orders.tar.gz");
-    write_tar_gz(&tgz_path, &[("./orders.csv", ORDERS)]);
+    write_tar_gz(&tgz_path, &[("./orders.csv", ORDERS)]).await;
 
     let out_dir = tempfile::tempdir().unwrap();
     let out = out_dir.path().join("raw.nq");
     let summary = run(input.path(), &out).await;
     assert_eq!((summary.sources, summary.failed), (3, 0));
 
-    let text = std::fs::read_to_string(&out).unwrap();
+    let text = support::read_to_string(&out).await;
     assert!(
         !text.contains("/triplify-"),
         "temporary path leaked"
@@ -127,7 +133,7 @@ async fn zip_and_tar_gz_members_are_sources() {
         );
     }
 
-    let archive_sha = |p: &Path| sha256(&std::fs::read(p).unwrap());
+    let archive_sha = async |p: &Path| sha256(&support::read(p).await);
     let members = [
         (
             "people.csv",
@@ -175,7 +181,7 @@ async fn zip_and_tar_gz_members_are_sources() {
         let archive: NamedOrBlankNodeRef<'_> = archive.into();
         assert_eq!(
             checksum(&ds, archive),
-            archive_sha(archive_path),
+            archive_sha(archive_path).await,
             "{name}"
         );
         let package = if gz {
@@ -213,8 +219,9 @@ async fn unsafe_member_path_fails_the_archive() {
     write_zip(&input.path().join("evil.zip"), &[
         ("ok.csv", PEOPLE),
         ("../evil.csv", CITIES),
-    ]);
-    std::fs::write(input.path().join("plain.csv"), ORDERS).unwrap();
+    ])
+    .await;
+    support::write(input.path().join("plain.csv"), ORDERS).await;
     let out_dir = tempfile::tempdir().unwrap();
     let summary = run(input.path(), &out_dir.path().join("raw.nq")).await;
     assert_eq!((summary.sources, summary.failed), (1, 1));
@@ -223,8 +230,8 @@ async fn unsafe_member_path_fails_the_archive() {
 #[tokio::test]
 async fn corrupt_archive_fails() {
     let input = tempfile::tempdir().unwrap();
-    std::fs::write(input.path().join("broken.zip"), b"not a zip").unwrap();
-    std::fs::write(input.path().join("broken.tgz"), b"not gzip").unwrap();
+    support::write(input.path().join("broken.zip"), b"not a zip").await;
+    support::write(input.path().join("broken.tgz"), b"not gzip").await;
     let out_dir = tempfile::tempdir().unwrap();
     let summary = run(input.path(), &out_dir.path().join("raw.nq")).await;
     assert_eq!((summary.sources, summary.failed), (0, 2));

@@ -3,6 +3,8 @@
 
 #![cfg(feature = "standalone")]
 
+mod support;
+
 use {
     arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray},
     oxrdf::{
@@ -57,7 +59,7 @@ fn workbook(path: &Path) {
     wb.save(path).unwrap();
 }
 
-fn parquet_file(path: &Path) {
+async fn parquet_file(path: &Path) {
     let columns: Vec<(&str, ArrayRef)> = vec![
         ("id", Arc::new(Int64Array::from(vec![1, 2, 3]))),
         (
@@ -70,60 +72,65 @@ fn parquet_file(path: &Path) {
         ),
     ];
     let batch = RecordBatch::try_from_iter(columns).unwrap();
-    let file = std::fs::File::create(path).unwrap();
+    let mut file = Vec::new();
     let mut writer =
-        parquet::arrow::ArrowWriter::try_new(file, batch.schema(), None)
+        parquet::arrow::ArrowWriter::try_new(&mut file, batch.schema(), None)
             .unwrap();
     writer.write(&batch).unwrap();
     writer.close().unwrap();
+    support::write(path, file).await;
 }
 
 /// One source of every format.
-fn sources(dir: &Path) {
-    let write = |name: &str, data: &[u8]| {
-        std::fs::write(dir.join(name), data).unwrap();
+async fn sources(dir: &Path) {
+    let write = async |name: &str, data: &[u8]| {
+        support::write(dir.join(name), data).await;
     };
-    let fixture = |name: &str| {
-        std::fs::read(Path::new("tests/fixtures").join(name)).unwrap()
+    let fixture = async |name: &str| {
+        support::read(Path::new("tests/fixtures").join(name)).await
     };
-    write("people.csv", CSV.as_bytes());
-    write("cities.tsv", b"city\tcountry\nUtrecht\tNL\n");
-    write("zipped.csv.gz", &gzip(b"id,name\n1,Acme\n"));
+    write("people.csv", CSV.as_bytes()).await;
+    write("cities.tsv", b"city\tcountry\nUtrecht\tNL\n").await;
+    write("zipped.csv.gz", &gzip(b"id,name\n1,Acme\n")).await;
     write(
         "events.json",
         br#"[{"a": 1, "b": [1, 2.5, "x"], "c": {"d": null, "e": true}}]"#,
-    );
+    )
+    .await;
     write(
         "events.jsonl",
         b"{\"a\": \"\\u0000\\n\"}\n{\"a\": -0.0}\n",
-    );
+    )
+    .await;
     write(
         "orders.xml",
         b"<orders><order id=\"1\"><item sku=\"x\">a &amp; b</item></order>\
           <order id=\"2\"/></orders>",
-    );
-    write("orders.avro", &fixture("arrow/orders.avro"));
-    write("orders.orc", &fixture("arrow/orders.orc"));
-    write("pg.sql", &fixture("pg_dump/db.sql"));
+    )
+    .await;
+    write("orders.avro", &fixture("arrow/orders.avro").await).await;
+    write("orders.orc", &fixture("arrow/orders.orc").await).await;
+    write("pg.sql", &fixture("pg_dump/db.sql").await).await;
     for tool in ["mysql", "mariadb", "complete_insert"] {
         let dumps = Path::new("tests/fixtures/mysql_dump").join(tool);
-        for entry in std::fs::read_dir(dumps).unwrap() {
-            let path = entry.unwrap().path();
+        for path in support::entries(dumps).await {
             let name = path.file_name().unwrap().to_str().unwrap();
             write(
                 &format!("{tool}-{name}"),
-                &std::fs::read(&path).unwrap(),
-            );
+                &support::read(&path).await,
+            )
+            .await;
         }
     }
     workbook(&dir.join("calc.xlsx"));
-    parquet_file(&dir.join("table.parquet"));
-    let file = std::fs::File::create(dir.join("members.zip")).unwrap();
-    let mut zip = zip::ZipWriter::new(file);
+    parquet_file(&dir.join("table.parquet")).await;
+    let mut file = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut file);
     zip.start_file("in.csv", zip::write::SimpleFileOptions::default())
         .unwrap();
     zip.write_all(b"k,v\nkey,value\n").unwrap();
     zip.finish().unwrap();
+    support::write(dir.join("members.zip"), file.into_inner()).await;
 }
 
 /// The classes of the sources [`sources`] writes.
@@ -191,7 +198,7 @@ fn gunzip(bytes: &[u8]) -> String {
 #[tokio::test]
 async fn equals_oxrdf_for_every_format_and_syntax() {
     let input = tempfile::tempdir().unwrap();
-    sources(input.path());
+    sources(input.path()).await;
     let out = tempfile::tempdir().unwrap();
     for (name, format) in [
         ("raw.nq", RdfFormat::NQuads),
@@ -205,7 +212,7 @@ async fn equals_oxrdf_for_every_format_and_syntax() {
             .with_checksum(ChecksumMode::None);
         let summary = capture(input.path(), output).await;
         assert_eq!(summary.failed, 0, "{name}");
-        let bytes = std::fs::read(&file).unwrap();
+        let bytes = support::read(&file).await;
         let text = if name.ends_with(".gz") {
             gunzip(&bytes)
         } else {
@@ -221,7 +228,7 @@ async fn equals_oxrdf_for_every_format_and_syntax() {
 #[tokio::test]
 async fn equals_oxrdf_on_the_streamed_quads() {
     let input = tempfile::tempdir().unwrap();
-    sources(input.path());
+    sources(input.path()).await;
     let out = tempfile::tempdir().unwrap();
     let mut texts = Vec::new();
     for canonical in [true, false] {
@@ -230,7 +237,7 @@ async fn equals_oxrdf_on_the_streamed_quads() {
             .unwrap()
             .with_checksum(ChecksumMode::None);
         capture(input.path(), output).await;
-        let text = std::fs::read_to_string(&file).unwrap();
+        let text = support::read_to_string(&file).await;
         let graph = text
             .lines()
             .find(|l| l.contains("<http://www.w3.org/ns/prov#Activity>"))
@@ -250,7 +257,7 @@ async fn equals_oxrdf_on_the_streamed_quads() {
 #[tokio::test]
 async fn the_checksum_trailer_covers_the_canonical_lines() {
     let input = tempfile::tempdir().unwrap();
-    std::fs::write(input.path().join("people.csv"), CSV).unwrap();
+    support::write(input.path().join("people.csv"), CSV).await;
     let out = tempfile::tempdir().unwrap();
     for name in ["raw.nq", "raw.nt.gz"] {
         let file = out.path().join(name);
@@ -259,7 +266,7 @@ async fn the_checksum_trailer_covers_the_canonical_lines() {
             Output::file(file.clone(), true).unwrap(),
         )
         .await;
-        let bytes = std::fs::read(&file).unwrap();
+        let bytes = support::read(&file).await;
         let gzipped = name.ends_with(".gz");
         let text = if gzipped {
             gunzip(&bytes)
@@ -294,7 +301,7 @@ async fn the_checksum_trailer_covers_the_canonical_lines() {
 #[tokio::test]
 async fn a_stopped_run_returns_its_reason() {
     let input = tempfile::tempdir().unwrap();
-    std::fs::write(input.path().join("people.csv"), CSV).unwrap();
+    support::write(input.path().join("people.csv"), CSV).await;
     let out = tempfile::tempdir().unwrap();
     let output = Output::file(out.path().join("raw.nq"), true).unwrap();
     let error = Triplify::new(vec![input.path().to_owned()], output)
@@ -306,8 +313,8 @@ async fn a_stopped_run_returns_its_reason() {
 
 /// Interrupting the command while it sorts on disk leaves nothing there.
 #[cfg(unix)]
-#[test]
-fn a_signal_removes_the_spilled_runs() {
+#[tokio::test]
+async fn a_signal_removes_the_spilled_runs() {
     use std::{fmt::Write as _, process::Command, time::Duration};
     let dir = tempfile::tempdir().unwrap();
     let mut csv = String::from("a,b,c,d\n");
@@ -315,21 +322,19 @@ fn a_signal_removes_the_spilled_runs() {
         writeln!(csv, "{r},{},{},same", r * 7, r % 13).unwrap();
     }
     let input = dir.path().join("big.csv");
-    std::fs::write(&input, csv).unwrap();
+    support::write(&input, csv).await;
     for (signal, code) in [("-INT", 130), ("-TERM", 143)] {
         let scratch = tempfile::tempdir().unwrap();
-        let entries = || std::fs::read_dir(scratch.path()).unwrap();
         // A run is a file in the sort's directory in the sorter's directory.
-        let spilled = || {
-            entries()
-                .flatten()
-                .filter_map(|e| std::fs::read_dir(e.path()).ok())
-                .flatten()
-                .flatten()
-                .filter_map(|e| std::fs::read_dir(e.path()).ok())
-                .flatten()
-                .next()
-                .is_some()
+        let spilled = async || {
+            for sorter in support::entries(scratch.path()).await {
+                for sort in support::entries(sorter).await {
+                    if !support::entries(sort).await.is_empty() {
+                        return true;
+                    }
+                }
+            }
+            false
         };
         let mut run = Command::new(env!("CARGO_BIN_EXE_triplify"))
             .args(["--canonical", "--canonical-memory", "16", "-o"])
@@ -338,12 +343,12 @@ fn a_signal_removes_the_spilled_runs() {
             .env("TMPDIR", scratch.path())
             .spawn()
             .unwrap();
-        while !spilled() {
+        while !spilled().await {
             assert!(
                 run.try_wait().unwrap().is_none(),
                 "ended before a spill"
             );
-            std::thread::sleep(Duration::from_millis(5));
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let pid = run.id().to_string();
         assert!(
@@ -354,6 +359,7 @@ fn a_signal_removes_the_spilled_runs() {
                 .success()
         );
         assert_eq!(run.wait().unwrap().code(), Some(code), "{signal}");
-        assert_eq!(entries().count(), 0, "{signal} left files behind");
+        let left = support::entries(scratch.path()).await;
+        assert!(left.is_empty(), "{signal} left {left:?} behind");
     }
 }

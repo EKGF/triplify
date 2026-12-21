@@ -9,10 +9,12 @@ use {
     super::{
         PartInput,
         arrow::{BATCH_ROWS, Batches, PartBatches, emit_parts},
+        native::FileRanges,
         ranged::S3Ranges,
     },
     crate::{emit::SourceEmitter, s3::S3Store, source::Origin},
     anyhow::Context,
+    async_fs_io::{BlockingFs, with_blocking_fs},
     parquet::{
         arrow::arrow_reader::ParquetRecordBatchReaderBuilder,
         file::reader::ChunkReader,
@@ -26,18 +28,22 @@ pub async fn read(
     store: Arc<S3Store>,
     emitter: SourceEmitter,
 ) -> anyhow::Result<SourceEmitter> {
-    tokio::task::spawn_blocking(move || {
-        let batches = parts.iter().map(|part| open(part, &store));
+    with_blocking_fs(move |fs| {
+        let batches = parts.iter().map(|part| open(fs, part, &store));
         emit_parts(batches, emitter)
     })
-    .await?
+    .await
 }
 
 /// One part's schema and record batches.
-fn open(part: &PartInput, store: &Arc<S3Store>) -> anyhow::Result<PartBatches> {
+fn open(
+    fs: &BlockingFs,
+    part: &PartInput,
+    store: &Arc<S3Store>,
+) -> anyhow::Result<PartBatches> {
     match part.source().origin() {
         Origin::Local { path, .. } | Origin::Member { path, .. } => {
-            let file = std::fs::File::open(path)
+            let file = FileRanges::open(fs, path)
                 .with_context(|| format!("cannot open {}", path.display()))?;
             batches(file, part)
         },

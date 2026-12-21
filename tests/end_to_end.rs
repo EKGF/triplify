@@ -2,6 +2,8 @@
 
 #![cfg(feature = "standalone")]
 
+mod support;
+
 use {
     oxrdf::{Dataset, NamedNodeRef, QuadRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -14,12 +16,12 @@ use {
     },
 };
 
-fn fixtures(dir: &Path) {
-    std::fs::write(
+async fn fixtures(dir: &Path) {
+    support::write(
         dir.join("people.csv"),
         "\u{feff}id,name,code\n1,Alice,00123\n2,,7,extra\n",
     )
-    .unwrap();
+    .await;
     let mut wb = rust_xlsxwriter::Workbook::new();
     let ws = wb.add_worksheet().set_name("Orders").unwrap();
     ws.write_string(0, 0, "order").unwrap();
@@ -41,8 +43,8 @@ fn fixtures(dir: &Path) {
     }
     wb.save(dir.join("orders.xlsx")).unwrap();
     // Excel lock file and an unsupported file are ignored.
-    std::fs::write(dir.join("~$orders.xlsx"), b"junk").unwrap();
-    std::fs::write(dir.join("notes.txt"), b"hello").unwrap();
+    support::write(dir.join("~$orders.xlsx"), b"junk").await;
+    support::write(dir.join("notes.txt"), b"hello").await;
 }
 
 async fn run(dir: &Path, out: &Path, canonical: bool) -> triplify::Summary {
@@ -71,14 +73,14 @@ fn count(ds: &Dataset, p: NamedNodeRef<'_>, o: NamedNodeRef<'_>) -> usize {
 #[tokio::test]
 async fn csv_and_xlsx_to_gzipped_nquads() {
     let input = tempfile::tempdir().unwrap();
-    fixtures(input.path());
+    fixtures(input.path()).await;
     let out_dir = tempfile::tempdir().unwrap();
     let out = out_dir.path().join("raw.nq.gz");
     let summary = run(input.path(), &out, false).await;
     assert_eq!((summary.sources, summary.failed), (2, 0));
 
     let mut nq = Vec::new();
-    flate2::read::MultiGzDecoder::new(std::fs::File::open(&out).unwrap())
+    flate2::read::MultiGzDecoder::new(&support::read(&out).await[..])
         .read_to_end(&mut nq)
         .unwrap();
     let ds = load(&nq, RdfFormat::NQuads);
@@ -144,7 +146,7 @@ async fn csv_and_xlsx_to_gzipped_nquads() {
 #[tokio::test]
 async fn canonical_ntriples_is_sorted_and_deterministic() {
     let input = tempfile::tempdir().unwrap();
-    fixtures(input.path());
+    fixtures(input.path()).await;
     let out_dir = tempfile::tempdir().unwrap();
     let a = out_dir.path().join("a.nt");
     let b = out_dir.path().join("b.nt");
@@ -153,8 +155,8 @@ async fn canonical_ntriples_is_sorted_and_deterministic() {
     // Everything except the run (a UUIDv7 event), its output file and the
     // output's checksum must be identical. The checksum trailer follows
     // the canonical data, so it is not part of the sorted lines.
-    let strip_run = |p: &Path| -> Vec<String> {
-        let text = std::fs::read_to_string(p).unwrap();
+    let strip_run = async |p: &Path| -> Vec<String> {
+        let text = support::read_to_string(p).await;
         let subject_of = |suffix: &str| {
             text.lines()
                 .find(|l| l.ends_with(suffix))
@@ -194,7 +196,7 @@ async fn canonical_ntriples_is_sorted_and_deterministic() {
             .map(str::to_owned)
             .collect()
     };
-    let (la, lb) = (strip_run(&a), strip_run(&b));
+    let (la, lb) = (strip_run(&a).await, strip_run(&b).await);
     assert!(!la.is_empty());
     assert!(
         la.windows(2).all(|w| w[0] < w[1]),
@@ -211,7 +213,7 @@ async fn profile_states_inferred_datatypes_on_columns() {
         csv.push_str(&format!("2026-03-{d:02},{d}.5,00{d}\n"));
     }
     csv.push_str("unknown,,X\n");
-    std::fs::write(input.path().join("ledger.csv"), csv).unwrap();
+    support::write(input.path().join("ledger.csv"), csv).await;
     let out_dir = tempfile::tempdir().unwrap();
     let out = out_dir.path().join("p.nq");
     Triplify::new(
@@ -222,7 +224,7 @@ async fn profile_states_inferred_datatypes_on_columns() {
     .run()
     .await
     .unwrap();
-    let ds = load(&std::fs::read(&out).unwrap(), RdfFormat::NQuads);
+    let ds = load(&support::read(&out).await, RdfFormat::NQuads);
     // `when`: 20 of 21 are dates (95.2%); `amount`: 20 decimals; `code`:
     // leading zeros are identifiers, so no datatype.
     assert_eq!(count(&ds, raw::INFERRED_DATATYPE, xsd::DATE), 1);
@@ -264,7 +266,7 @@ async fn profile_states_inferred_datatypes_on_columns() {
 async fn no_header_makes_the_first_row_data() {
     use triplify::emit::Header;
     let input = tempfile::tempdir().unwrap();
-    std::fs::write(input.path().join("plain.csv"), "1,Alice\n2,Bob\n").unwrap();
+    support::write(input.path().join("plain.csv"), "1,Alice\n2,Bob\n").await;
     let mut wb = rust_xlsxwriter::Workbook::new();
     let ws = wb.add_worksheet();
     ws.write_number(0, 0, 10).unwrap();
@@ -284,7 +286,7 @@ async fn no_header_makes_the_first_row_data() {
             .run()
             .await
             .unwrap();
-            load(&std::fs::read(&out).unwrap(), RdfFormat::NQuads)
+            load(&support::read(&out).await, RdfFormat::NQuads)
         }
     };
     let absent = run(Header::Absent).await;
@@ -348,11 +350,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[tokio::test]
 async fn gzip_trailer_member_checksums_the_data_member() {
     let input = tempfile::tempdir().unwrap();
-    fixtures(input.path());
+    fixtures(input.path()).await;
     let out_dir = tempfile::tempdir().unwrap();
     let out = out_dir.path().join("raw.nq.gz");
     run(input.path(), &out, false).await;
-    let file = std::fs::read(&out).unwrap();
+    let file = support::read(&out).await;
 
     let mut first = Vec::new();
     flate2::read::GzDecoder::new(&file[..])
@@ -385,11 +387,11 @@ async fn gzip_trailer_member_checksums_the_data_member() {
 #[tokio::test]
 async fn plain_trailer_checksums_the_preceding_lines_and_none_omits_it() {
     let input = tempfile::tempdir().unwrap();
-    fixtures(input.path());
+    fixtures(input.path()).await;
     let out_dir = tempfile::tempdir().unwrap();
     let out = out_dir.path().join("raw.trig");
     run(input.path(), &out, false).await;
-    let file = std::fs::read(&out).unwrap();
+    let file = support::read(&out).await;
     let ds = load(&file, RdfFormat::TriG);
     let (covered, hash) = trailer(&ds);
     assert_eq!(sha256_hex(&file[..covered]), hash);
@@ -409,18 +411,18 @@ async fn plain_trailer_checksums_the_preceding_lines_and_none_omits_it() {
     .run()
     .await
     .unwrap();
-    let ds = load(&std::fs::read(&bare).unwrap(), RdfFormat::NQuads);
+    let ds = load(&support::read(&bare).await, RdfFormat::NQuads);
     assert!(ds.iter().all(|q| q.predicate != raw::CHECKSUM_BYTE_COUNT));
 }
 
 #[tokio::test]
 async fn output_is_a_distribution_of_every_dataset() {
     let input = tempfile::tempdir().unwrap();
-    fixtures(input.path());
+    fixtures(input.path()).await;
     let out_dir = tempfile::tempdir().unwrap();
     let out = out_dir.path().join("raw.nq");
     run(input.path(), &out, false).await;
-    let ds = load(&std::fs::read(&out).unwrap(), RdfFormat::NQuads);
+    let ds = load(&support::read(&out).await, RdfFormat::NQuads);
     let url = url::Url::from_file_path(&out).unwrap().to_string();
     let output = ds
         .iter()
@@ -457,13 +459,13 @@ fn captured(ds: &Dataset) -> std::collections::BTreeSet<String> {
 #[tokio::test]
 async fn trig_holds_the_quads_of_nquads_with_prefixes() {
     let input = tempfile::tempdir().unwrap();
-    fixtures(input.path());
-    std::fs::write(
+    fixtures(input.path()).await;
+    support::write(
         input.path().join("tricky.csv"),
         "name,note\n\"a \"\"b\"\" \\ c\",\"two\nlines\tand \
          \u{7f}\u{85}\u{fffe}é中\"\n",
     )
-    .unwrap();
+    .await;
     let out_dir = tempfile::tempdir().unwrap();
     let nq = out_dir.path().join("raw.nq");
     let trig = out_dir.path().join("raw.trig");
@@ -472,15 +474,15 @@ async fn trig_holds_the_quads_of_nquads_with_prefixes() {
     run(input.path(), &trig, false).await;
     run(input.path(), &zipped, false).await;
 
-    let text = std::fs::read(&trig).unwrap();
+    let text = support::read(&trig).await;
     let expected = captured(&load(
-        &std::fs::read(&nq).unwrap(),
+        &support::read(&nq).await,
         RdfFormat::NQuads,
     ));
     assert!(!expected.is_empty());
     assert_eq!(captured(&load(&text, RdfFormat::TriG)), expected);
     let mut unzipped = Vec::new();
-    flate2::read::MultiGzDecoder::new(std::fs::File::open(&zipped).unwrap())
+    flate2::read::MultiGzDecoder::new(&support::read(&zipped).await[..])
         .read_to_end(&mut unzipped)
         .unwrap();
     assert_eq!(

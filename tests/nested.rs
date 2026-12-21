@@ -1,6 +1,8 @@
 //! Parquet lists, structs and maps are composite values whose members keep
 //! their own types; an empty list is content and a null list a null.
 
+mod support;
+
 use {
     arrow_array::{
         ArrayRef,
@@ -20,7 +22,7 @@ use {
     },
 };
 
-fn write(path: &std::path::Path) {
+async fn write(path: &std::path::Path) {
     // scores: [1, 2], [], null
     let mut scores = ListBuilder::new(Int32Builder::new());
     scores.values().append_value(1);
@@ -58,19 +60,17 @@ fn write(path: &std::path::Path) {
         ("matrix", Arc::new(matrix.finish()) as ArrayRef),
     ])
     .unwrap();
-    let mut writer = ArrowWriter::try_new(
-        std::fs::File::create(path).unwrap(),
-        batch.schema(),
-        None,
-    )
-    .unwrap();
+    let mut file = Vec::new();
+    let mut writer =
+        ArrowWriter::try_new(&mut file, batch.schema(), None).unwrap();
     writer.write(&batch).unwrap();
     writer.close().unwrap();
+    support::write(path, file).await;
 }
 
 async fn capture() -> Dataset {
     let input = tempfile::tempdir().unwrap();
-    write(&input.path().join("nested.parquet"));
+    write(&input.path().join("nested.parquet")).await;
     let out = tempfile::tempdir().unwrap();
     let file = out.path().join("raw.nq");
     Triplify::new(
@@ -83,7 +83,7 @@ async fn capture() -> Dataset {
     .await
     .unwrap();
     RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap())
+        .for_slice(&support::read(&file).await)
         .collect::<Result<_, _>>()
         .unwrap()
 }

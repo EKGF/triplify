@@ -320,16 +320,16 @@ impl Source {
         path: PathBuf,
         kind: SourceKind,
     ) -> anyhow::Result<Self> {
-        let path = tokio::fs::canonicalize(&path)
+        let path = async_fs_io::canonicalize(&path)
             .await
             .with_context(|| format!("cannot resolve {}", path.display()))?;
-        let meta = tokio::fs::metadata(&path).await?;
+        let meta = async_fs_io::metadata(&path).await?;
         let size = meta.len();
         let modified = meta
             .modified()
             .ok()
             .and_then(|t| jiff::Timestamp::try_from(t).ok());
-        let file = tokio::fs::File::open(&path).await?;
+        let file = async_fs_io::AsyncFile::open(&path).await?;
         let (digest, git_blob) = Fingerprint::new(size).read(file).await?;
         let git = GitOrigin::discover(path.clone()).await;
         Ok(Self {

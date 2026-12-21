@@ -1,5 +1,7 @@
 //! A real `pg_dump` (PostgreSQL 17) is one source with a view per table.
 
+mod support;
+
 use {
     oxrdf::{Dataset, Literal, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -30,7 +32,7 @@ async fn capture(input: &Path) -> Dataset {
         "the migration .sql is skipped"
     );
     RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap())
+        .for_slice(&support::read(&file).await)
         .collect::<Result<_, _>>()
         .unwrap()
 }

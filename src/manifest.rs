@@ -13,8 +13,20 @@ use {
         s3::{S3Store, S3Upload},
     },
     anyhow::Context as _,
-    std::{collections::BTreeSet, fmt, io::Write as _, num::NonZeroUsize},
-    tokio::io::AsyncWriteExt as _,
+    async_fs_io::{AsyncFile, FsError, with_blocking_fs},
+    std::{
+        collections::BTreeSet,
+        ffi::OsString,
+        fmt,
+        num::NonZeroUsize,
+        path::PathBuf,
+    },
+    tokio::io::{
+        AsyncBufReadExt as _,
+        AsyncRead,
+        AsyncWriteExt as _,
+        BufReader,
+    },
 };
 
 /// 1-based line number in a manifest.
@@ -45,23 +57,45 @@ pub struct DigestManifest {
 impl DigestManifest {
     /// Parse manifest text.
     pub fn parse(text: &str) -> Result<Self, MalformedLine> {
-        let mut digests = BTreeSet::new();
+        let mut manifest = Self::default();
         for (number, line) in (1..).zip(text.lines()) {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let digest = line.parse().map_err(|source| {
-                MalformedLine {
-                    line: LineNumber(
-                        NonZeroUsize::new(number).expect("starts at 1"),
-                    ),
-                    source,
-                }
-            })?;
-            digests.insert(digest);
+            manifest.add_line(number, line)?;
         }
-        Ok(Self { digests })
+        Ok(manifest)
+    }
+
+    /// Take the digest, if any, on the 1-based line `number`.
+    fn add_line(
+        &mut self,
+        number: usize,
+        line: &str,
+    ) -> Result<(), MalformedLine> {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return Ok(());
+        }
+        let digest = line.parse().map_err(|source| {
+            MalformedLine {
+                line: LineNumber(
+                    NonZeroUsize::new(number).expect("starts at 1"),
+                ),
+                source,
+            }
+        })?;
+        self.digests.insert(digest);
+        Ok(())
+    }
+
+    /// Parse manifest text as it is read, keeping only the digests.
+    async fn read(input: impl AsyncRead + Unpin) -> anyhow::Result<Self> {
+        let mut manifest = Self::default();
+        let mut lines = BufReader::with_capacity(1 << 18, input).lines();
+        let mut number = 0;
+        while let Some(line) = lines.next_line().await? {
+            number += 1;
+            manifest.add_line(number, &line)?;
+        }
+        Ok(manifest)
     }
 
     /// Read and parse a manifest from a local file or an S3 object.
@@ -69,27 +103,20 @@ impl DigestManifest {
         location: &Location,
         store: &S3Store,
     ) -> anyhow::Result<Self> {
-        let bytes = match location {
+        match location {
             Location::Local(path) => {
-                tokio::fs::read(path).await.with_context(|| {
+                let file = AsyncFile::open(path).await.with_context(|| {
                     format!("cannot read manifest {}", path.display())
-                })?
+                })?;
+                Self::read(file).await
             },
             Location::S3(url) => {
                 let meta = store.head(url).await?;
-                store
-                    .get(url, &meta, None)
-                    .await?
-                    .collect()
-                    .await
-                    .with_context(|| format!("cannot read manifest {url}"))?
-                    .into_bytes()
-                    .to_vec()
+                let body = store.get(url, &meta, None).await?;
+                Self::read(body.into_async_read()).await
             },
-        };
-        let text = std::str::from_utf8(&bytes)
-            .with_context(|| format!("manifest {location} is not UTF-8"))?;
-        Self::parse(text).with_context(|| format!("manifest {location}"))
+        }
+        .with_context(|| format!("manifest {location}"))
     }
 
     pub fn contains(&self, digest: &ContentDigest) -> bool {
@@ -130,24 +157,16 @@ impl DigestManifest {
         let text = self.render();
         match location {
             Location::Local(path) => {
-                let path = path.clone();
-                tokio::task::spawn_blocking(move || {
-                    let dir = match path.parent() {
-                        Some(p) if !p.as_os_str().is_empty() => p.to_owned(),
-                        _ => std::path::PathBuf::from("."),
-                    };
-                    let mut tmp = tempfile::NamedTempFile::new_in(&dir)
-                        .with_context(|| {
-                            format!("cannot create a file in {}", dir.display())
-                        })?;
-                    tmp.write_all(text.as_bytes())?;
-                    tmp.as_file().sync_all()?;
-                    tmp.persist(&path).with_context(|| {
+                // Beside the target, so that the rename replaces it at once.
+                let mut temporary =
+                    path.file_name().map(OsString::from).unwrap_or_default();
+                temporary.push(format!(".tmp.{}", uuid::Uuid::now_v7()));
+                let temporary = path.with_file_name(temporary);
+                Self::replace(path.clone(), temporary, text)
+                    .await
+                    .with_context(|| {
                         format!("cannot write manifest {}", path.display())
-                    })?;
-                    anyhow::Ok(())
-                })
-                .await?
+                    })
             },
             Location::S3(url) => {
                 let mut upload =
@@ -170,6 +189,38 @@ impl DigestManifest {
                 upload.commit().await
             },
         }
+    }
+
+    /// Write `text` to `temporary`, sync it and rename it to `path`. One
+    /// native job, so a cancelled run leaves no half-finished replacement.
+    async fn replace(
+        path: PathBuf,
+        temporary: PathBuf,
+        text: String,
+    ) -> Result<(), FsError> {
+        with_blocking_fs(move |fs| {
+            let written = fs
+                .write_new_synced(&temporary, text.as_bytes())
+                .and_then(|()| fs.rename(&temporary, &path));
+            let Err(primary) = written else {
+                return Ok(());
+            };
+            Err(match fs.try_exists(&temporary) {
+                Ok(false) => primary,
+                _ => {
+                    match fs.remove_file(&temporary) {
+                        Ok(()) => primary,
+                        Err(cleanup) => {
+                            FsError::Cleanup {
+                                primary: Box::new(primary),
+                                cleanup: Box::new(cleanup),
+                            }
+                        },
+                    }
+                },
+            })
+        })
+        .await
     }
 }
 
@@ -233,7 +284,7 @@ mod tests {
     async fn save_replaces_a_local_file() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("known.txt");
-        std::fs::write(&path, "garbage").unwrap();
+        async_fs_io::write_bytes(&path, b"garbage").await.unwrap();
         let m = DigestManifest::parse(A).unwrap();
         let loc = Location::Local(path.clone());
         m.save(&loc, &S3Store::default()).await.unwrap();
@@ -241,6 +292,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(back, m);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(entries(dir.path()).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known.txt");
+        // A directory that is not empty cannot be replaced by a file.
+        async_fs_io::ensure_dir(path.join("sub")).await.unwrap();
+        let e = DigestManifest::parse(A)
+            .unwrap()
+            .save(&Location::Local(path), &S3Store::default())
+            .await
+            .unwrap_err();
+        assert!(
+            e.to_string().starts_with("cannot write manifest"),
+            "{e}"
+        );
+        assert_eq!(entries(dir.path()).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_malformed_file_names_the_manifest_and_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known.txt");
+        async_fs_io::write_bytes(&path, b"# c\r\nnope\r\n")
+            .await
+            .unwrap();
+        let e =
+            DigestManifest::load(&Location::Local(path), &S3Store::default())
+                .await
+                .unwrap_err();
+        let e = format!("{e:#}");
+        assert!(
+            e.starts_with("manifest ") && e.contains(": line 2: "),
+            "{e}"
+        );
+    }
+
+    async fn entries(dir: &std::path::Path) -> usize {
+        let mut entries =
+            async_fs_io::DirectoryReader::open(dir).await.unwrap();
+        let mut count = 0;
+        while entries.next().await.unwrap().is_some() {
+            count += 1;
+        }
+        count
     }
 }

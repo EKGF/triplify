@@ -6,6 +6,7 @@ mod avro;
 mod csv;
 mod json;
 mod mysql_dump;
+mod native;
 mod orc;
 mod parquet;
 mod pg_dump;
@@ -24,6 +25,7 @@ use {
         temporal::XsdLexical as _,
     },
     anyhow::Context as _,
+    async_fs_io::{AsyncFile, BlockingFs},
     oxrdf::NamedNode,
     std::{
         collections::{BTreeMap, BTreeSet},
@@ -79,14 +81,14 @@ impl SqlDialect {
     }
 
     /// The dump format of the local file at `path`, if any.
-    pub fn of_file(path: &std::path::Path) -> Option<Self> {
+    pub fn of_file(fs: &BlockingFs, path: &std::path::Path) -> Option<Self> {
         use std::io::Read as _;
         let name = path.file_name()?.to_str()?;
         let mut head = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|f| {
-                f.take(Self::stored_head_bytes(name)).read_to_end(&mut head)
-            })
+        fs.open(path)
+            .ok()?
+            .take(Self::stored_head_bytes(name))
+            .read_to_end(&mut head)
             .ok()?;
         Self::sniff_stored(name, &head)
     }
@@ -188,9 +190,12 @@ async fn read_file(
             SourceKind::Orc,
             Origin::Local { path, .. } | Origin::Member { path, .. },
         ) => {
-            let file = std::fs::File::open(path)
-                .with_context(|| format!("cannot open {}", path.display()))?;
-            orc::read(file, emitter).await
+            let path = path.clone();
+            let open = move |fs: &BlockingFs| {
+                native::FileRanges::open(fs, &path)
+                    .with_context(|| format!("cannot open {}", path.display()))
+            };
+            orc::read(open, emitter).await
         },
         (SourceKind::Orc, Origin::S3 { url, meta }) => {
             let ranges = ranged::S3Ranges::new(
@@ -198,21 +203,26 @@ async fn read_file(
                 url.clone(),
                 (**meta).clone(),
             );
-            orc::read(ranges, emitter).await
+            orc::read(|_| Ok(ranges), emitter).await
         },
         (
             SourceKind::Avro,
             Origin::Local { path, .. } | Origin::Member { path, .. },
         ) => {
-            let file = std::fs::File::open(path)
-                .with_context(|| format!("cannot open {}", path.display()))?;
-            avro::read(std::io::BufReader::new(file), emitter).await
+            let path = path.clone();
+            let open = move |fs: &BlockingFs| {
+                let file = fs.open(&path).with_context(|| {
+                    format!("cannot open {}", path.display())
+                })?;
+                Ok(std::io::BufReader::new(file))
+            };
+            avro::read(open, emitter).await
         },
         (SourceKind::Avro, Origin::S3 { url, meta }) => {
             let body = store.get(url, meta, None).await?.into_async_read();
             let body = Verified::new(body, source.digest());
             let body = tokio_util::io::SyncIoBridge::new(body);
-            avro::read(std::io::BufReader::new(body), emitter).await
+            avro::read(|_| Ok(std::io::BufReader::new(body)), emitter).await
         },
         (SourceKind::Json | SourceKind::JsonLines, _) => {
             let layout = match source.kind() {
@@ -623,9 +633,9 @@ async fn open_stream(
     let raw: Box<dyn AsyncRead + Unpin + Send> =
         match source.origin() {
             Origin::Local { path, .. } | Origin::Member { path, .. } => {
-                Box::new(tokio::fs::File::open(path).await.with_context(
-                    || format!("cannot open {}", path.display()),
-                )?)
+                Box::new(AsyncFile::open(path).await.with_context(|| {
+                    format!("cannot open {}", path.display())
+                })?)
             },
             Origin::S3 { url, meta } => {
                 let body = store.get(url, meta, None).await?.into_async_read();

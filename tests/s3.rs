@@ -12,6 +12,8 @@
 
 #![cfg(feature = "standalone")]
 
+mod support;
+
 use {
     arrow_array::{Int64Array, RecordBatch, StringArray},
     aws_sdk_s3::{
@@ -287,16 +289,16 @@ async fn s3_prefix_to_s3_gzip_with_object_metadata() {
 
     // Content-addressed: the same bytes read locally give the same data.
     let local = tempfile::tempdir().unwrap();
-    std::fs::write(local.path().join("people.csv"), PEOPLE).unwrap();
-    std::fs::write(local.path().join("plain.csv"), PLAIN).unwrap();
-    std::fs::write(
+    support::write(local.path().join("people.csv"), PEOPLE).await;
+    support::write(local.path().join("plain.csv"), PLAIN).await;
+    support::write(
         local.path().join("orders.parquet"),
         parquet_bytes(),
     )
-    .unwrap();
-    std::fs::write(local.path().join("book.xlsx"), xlsx_bytes()).unwrap();
-    std::fs::write(local.path().join("orders.avro"), AVRO).unwrap();
-    std::fs::write(local.path().join("orders.orc"), ORC).unwrap();
+    .await;
+    support::write(local.path().join("book.xlsx"), xlsx_bytes()).await;
+    support::write(local.path().join("orders.avro"), AVRO).await;
+    support::write(local.path().join("orders.orc"), ORC).await;
     let out = local.path().join("local.nq");
     Triplify::new(
         [local.path().to_owned()],
@@ -306,10 +308,7 @@ async fn s3_prefix_to_s3_gzip_with_object_metadata() {
     .run()
     .await
     .unwrap();
-    assert_eq!(
-        data(&load(&std::fs::read(&out).unwrap())),
-        data(&ds)
-    );
+    assert_eq!(data(&load(&support::read(&out).await)), data(&ds));
 }
 
 #[tokio::test]
@@ -377,7 +376,7 @@ async fn sql_objects_are_sources_only_when_their_header_is_a_dump() {
         s3.put_object()
             .bucket(&bucket)
             .key(key)
-            .body(ByteStream::from(std::fs::read(path).unwrap()))
+            .body(ByteStream::from(support::read(path).await))
             .send()
             .await
             .unwrap();
@@ -397,7 +396,7 @@ async fn sql_objects_are_sources_only_when_their_header_is_a_dump() {
         (1, 0),
         "the migration is not a source"
     );
-    let ds = load(&std::fs::read(&file).unwrap());
+    let ds = load(&support::read(&file).await);
     assert!(ds.iter().any(|q| {
         q.predicate == rdf::TYPE && q.object == raw::MYSQL_DUMP_FILE.into()
     }));
@@ -436,7 +435,7 @@ async fn git_metadata_becomes_the_git_origin() {
     .await
     .unwrap();
     assert_eq!((summary.sources, summary.failed), (2, 0));
-    let ds = load(&std::fs::read(&file).unwrap());
+    let ds = load(&support::read(&file).await);
     assert_eq!(strings(&ds, raw::GIT_COMMIT), [COMMIT]);
     assert_eq!(strings(&ds, raw::GIT_PATH), ["data/a.csv"]);
     assert_eq!(strings(&ds, raw::GIT_REPOSITORY), [

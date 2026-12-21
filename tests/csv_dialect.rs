@@ -1,6 +1,8 @@
 //! CSV encodings and delimiters are read from the file and recorded; text
 //! invalid in its encoding fails the source instead of being replaced.
 
+mod support;
+
 use {
     oxrdf::{Dataset, Literal, NamedNodeRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -31,7 +33,7 @@ async fn capture(
     .await
     .unwrap();
     let ds = RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap())
+        .for_slice(&support::read(&file).await)
         .collect::<Result<_, _>>()
         .unwrap();
     (summary, ds)
@@ -54,18 +56,18 @@ fn literals(ds: &Dataset, p: NamedNodeRef<'_>) -> Vec<String> {
 
 /// `naam;stad;prijs` / `Café;Zürich;3,50` in Windows-1252, as Excel writes it
 /// with Dutch or German regional settings.
-fn windows_1252(dir: &Path) {
-    std::fs::write(
+async fn windows_1252(dir: &Path) {
+    support::write(
         dir.join("prijzen.csv"),
         b"naam;stad;prijs\r\nCaf\xE9;Z\xFCrich;3,50\r\n",
     )
-    .unwrap();
+    .await;
 }
 
 #[tokio::test]
 async fn invalid_utf8_fails_the_source_instead_of_being_replaced() {
     let input = tempfile::tempdir().unwrap();
-    windows_1252(input.path());
+    windows_1252(input.path()).await;
     let (summary, ds) = capture(input.path(), CsvOptions::default()).await;
     assert_eq!(
         (summary.sources, summary.failed),
@@ -78,7 +80,7 @@ async fn invalid_utf8_fails_the_source_instead_of_being_replaced() {
 #[tokio::test]
 async fn a_semicolon_windows_1252_file_is_read_with_its_encoding() {
     let input = tempfile::tempdir().unwrap();
-    windows_1252(input.path());
+    windows_1252(input.path()).await;
     let options = CsvOptions {
         encoding:  Some("windows-1252".parse::<TextEncoding>().unwrap()),
         delimiter: None,
@@ -106,7 +108,7 @@ async fn a_utf16_file_with_a_byte_order_mark_needs_no_options() {
     for unit in "id\tnaam\n1\tCafé\n".encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
-    std::fs::write(input.path().join("t.tsv"), bytes).unwrap();
+    support::write(input.path().join("t.tsv"), bytes).await;
     let (summary, ds) = capture(input.path(), CsvOptions::default()).await;
     assert_eq!(summary.failed, 0);
     assert_eq!(literals(&ds, rdfs::LABEL), ["id", "naam"]);

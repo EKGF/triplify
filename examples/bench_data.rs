@@ -11,6 +11,7 @@
 //! - `many/`: 2,000 small CSV files in a git repository.
 
 use {
+    anyhow::Context as _,
     arrow_array::{
         ArrayRef,
         BooleanArray,
@@ -22,13 +23,13 @@ use {
         StringArray,
         TimestampMicrosecondArray,
     },
+    async_fs_io::{BlockingFile, BlockingFs, with_blocking_fs},
     parquet::{
         arrow::ArrowWriter,
         basic::{Compression, ZstdLevel},
         file::properties::WriterProperties,
     },
     std::{
-        fs,
         io::{BufWriter, Write},
         path::Path,
         sync::Arc,
@@ -57,25 +58,42 @@ const WORDS: &[&str] = &[
 
 fn scaled(n: u64, scale: f64) -> u64 { ((n as f64) * scale).max(1.0) as u64 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    let out = args.next().ok_or("usage: bench_data <out-dir> [scale]")?;
+    let out = args.next().context("usage: bench_data <out-dir> [scale]")?;
     let scale: f64 = args.next().map_or(Ok(1.0), |s| s.parse())?;
-    let out = Path::new(&out);
-    fs::create_dir_all(out)?;
-    csv(&out.join("wide.csv"), scaled(5_000_000, scale))?;
+    with_blocking_fs(move |fs| generate(fs, Path::new(&out), scale)).await
+}
+
+fn generate(fs: &BlockingFs, out: &Path, scale: f64) -> anyhow::Result<()> {
+    fs.ensure_dir(out)?;
+    csv(
+        fs,
+        &out.join("wide.csv"),
+        scaled(5_000_000, scale),
+    )?;
     xlsx(&out.join("book.xlsx"), scaled(1_000_000, scale))?;
     parquet(
+        fs,
         &out.join("table.parquet"),
         scaled(10_000_000, scale),
     )?;
-    many(&out.join("many"), scaled(2_000, scale))?;
+    many(fs, &out.join("many"), scaled(2_000, scale))?;
     Ok(())
 }
 
-fn csv(path: &Path, rows: u64) -> std::io::Result<()> {
+/// Create the file at `path`, replacing one an earlier run left.
+fn create(fs: &BlockingFs, path: &Path) -> anyhow::Result<BlockingFile> {
+    if fs.try_exists(path)? {
+        fs.remove_file(path)?;
+    }
+    Ok(fs.create_new(path)?)
+}
+
+fn csv(fs: &BlockingFs, path: &Path, rows: u64) -> anyhow::Result<()> {
     let mut rng = Rng(1);
-    let mut w = BufWriter::with_capacity(1 << 20, fs::File::create(path)?);
+    let mut w = BufWriter::with_capacity(1 << 20, create(fs, path)?);
     writeln!(
         w,
         "id,code,name,city,amount,qty,ratio,day,at,active"
@@ -106,10 +124,11 @@ fn csv(path: &Path, rows: u64) -> std::io::Result<()> {
             rng.below(2) == 0,
         )?;
     }
-    w.flush()
+    w.flush()?;
+    Ok(())
 }
 
-fn xlsx(path: &Path, rows: u64) -> Result<(), Box<dyn std::error::Error>> {
+fn xlsx(path: &Path, rows: u64) -> anyhow::Result<()> {
     let mut rng = Rng(2);
     let mut wb = rust_xlsxwriter::Workbook::new();
     let ws = wb.add_worksheet_with_constant_memory()?;
@@ -146,13 +165,13 @@ fn xlsx(path: &Path, rows: u64) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn parquet(path: &Path, rows: u64) -> Result<(), Box<dyn std::error::Error>> {
+fn parquet(fs: &BlockingFs, path: &Path, rows: u64) -> anyhow::Result<()> {
     const BATCH: u64 = 100_000;
     let mut rng = Rng(3);
     let props = WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::try_new(3)?))
         .build();
-    let mut writer: Option<ArrowWriter<fs::File>> = None;
+    let mut writer: Option<ArrowWriter<BlockingFile>> = None;
     let mut start = 0;
     while start < rows {
         let n = BATCH.min(rows - start) as usize;
@@ -213,7 +232,7 @@ fn parquet(path: &Path, rows: u64) -> Result<(), Box<dyn std::error::Error>> {
             Some(w) => w,
             None => {
                 writer.insert(ArrowWriter::try_new(
-                    fs::File::create(path)?,
+                    create(fs, path)?,
                     batch.schema(),
                     Some(props.clone()),
                 )?)
@@ -228,15 +247,14 @@ fn parquet(path: &Path, rows: u64) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn many(dir: &Path, files: u64) -> Result<(), Box<dyn std::error::Error>> {
+fn many(fs: &BlockingFs, dir: &Path, files: u64) -> anyhow::Result<()> {
     let mut rng = Rng(4);
-    fs::create_dir_all(dir)?;
+    fs.ensure_dir(dir)?;
     for f in 0..files {
         let sub = dir.join(format!("part-{:03}", f / 100));
-        fs::create_dir_all(&sub)?;
-        let mut w = BufWriter::new(fs::File::create(
-            sub.join(format!("file-{f:05}.csv")),
-        )?);
+        fs.ensure_dir(&sub)?;
+        let mut w =
+            BufWriter::new(create(fs, &sub.join(format!("file-{f:05}.csv")))?);
         writeln!(w, "id,name,value")?;
         for i in 0..50 {
             writeln!(
@@ -253,7 +271,7 @@ fn many(dir: &Path, files: u64) -> Result<(), Box<dyn std::error::Error>> {
         .current_dir(dir)
         .status()?;
     if !status.success() {
-        return Err("git init failed".into());
+        anyhow::bail!("git init failed");
     }
     for args in [
         &["add", "-A"][..],
@@ -275,7 +293,7 @@ fn many(dir: &Path, files: u64) -> Result<(), Box<dyn std::error::Error>> {
             .current_dir(dir)
             .status()?;
         if !status.success() {
-            return Err(format!("git {args:?} failed").into());
+            anyhow::bail!("git {args:?} failed");
         }
     }
     Ok(())

@@ -9,19 +9,21 @@
 use {
     super::arrow::{BATCH_ROWS, RecordBatches},
     crate::emit::SourceEmitter,
+    async_fs_io::{BlockingFs, with_blocking_fs},
     std::io::BufRead,
 };
 
-pub async fn read<R: BufRead + Send + 'static>(
-    input: R,
+/// Read the file `open` gives, on a thread of its own.
+pub async fn read<R: BufRead + 'static>(
+    open: impl FnOnce(&BlockingFs) -> anyhow::Result<R> + Send + 'static,
     emitter: SourceEmitter,
 ) -> anyhow::Result<SourceEmitter> {
-    tokio::task::spawn_blocking(move || {
+    with_blocking_fs(move |fs| {
         let reader = arrow_avro::reader::ReaderBuilder::new()
             .with_batch_size(BATCH_ROWS)
-            .build(input)?;
+            .build(open(fs)?)?;
         let schema = reader.schema();
         RecordBatches::new(schema, reader.map(|b| Ok(b?))).emit_into(emitter)
     })
-    .await?
+    .await
 }

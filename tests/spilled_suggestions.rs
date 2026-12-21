@@ -2,6 +2,8 @@
 //! and at their own cells, from a reader that is an async task (CSV) and
 //! from one with a thread of its own (JSON Lines).
 
+mod support;
+
 use {
     std::{collections::HashMap, fmt::Write as _},
     triplify::{Triplify, checksum::ChecksumMode, vocab::raw, writer::Output},
@@ -13,7 +15,7 @@ const ROWS: usize = 60_000;
 async fn check(name: &str, content: &str) {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join(name);
-    std::fs::write(&input, content).unwrap();
+    support::write(&input, content).await;
     let out = dir.path().join("out.nq");
     let summary = Triplify::new(
         vec![input],
@@ -25,7 +27,7 @@ async fn check(name: &str, content: &str) {
     .await
     .unwrap();
     assert_eq!((summary.sources, summary.failed), (1, 0));
-    let output = std::fs::read_to_string(out).unwrap();
+    let output = support::read_to_string(out).await;
     // The lexical forms of one predicate, by cell.
     let lexical = |predicate: oxrdf::NamedNodeRef<'_>| {
         let predicate = format!(" {predicate} ");

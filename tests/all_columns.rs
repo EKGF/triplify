@@ -1,6 +1,8 @@
 //! `--all-columns`: a predicate for every column, linked from the column
 //! with `raw:predicate`, and `--activity`: the run as part of the caller's.
 
+mod support;
+
 use {
     oxrdf::{Dataset, NamedNode, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -16,9 +18,9 @@ use {
 
 const NS: &str = "https://example.org/ontology/";
 
-fn load(file: &Path) -> Dataset {
+async fn load(file: &Path) -> Dataset {
     RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(file).unwrap())
+        .for_slice(&support::read(file).await)
         .collect::<Result<_, _>>()
         .unwrap()
 }
@@ -27,7 +29,7 @@ fn load(file: &Path) -> Dataset {
 async fn run_with(name: &str, body: &str, mapping: Mapping) -> Dataset {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join(name);
-    std::fs::write(&input, body).unwrap();
+    support::write(&input, body).await;
     let file = dir.path().join("raw.nq");
     let summary = Triplify::new(
         vec![input],
@@ -40,7 +42,7 @@ async fn run_with(name: &str, body: &str, mapping: Mapping) -> Dataset {
     .await
     .unwrap();
     assert_eq!((summary.sources, summary.failed), (1, 0));
-    load(&file)
+    load(&file).await
 }
 
 async fn run(name: &str, body: &str) -> Dataset {
@@ -238,7 +240,7 @@ async fn the_callers_activity_is_used_throughout() {
     let activity = "https://example.org/job/42";
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("a.csv");
-    std::fs::write(&input, "a\n1\n").unwrap();
+    support::write(&input, "a\n1\n").await;
     let file = dir.path().join("raw.nq");
     Triplify::new(
         vec![input],
@@ -249,7 +251,7 @@ async fn the_callers_activity_is_used_throughout() {
     .run()
     .await
     .unwrap();
-    let ds = load(&file);
+    let ds = load(&file).await;
     let node = NamedNode::new(activity).unwrap();
     let activities: Vec<_> = ds
         .iter()
@@ -287,10 +289,10 @@ async fn the_callers_activity_is_used_throughout() {
     );
 }
 
-#[test]
-fn the_command_line_needs_a_namespace_and_valid_iris() {
+#[tokio::test]
+async fn the_command_line_needs_a_namespace_and_valid_iris() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.csv"), "A\n1\n").unwrap();
+    support::write(dir.path().join("a.csv"), "A\n1\n").await;
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_triplify"))
             .arg(dir.path())

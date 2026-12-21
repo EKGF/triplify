@@ -3,6 +3,8 @@
 
 #![cfg(feature = "standalone")]
 
+mod support;
+
 use {
     bytes::Bytes,
     http_body_util::{BodyExt, Full},
@@ -120,16 +122,16 @@ fn target(
     .unwrap()
 }
 
-fn csv(dir: &Path) {
-    std::fs::write(
+async fn csv(dir: &Path) {
+    support::write(
         dir.join("people.csv"),
         "id,name\n1,Alice\n2,Bob\n",
     )
-    .unwrap();
+    .await;
 }
 
-fn bad_source(dir: &Path) {
-    std::fs::write(dir.join("broken.parquet"), b"not parquet at all").unwrap();
+async fn bad_source(dir: &Path) {
+    support::write(dir.join("broken.parquet"), b"not parquet at all").await;
 }
 
 fn parse(body: &[u8], format: RdfFormat) -> Dataset {
@@ -143,7 +145,7 @@ fn parse(body: &[u8], format: RdfFormat) -> Dataset {
 async fn quads_are_posted_to_the_dataset_endpoint_after_the_run() {
     let store = FakeStore::start(hyper::StatusCode::NO_CONTENT).await;
     let dir = tempfile::tempdir().unwrap();
-    csv(dir.path());
+    csv(dir.path()).await;
     let output = Output::to_store(
         target(
             &store.url("admin:s3cret@", "/store"),
@@ -208,7 +210,7 @@ async fn quads_are_posted_to_the_dataset_endpoint_after_the_run() {
 async fn streamed_triples_go_into_one_graph_with_a_bearer_token() {
     let store = FakeStore::start(hyper::StatusCode::OK).await;
     let dir = tempfile::tempdir().unwrap();
-    csv(dir.path());
+    csv(dir.path()).await;
     let output = Output::to_store(
         target(
             &store.url("", "/ds"),
@@ -241,8 +243,8 @@ async fn a_failed_source_posts_nothing() {
     for delivery in [GspDelivery::Buffered, GspDelivery::Streamed] {
         let store = FakeStore::start(hyper::StatusCode::NO_CONTENT).await;
         let dir = tempfile::tempdir().unwrap();
-        csv(dir.path());
-        bad_source(dir.path());
+        csv(dir.path()).await;
+        bad_source(dir.path()).await;
         let output = Output::to_store(
             target(&store.url("", "/store"), None, delivery, None),
             false,
@@ -262,7 +264,7 @@ async fn an_error_status_fails_the_run() {
         let store =
             FakeStore::start(hyper::StatusCode::INTERNAL_SERVER_ERROR).await;
         let dir = tempfile::tempdir().unwrap();
-        csv(dir.path());
+        csv(dir.path()).await;
         let output = Output::to_store(
             target(&store.url("", "/store"), None, delivery, None),
             false,

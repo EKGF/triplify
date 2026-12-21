@@ -36,6 +36,7 @@ use {
         vocab::{dcterms, prov, raw, rdf},
     },
     anyhow::{Context as _, bail, ensure},
+    async_fs_io::{BlockingFs, DirectoryEntryKind},
     futures::{StreamExt as _, TryStreamExt as _},
     oxrdf::{Literal, NamedNode},
     sha2::{Digest as _, Sha256},
@@ -236,9 +237,12 @@ impl DatasetCandidate {
 
     /// Whether the local directory `dir` is a partitioned dataset. Reads
     /// only as far as needed to rule it out.
-    pub fn detect_local(dir: &Path) -> anyhow::Result<Option<Self>> {
+    pub fn detect_local(
+        fs: &BlockingFs,
+        dir: &Path,
+    ) -> anyhow::Result<Option<Self>> {
         let mut parts = Vec::new();
-        if !Self::scan_local(dir, &mut Vec::new(), &mut parts)? {
+        if !Self::scan_local(fs, dir, &mut Vec::new(), &mut parts)? {
             return Ok(None);
         }
         Self::from_parts(Location::Local(dir.to_owned()), parts)
@@ -247,37 +251,40 @@ impl DatasetCandidate {
     /// Collect the parts below `dir` (at `segments` below the root); false
     /// as soon as anything foreign turns up.
     fn scan_local(
+        fs: &BlockingFs,
         dir: &Path,
         segments: &mut Vec<String>,
         parts: &mut Vec<(SourceKind, PartCandidate)>,
     ) -> anyhow::Result<bool> {
         // An unreadable directory is not a dataset; the walker reports it.
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let Ok(entries) = fs.read_dir(dir) else {
             return Ok(false)
         };
         for entry in entries {
             let entry = entry
                 .with_context(|| format!("cannot list {}", dir.display()))?;
-            let Some(name) = entry.file_name().to_str().map(str::to_owned)
-            else {
+            let Some(name) = entry.name().to_str().map(str::to_owned) else {
                 return Ok(false);
             };
-            let file_type = entry.file_type()?;
-            if file_type.is_dir() {
+            if entry.kind() == DirectoryEntryKind::Directory {
                 match DirEntry::classify(&name) {
                     DirEntry::Ignored => continue,
                     DirEntry::Foreign => return Ok(false),
                     DirEntry::Partition => {
                         segments.push(name);
-                        let found =
-                            Self::scan_local(&entry.path(), segments, parts)?;
+                        let found = Self::scan_local(
+                            fs,
+                            entry.path(),
+                            segments,
+                            parts,
+                        )?;
                         segments.pop();
                         if !found {
                             return Ok(false);
                         }
                     },
                 }
-            } else if file_type.is_file() {
+            } else if entry.kind() == DirectoryEntryKind::File {
                 match Entry::file(segments.len(), &name) {
                     Entry::Ignored => {},
                     Entry::Foreign => return Ok(false),
@@ -285,7 +292,7 @@ impl DatasetCandidate {
                         let mut path: Vec<&str> =
                             segments.iter().map(String::as_str).collect();
                         path.push(&name);
-                        let location = Location::Local(entry.path());
+                        let location = Location::Local(entry.path().to_owned());
                         parts.push((kind, PartCandidate::new(location, &path)));
                     },
                 }
@@ -513,9 +520,11 @@ impl PartitionedDataset {
         );
         let root = match candidate.root {
             Location::Local(dir) => {
-                Location::Local(std::fs::canonicalize(&dir).with_context(
-                    || format!("cannot resolve {}", dir.display()),
-                )?)
+                Location::Local(
+                    async_fs_io::canonicalize(&dir).await.with_context(
+                        || format!("cannot resolve {}", dir.display()),
+                    )?,
+                )
             },
             s3 @ Location::S3(_) => s3,
         };
@@ -575,17 +584,27 @@ impl PartitionedDataset {
 mod tests {
     use super::*;
 
-    fn touch(path: &Path) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, b"x").unwrap();
+    async fn touch(path: &Path) {
+        async_fs_io::ensure_dir(path.parent().unwrap())
+            .await
+            .unwrap();
+        async_fs_io::write_bytes(path, b"x").await.unwrap();
+    }
+
+    async fn detect(dir: &Path) -> anyhow::Result<Option<DatasetCandidate>> {
+        let dir = dir.to_owned();
+        async_fs_io::with_blocking_fs(move |fs| {
+            DatasetCandidate::detect_local(fs, &dir)
+        })
+        .await
     }
 
     fn paths(d: &DatasetCandidate) -> Vec<&str> {
         d.parts.iter().map(|p| p.path.as_str()).collect()
     }
 
-    #[test]
-    fn spark_directory_is_a_dataset_without_bookkeeping() {
+    #[tokio::test]
+    async fn spark_directory_is_a_dataset_without_bookkeeping() {
         let t = tempfile::tempdir().unwrap();
         for f in [
             "part-00001.csv",
@@ -594,23 +613,23 @@ mod tests {
             ".part-00000.csv.crc",
             "_temporary/0/part-00002.csv",
         ] {
-            touch(&t.path().join(f));
+            touch(&t.path().join(f)).await;
         }
-        let d = DatasetCandidate::detect_local(t.path()).unwrap().unwrap();
+        let d = detect(t.path()).await.unwrap().unwrap();
         assert_eq!(d.kind, SourceKind::Csv);
         assert_eq!(paths(&d), ["part-00000.csv", "part-00001.csv"]);
     }
 
-    #[test]
-    fn hive_directories_are_partitions() {
+    #[tokio::test]
+    async fn hive_directories_are_partitions() {
         let t = tempfile::tempdir().unwrap();
         for f in [
             "year=2026/month=12/a.parquet",
             "year=2025/month=1/b.parquet",
         ] {
-            touch(&t.path().join(f));
+            touch(&t.path().join(f)).await;
         }
-        let d = DatasetCandidate::detect_local(t.path()).unwrap().unwrap();
+        let d = detect(t.path()).await.unwrap().unwrap();
         assert_eq!(paths(&d), [
             "year=2025/month=1/b.parquet",
             "year=2026/month=12/a.parquet"
@@ -621,41 +640,41 @@ mod tests {
         assert_eq!(p[1].level(), PartitionLevel(2));
     }
 
-    #[test]
-    fn unrelated_files_are_not_merged() {
+    #[tokio::test]
+    async fn unrelated_files_are_not_merged() {
         for extra in ["notes.csv", "other/x.csv", "book.xlsx"] {
             let t = tempfile::tempdir().unwrap();
-            touch(&t.path().join("part-0.csv"));
-            touch(&t.path().join(extra));
+            touch(&t.path().join("part-0.csv")).await;
+            touch(&t.path().join(extra)).await;
             assert!(
-                DatasetCandidate::detect_local(t.path()).unwrap().is_none(),
+                detect(t.path()).await.unwrap().is_none(),
                 "{extra}"
             );
         }
         let t = tempfile::tempdir().unwrap();
-        touch(&t.path().join("data.csv"));
-        assert!(DatasetCandidate::detect_local(t.path()).unwrap().is_none());
+        touch(&t.path().join("data.csv")).await;
+        assert!(detect(t.path()).await.unwrap().is_none());
     }
 
-    #[test]
-    fn non_tabular_files_do_not_matter() {
+    #[tokio::test]
+    async fn non_tabular_files_do_not_matter() {
         let t = tempfile::tempdir().unwrap();
-        touch(&t.path().join("part-0.parquet"));
-        touch(&t.path().join("README.md"));
-        assert!(DatasetCandidate::detect_local(t.path()).unwrap().is_some());
+        touch(&t.path().join("part-0.parquet")).await;
+        touch(&t.path().join("README.md")).await;
+        assert!(detect(t.path()).await.unwrap().is_some());
     }
 
-    #[test]
-    fn mixed_formats_and_keys_fail() {
+    #[tokio::test]
+    async fn mixed_formats_and_keys_fail() {
         let t = tempfile::tempdir().unwrap();
-        touch(&t.path().join("part-0.parquet"));
-        touch(&t.path().join("part-1.csv"));
-        let e = DatasetCandidate::detect_local(t.path()).unwrap_err();
+        touch(&t.path().join("part-0.parquet")).await;
+        touch(&t.path().join("part-1.csv")).await;
+        let e = detect(t.path()).await.unwrap_err();
         assert!(e.to_string().contains("mixes"), "{e}");
         let t = tempfile::tempdir().unwrap();
-        touch(&t.path().join("year=1/a.csv"));
-        touch(&t.path().join("month=1/a.csv"));
-        let e = DatasetCandidate::detect_local(t.path()).unwrap_err();
+        touch(&t.path().join("year=1/a.csv")).await;
+        touch(&t.path().join("month=1/a.csv")).await;
+        let e = detect(t.path()).await.unwrap_err();
         assert!(e.to_string().contains("partition keys"), "{e}");
     }
 

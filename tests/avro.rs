@@ -4,6 +4,8 @@
 
 #![cfg(feature = "standalone")]
 
+mod support;
+
 use {
     oxrdf::{Dataset, NamedNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -18,7 +20,7 @@ const FIXTURE: &[u8] = include_bytes!("fixtures/arrow/orders.avro");
 
 async fn capture() -> Dataset {
     let input = tempfile::tempdir().unwrap();
-    std::fs::write(input.path().join("orders.avro"), FIXTURE).unwrap();
+    support::write(input.path().join("orders.avro"), FIXTURE).await;
     let out_dir = tempfile::tempdir().unwrap();
     let out = out_dir.path().join("raw.nq");
     let summary = Triplify::new(
@@ -30,7 +32,7 @@ async fn capture() -> Dataset {
     .unwrap();
     assert_eq!((summary.sources, summary.failed), (1, 0));
     RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&out).unwrap())
+        .for_slice(&support::read(&out).await)
         .collect::<Result<_, _>>()
         .unwrap()
 }

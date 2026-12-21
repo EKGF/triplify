@@ -1,5 +1,7 @@
 //! An input that cannot be read is a failed run, not an empty one.
 
+mod support;
+
 use std::process::{Command, Output};
 
 fn triplify(args: &[&std::ffi::OsStr]) -> Output {
@@ -20,11 +22,11 @@ fn a_path_that_does_not_exist_fails_the_run_and_is_named() {
     assert!(stderr.contains("1 source(s) failed"), "{stderr}");
 }
 
-#[test]
-fn a_missing_path_fails_the_run_beside_one_that_exists() {
+#[tokio::test]
+async fn a_missing_path_fails_the_run_beside_one_that_exists() {
     let dir = tempfile::tempdir().unwrap();
     let good = dir.path().join("good.csv");
-    std::fs::write(&good, "a\n1\n").unwrap();
+    support::write(&good, "a\n1\n").await;
     let missing = dir.path().join("typo.csv");
     for args in [[&good, &missing], [&missing, &good]] {
         let out = triplify(&args.map(|p| p.as_os_str()));
