@@ -132,3 +132,129 @@ impl StallingStore {
         Ok(body)
     }
 }
+
+/// How a [`SilentStore`] treats the request it accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Silence {
+    /// Accepts the connection and never reads from it until `finish`.
+    NeverReads,
+    /// Reads the request, and never answers it.
+    NeverAnswers,
+}
+
+/// What a [`SilentStore`] saw of its one request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    /// The final chunk arrived: the body looked complete.
+    pub complete: bool,
+    /// The client closed the connection.
+    pub closed:   bool,
+}
+
+/// An RDF store that accepts one request and never answers it.
+pub struct SilentStore {
+    addr:     std::net::SocketAddr,
+    received: tokio::sync::watch::Receiver<bool>,
+    accepted: tokio::sync::watch::Receiver<bool>,
+    go:       tokio::sync::oneshot::Sender<()>,
+    seen:     tokio::task::JoinHandle<Seen>,
+}
+
+impl SilentStore {
+    const END: &'static [u8] = b"0\r\n\r\n";
+
+    pub async fn start(silence: Silence) -> Self {
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tell, received) = tokio::sync::watch::channel(false);
+        let (accept, accepted) = tokio::sync::watch::channel(false);
+        let (go, wait) = tokio::sync::oneshot::channel();
+        let seen = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            accept.send_replace(true);
+            if silence == Silence::NeverReads {
+                let _ = wait.await;
+            }
+            Self::read(stream, tell).await
+        });
+        Self { addr, received, accepted, go, seen }
+    }
+
+    pub fn url(&self) -> String { format!("http://{}/store", self.addr) }
+
+    /// Wait until the store has accepted the connection.
+    pub async fn accepted(&self) {
+        let mut accepted = self.accepted.clone();
+        accepted.wait_for(|accepted| *accepted).await.unwrap();
+    }
+
+    /// Wait until the whole body, up to its final chunk, has arrived.
+    pub async fn received(&self) {
+        let mut received = self.received.clone();
+        received.wait_for(|received| *received).await.unwrap();
+    }
+
+    /// Start reading, if it did not yet, and report what arrived until the
+    /// client closed the connection.
+    pub async fn finish(self) -> Seen {
+        let _ = self.go.send(());
+        tokio::time::timeout(std::time::Duration::from_secs(10), self.seen)
+            .await
+            .expect("the client closed the connection")
+            .unwrap()
+    }
+
+    async fn read(
+        mut stream: tokio::net::TcpStream,
+        received: tokio::sync::watch::Sender<bool>,
+    ) -> Seen {
+        use tokio::io::AsyncReadExt as _;
+        let mut head: Vec<u8> = Vec::new();
+        let mut length: Option<usize> = None;
+        let mut body = 0_usize;
+        let mut tail: Vec<u8> = Vec::new();
+        let mut chunk = vec![0; 1 << 16];
+        let mut complete = false;
+        let closed = loop {
+            let n = match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => break true,
+                Ok(n) => n,
+            };
+            let mut data = &chunk[..n];
+            if head.is_empty() || !head.ends_with(b"\r\n\r\n") {
+                // Still in the request head.
+                head.extend_from_slice(data);
+                let Some(end) = head
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .map(|i| i + 4)
+                else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(&head[..end]).to_lowercase();
+                length = text.lines().find_map(|l| {
+                    l.strip_prefix("content-length:")?.trim().parse().ok()
+                });
+                let extra = head.len() - end;
+                head.truncate(end);
+                data = &chunk[n - extra..n];
+            }
+            body += data.len();
+            tail.extend_from_slice(data);
+            let keep = tail.len().saturating_sub(Self::END.len());
+            tail.drain(..keep);
+            // A sized body is complete at its length, a chunked one at its
+            // final chunk.
+            let whole = match length {
+                Some(length) => body >= length,
+                None => tail == Self::END,
+            };
+            if whole && !complete {
+                complete = true;
+                received.send_replace(true);
+            }
+        };
+        Seen { complete, closed }
+    }
+}

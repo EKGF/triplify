@@ -11,6 +11,11 @@
 //! [`GspDelivery::Streamed`] posts while the run is writing, in bounded
 //! memory and without disk, but a failed run then aborts a request that the
 //! store may already have partly applied.
+//!
+//! Aborting cancels the request and drops its connection at once, without
+//! waiting for the store to take what is left of the body. The body is sent
+//! as chunks without a final chunk, so the store sees a request that was
+//! cut off, never one that looks complete. Dropping a commit does the same.
 
 use {
     crate::writer::Sink,
@@ -434,8 +439,26 @@ enum UploadState {
     Streamed {
         endpoint: GspEndpoint,
         finish:   tokio::sync::oneshot::Sender<bool>,
-        task:     tokio::task::JoinHandle<anyhow::Result<()>>,
+        task:     Request,
     },
+}
+
+/// The task that sends a streamed request. Dropping it cancels the request
+/// and closes its connection, wherever the store has got to.
+struct Request(tokio::task::JoinHandle<anyhow::Result<()>>);
+
+impl Request {
+    fn is_finished(&self) -> bool { self.0.is_finished() }
+
+    /// The request's own result. Cancelling it, by [`Self::cancel`] or by
+    /// dropping this, ends it with an error here.
+    async fn finished(mut self) -> anyhow::Result<()> { (&mut self.0).await? }
+
+    fn cancel(self) { self.0.abort(); }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) { self.0.abort(); }
 }
 
 impl GspUpload {
@@ -477,9 +500,9 @@ impl GspUpload {
                 let stream =
                     ReaderStream::with_capacity(reader, 1 << 16).chain(tail);
                 let owned = target.clone();
-                let task = tokio::spawn(async move {
+                let task = Request(tokio::spawn(async move {
                     owned.post(content_type, None, body(stream)).await
-                });
+                }));
                 Ok(Self {
                     writer: Some(Box::pin(writer)),
                     state:  UploadState::Streamed {
@@ -512,33 +535,41 @@ impl GspUpload {
             },
             UploadState::Streamed { finish, task, .. } => {
                 let _ = finish.send(true);
-                task.await?
+                // Dropped with the commit, which cancels the request.
+                task.finished().await
             },
         }
     }
 
     /// The run or the writer failed. A buffered output was never sent; a
-    /// streamed request is aborted. Returns the store's own error, if it
-    /// gave one, which explains a writer failure better than a broken pipe.
+    /// streamed request is cancelled and its connection dropped, without
+    /// waiting for the store. Returns the store's own error, if it gave one
+    /// already, which explains a writer failure better than a broken pipe.
     pub async fn abort(self) -> Option<anyhow::Error> {
         drop(self.writer);
         match self.state {
             UploadState::Buffered { .. } => None,
             UploadState::Streamed { endpoint, finish, task } => {
-                let _ = finish.send(false);
                 tracing::warn!(
                     "{endpoint}: the run failed while streaming; the store \
                      may hold part of the output if it does not load each \
                      request atomically"
                 );
-                match task.await {
-                    Ok(Err(e)) if e.is::<StoreRejected>() => Some(e),
-                    Ok(Err(e)) => {
+                // The request is over, or about to be, when it has its
+                // result or hyper dropped the body (which closed `finish`):
+                // then it does not wait for the store.
+                if !task.is_finished() && !finish.is_closed() {
+                    task.cancel();
+                    tracing::debug!("{endpoint}: request cancelled");
+                    return None;
+                }
+                match task.finished().await {
+                    Err(e) if e.is::<StoreRejected>() => Some(e),
+                    Err(e) => {
                         tracing::debug!("request aborted: {e:#}");
                         None
                     },
-                    Ok(Ok(())) => None,
-                    Err(e) => Some(e.into()),
+                    Ok(()) => None,
                 }
             },
         }

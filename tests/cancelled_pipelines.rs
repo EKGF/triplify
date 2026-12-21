@@ -62,9 +62,9 @@ async fn a_signal_ends_waiting_pipelines_and_removes_their_files() {
         .args(["-INT", &run.id().to_string()])
         .status();
     assert!(kill.unwrap().success());
-    // The run waits for its request to end.
-    store.close().await;
+    // The store takes nothing more, and the run does not wait for it.
     assert_eq!(exit_code(run).await, Some(130));
+    store.close().await;
     let left = support::entries(scratch.path()).await;
     assert!(left.is_empty(), "left {left:?} behind");
 }
