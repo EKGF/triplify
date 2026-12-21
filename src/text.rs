@@ -24,6 +24,9 @@ use {
 /// one row always stay together, so a very wide row takes more.
 pub(crate) const BUFFER_BYTES: usize = 128 << 10;
 
+/// The buffers of one file: one is filled while the writer has the others.
+const BUFFERS: usize = 2;
+
 /// A quad that cannot be written in the syntax of the output.
 #[derive(Debug, thiserror::Error)]
 pub enum UnwritableQuad {
@@ -84,8 +87,8 @@ impl Drop for Text {
     fn drop(&mut self) {
         if let Some(mut statements) = self.statements.take() {
             statements.clear();
-            // The pipeline may have ended; it never has more than one
-            // buffer out, so there is always room.
+            // The pipeline may have ended. If not, there is room for every
+            // buffer it does not fill itself.
             let _ = self.owner.try_send(statements);
         }
     }
@@ -107,7 +110,7 @@ impl TextSender {
         syntax: Syntax,
         pipelines: usize,
     ) -> (Self, TextReceiver) {
-        let (to_writer, texts) = mpsc::channel(pipelines);
+        let (to_writer, texts) = mpsc::channel(pipelines * (BUFFERS - 1));
         (Self { syntax, to_writer }, texts)
     }
 }
@@ -124,8 +127,8 @@ pub(crate) struct TextStream {
     /// TriG statements stay open while others follow, until the text goes.
     trig:      Option<TrigText>,
     quads:     u64,
-    /// Whether the second buffer exists.
-    second:    bool,
+    /// The buffers not needed so far.
+    unused:    usize,
     returns:   mpsc::Sender<Statements>,
     returned:  mpsc::Receiver<Statements>,
     /// The first quad that could not be written; the output has failed.
@@ -137,14 +140,14 @@ impl std::fmt::Debug for TextStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TextStream")
             .field("quads", &self.quads)
-            .field("second", &self.second)
+            .field("unused", &self.unused)
             .finish_non_exhaustive()
     }
 }
 
 impl TextStream {
     pub(crate) fn new(sender: TextSender) -> Self {
-        let (returns, returned) = mpsc::channel(1);
+        let (returns, returned) = mpsc::channel(BUFFERS - 1);
         Self {
             filling: Statements::new(sender.syntax),
             trig: (sender.syntax == Syntax::TriG).then(|| {
@@ -154,7 +157,7 @@ impl TextStream {
                 }
             }),
             quads: 0,
-            second: false,
+            unused: BUFFERS - 1,
             returns,
             returned,
             unwritten: None,
@@ -228,7 +231,7 @@ impl TextStream {
         Ok(())
     }
 
-    /// Hand the text over, once the writer is done with the text before it.
+    /// Hand the text over, once there is an empty buffer to go on with.
     pub(crate) async fn flush(&mut self) -> Result<(), WriterGone> {
         if let Err(error) = self.finish_statements() {
             // The output cannot be completed: that is for the writer to
@@ -239,15 +242,21 @@ impl TextStream {
         if self.quads == 0 {
             return Ok(());
         }
-        let next = if self.second {
-            tokio::select! {
-                biased;
-                Some(empty) = self.returned.recv() => empty,
-                () = self.sender.to_writer.closed() => return Err(WriterGone),
-            }
-        } else {
-            self.second = true;
-            Statements::new(self.sender.syntax)
+        let next = match self.returned.try_recv() {
+            Ok(empty) => empty,
+            Err(_) if self.unused > 0 => {
+                self.unused -= 1;
+                Statements::new(self.sender.syntax)
+            },
+            Err(_) => {
+                tokio::select! {
+                    biased;
+                    Some(empty) = self.returned.recv() => empty,
+                    () = self.sender.to_writer.closed() => {
+                        return Err(WriterGone);
+                    },
+                }
+            },
         };
         let text = Text {
             statements: Some(std::mem::replace(&mut self.filling, next)),
