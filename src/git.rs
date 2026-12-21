@@ -4,6 +4,7 @@
 
 use {
     crate::vocab::{prov, raw},
+    async_fs_io::{BlockingFs, with_blocking_fs},
     oxrdf::{Literal, NamedNode},
     std::{fmt, path::PathBuf, str::FromStr},
     tracing::debug,
@@ -33,21 +34,20 @@ enum TreeState {
 impl GitOrigin {
     /// Best effort: a file outside any repository simply has no git origin.
     pub async fn discover(file: PathBuf) -> Option<Self> {
-        tokio::task::spawn_blocking(move || {
-            match Self::discover_blocking(&file) {
-                Ok(origin) => origin,
-                Err(e) => {
-                    debug!("no git origin for {}: {e:#}", file.display());
-                    None
-                },
-            }
-        })
-        .await
-        .ok()
-        .flatten()
+        let path = file.clone();
+        // gix reads the repository itself, so all of it is one native job.
+        match with_blocking_fs(move |fs| Self::discover_native(fs, &path)).await
+        {
+            Ok(origin) => origin,
+            Err(e) => {
+                debug!("no git origin for {}: {e:#}", file.display());
+                None
+            },
+        }
     }
 
-    fn discover_blocking(
+    fn discover_native(
+        fs: &BlockingFs,
         file: &std::path::Path,
     ) -> anyhow::Result<Option<Self>> {
         let Some(dir) = file.parent() else {
@@ -57,7 +57,7 @@ impl GitOrigin {
         let Some(workdir) = repo.workdir() else {
             return Ok(None)
         };
-        let workdir = std::fs::canonicalize(workdir)?;
+        let workdir = fs.canonicalize(workdir)?;
         let rel = file.strip_prefix(&workdir)?;
         let path = rel
             .components()

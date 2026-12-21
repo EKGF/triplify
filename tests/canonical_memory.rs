@@ -4,6 +4,8 @@
 
 #![cfg(feature = "standalone")]
 
+mod support;
+
 use {
     std::{
         alloc::{GlobalAlloc, Layout, System},
@@ -50,7 +52,7 @@ async fn peak(dir: &Path, rows: usize) -> (usize, u64) {
     for r in 0..rows {
         writeln!(csv, "{r},{},{},same,{}", r * 7, r % 13, rows - r).unwrap();
     }
-    std::fs::write(&input, csv).unwrap();
+    support::write(&input, csv).await;
     let out = dir.join(format!("{rows}.nq"));
     let output = Output::file(out.clone(), true)
         .unwrap()
@@ -60,7 +62,10 @@ async fn peak(dir: &Path, rows: usize) -> (usize, u64) {
     let summary = Triplify::new(vec![input], output).run().await.unwrap();
     assert_eq!((summary.sources, summary.failed), (1, 0));
     let peak = HEAP.peak.load(Ordering::Relaxed) - before;
-    (peak, std::fs::metadata(&out).unwrap().len())
+    (
+        peak,
+        async_fs_io::metadata(&out).await.unwrap().len(),
+    )
 }
 
 #[tokio::test]

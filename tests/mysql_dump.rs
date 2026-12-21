@@ -1,6 +1,8 @@
 //! Real `mysqldump` (MySQL 8.4) and `mariadb-dump` (MariaDB 11.8) files are
 //! sources with a view per table.
 
+mod support;
+
 use {
     oxrdf::{Dataset, Literal, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -32,7 +34,7 @@ async fn capture(input: &Path) -> Dataset {
         input.display()
     );
     RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap())
+        .for_slice(&support::read(&file).await)
         .collect::<Result<_, _>>()
         .unwrap()
 }

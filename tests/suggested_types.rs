@@ -1,5 +1,7 @@
 //! Text columns of one datatype get typed suggestions beside their text.
 
+mod support;
+
 use {
     oxrdf::{Dataset, Literal, NamedNode, NamedNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -14,7 +16,7 @@ use {
 
 async fn capture(csv: &str) -> Dataset {
     let input = tempfile::tempdir().unwrap();
-    std::fs::write(input.path().join("t.csv"), csv).unwrap();
+    support::write(input.path().join("t.csv"), csv).await;
     let out = tempfile::tempdir().unwrap();
     let file = out.path().join("raw.nq");
     Triplify::new(
@@ -27,7 +29,7 @@ async fn capture(csv: &str) -> Dataset {
     .await
     .unwrap();
     RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap())
+        .for_slice(&support::read(&file).await)
         .collect::<Result<_, _>>()
         .unwrap()
 }

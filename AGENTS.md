@@ -22,9 +22,15 @@ A new input format is a new `SourceKind` variant plus a reader that feeds a
 
 Emitting only takes memory. After every row a reader calls
 `ViewEmitter::flush_if_full`, which waits for the writer and for the view's
-temporary files (`src/spill.rs`). Never do blocking file I/O on a Tokio task.
-A reader built on a blocking library runs in `spawn_blocking` and calls the
-`_blocking` variants, which wait there for the same async code.
+temporary files (`src/spill.rs`).
+
+All file I/O, in tests and examples too, goes through
+[async-fs-io](https://github.com/legra-ai/async-fs-io);
+`.scripts/lint-fs-io.sh` fails on `std::fs` and `tokio::fs`. Never do blocking
+file I/O on a Tokio task. A library that only reads synchronously runs inside
+`with_blocking_fs`, opens its files there and calls the `_blocking` variants,
+which wait on that thread for the same async code. `ignore` (walking) and `gix`
+(git origin) access files themselves, also inside such a scope.
 
 ## Conventions
 
@@ -45,7 +51,10 @@ A reader built on a blocking library runs in `spawn_blocking` and calls the
 
 ## Verification
 
+`cog install-hook --all` installs the Git hooks from `cog.toml`.
+
 ```sh
+./.scripts/lint-fs-io.sh
 cargo fmt --all --check
 cargo clippy --lib -- -D warnings
 cargo clippy --bins -- -D warnings

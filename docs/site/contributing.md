@@ -79,10 +79,13 @@ A new input format is a new `SourceKind` variant plus a reader that feeds a
   `RowNumber`) rather than bare strings or integers.
 - Fail fast, with no silent fallbacks. Write a regression test first for bugs.
 - Never `set -e` in shell scripts.
+- All file I/O, in tests and examples too, goes through
+  [async-fs-io](https://github.com/legra-ai/async-fs-io).
 
 ## Verification
 
 ```sh
+./.scripts/lint-fs-io.sh
 cargo fmt --all --check
 cargo clippy --lib -- -D warnings
 cargo clippy --bins -- -D warnings

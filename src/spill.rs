@@ -120,7 +120,7 @@ impl std::fmt::Debug for SpillFile {
 }
 
 /// Complete `work` on the calling thread, which must be one a reader has to
-/// itself (`spawn_blocking`). Panics on a thread that runs async tasks.
+/// itself (a native job). Panics on a thread that runs async tasks.
 pub(crate) fn wait_on_thread<F: Future>(
     work: F,
 ) -> Result<F::Output, SpillError> {
@@ -146,6 +146,13 @@ impl StalledDisk {
             .max_blocking_threads(1)
             .build()
             .unwrap()
+    }
+
+    /// Nothing is left in `dir`, which this removes: that fails otherwise.
+    pub(crate) fn assert_empty(dir: &std::path::Path) {
+        Self::runtime()
+            .block_on(async_fs_io::remove_dir(dir))
+            .unwrap();
     }
 
     pub(crate) fn stall() -> Self {
@@ -195,10 +202,6 @@ impl StalledDisk {
 mod tests {
     use super::*;
 
-    fn entries(dir: &std::path::Path) -> usize {
-        std::fs::read_dir(dir).unwrap().count()
-    }
-
     #[test]
     fn extents_come_back_and_nothing_is_left() {
         let dir = tempfile::tempdir().unwrap();
@@ -218,7 +221,7 @@ mod tests {
             assert_eq!(read, b"second");
             assert_eq!(spill.read(a, read).await.unwrap(), b"first");
         });
-        assert_eq!(entries(dir.path()), 0);
+        StalledDisk::assert_empty(dir.path());
     }
 
     /// Dropping the future at any await leaves the spill usable, with only
@@ -245,7 +248,7 @@ mod tests {
             let all = spill.read(Extent::new(0, 5), Vec::new()).await;
             assert_eq!(all.unwrap(), b"kept!");
         });
-        assert_eq!(entries(dir.path()), 0);
+        StalledDisk::assert_empty(dir.path());
     }
 
     #[test]

@@ -12,6 +12,7 @@ use {
         mapping::Mapping,
         null::NullMarkers,
         s3::S3Store,
+        scratch::Scratch,
         source::{Input, Source},
         temporal::XsdLexical,
         vocab::{dcat, prov, rdf, xsd},
@@ -192,6 +193,17 @@ impl Triplify {
         self,
         stop: impl Future<Output = anyhow::Error>,
     ) -> anyhow::Result<Summary> {
+        let scratch = Scratch::create().await?;
+        let result = self.run_in(&scratch, stop).await;
+        scratch.remove().await;
+        result
+    }
+
+    async fn run_in(
+        self,
+        scratch: &Scratch,
+        stop: impl Future<Output = anyhow::Error>,
+    ) -> anyhow::Result<Summary> {
         tokio::pin!(stop);
         let started = jiff::Timestamp::now();
         let run = match self.activity.clone() {
@@ -222,7 +234,7 @@ impl Triplify {
                 let _ = (&mut writer).await;
                 return Err(reason);
             },
-            captured = self.capture(&run, started, pipeline, to_writer, verdict)
+            captured = self.capture(&run, started, pipeline, to_writer, verdict, scratch)
                 => captured,
         };
         let (mut summary, produced) = match captured {
@@ -268,6 +280,7 @@ impl Triplify {
         pipeline: Pipeline,
         to_writer: QuadSender,
         verdict: oneshot::Sender<bool>,
+        scratch: &Scratch,
     ) -> anyhow::Result<(Summary, Vec<Produced>)> {
         let (tx, encoders) = match self.output.encoding() {
             Some(encoding) => {
@@ -287,19 +300,15 @@ impl Triplify {
                 Arc::clone(&self.store),
                 Arc::clone(&unlisted),
             ));
-        // Archives are extracted here, in a directory removed after the run;
-        // each archive's members are removed once they are captured.
-        let scratch = tempfile::TempDir::with_prefix("triplify-")?;
         let broken = AtomicU64::new(0);
         let outcomes: Vec<Outcome> = candidates
-            .map(|c| self.expand(c, scratch.path(), &broken))
+            .map(|c| self.expand(c, scratch, &broken))
             .buffer_unordered(self.concurrency)
             .flat_map(futures::stream::iter)
             .map(|t| self.triplify(t, tx.clone(), Arc::clone(&seen)))
             .buffer_unordered(self.concurrency)
             .collect()
             .await;
-        drop(scratch);
 
         // A root that could not be listed, or an archive that could not be
         // opened, is a failure, like a failed source.
@@ -344,7 +353,7 @@ impl Triplify {
     async fn expand(
         &self,
         candidate: Candidate,
-        scratch: &std::path::Path,
+        scratch: &Scratch,
         broken: &AtomicU64,
     ) -> Vec<Task> {
         let Candidate::Archive(archive) = candidate else {

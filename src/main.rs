@@ -161,12 +161,11 @@ struct Cli {
 
 impl Cli {
     /// The mapping `--mapping` and `--all-columns` describe.
-    fn mapping(&self) -> anyhow::Result<Option<Mapping>> {
-        let file = self
-            .mapping
-            .as_deref()
-            .map(Mapping::from_file)
-            .transpose()?;
+    async fn mapping(&self) -> anyhow::Result<Option<Mapping>> {
+        let file = match &self.mapping {
+            Some(path) => Some(Mapping::from_file(path).await?),
+            None => None,
+        };
         if !self.all_columns {
             return Ok(file);
         }
@@ -299,10 +298,10 @@ async fn main() -> anyhow::Result<()> {
     let output = cli.output()?;
     let nulls = match (&cli.null_markers, cli.keep_nulls) {
         (_, true) => NullMarkers::keep_all(),
-        (Some(path), false) => NullMarkers::from_file(path)?,
+        (Some(path), false) => NullMarkers::from_file(path).await?,
         (None, false) => NullMarkers::default(),
     };
-    let mapping = cli.mapping()?;
+    let mapping = cli.mapping().await?;
     let known = match &cli.skip_known {
         Some(location) => {
             DigestManifest::load(location, &S3Store::default()).await?

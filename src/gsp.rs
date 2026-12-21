@@ -14,13 +14,21 @@
 
 use {
     crate::writer::Sink,
-    anyhow::Context,
+    anyhow::Context as _,
+    async_fs_io::AsyncFile,
     bytes::Bytes,
     futures::{StreamExt, TryStreamExt},
     http_body_util::{BodyExt, StreamBody, combinators::UnsyncBoxBody},
     hyper::body::Frame,
     oxrdf::NamedNode,
-    std::{fmt, str::FromStr},
+    std::{
+        fmt,
+        io::SeekFrom,
+        pin::Pin,
+        str::FromStr,
+        task::{Context, Poll},
+    },
+    tokio::io::{AsyncWrite, BufWriter},
     tokio_util::io::ReaderStream,
 };
 
@@ -347,6 +355,70 @@ fn body(
     StreamBody::new(stream.map_ok(Frame::data)).boxed_unsync()
 }
 
+/// Writes an output to a temporary file without a name, which the system
+/// removes once it is closed. Dropping the writer hands the file over, if
+/// everything written to it was flushed.
+struct Spool {
+    file:    Option<BufWriter<AsyncFile>>,
+    flushed: bool,
+    done:    Option<tokio::sync::oneshot::Sender<AsyncFile>>,
+}
+
+impl Spool {
+    fn new(
+        file: AsyncFile,
+    ) -> (Self, tokio::sync::oneshot::Receiver<AsyncFile>) {
+        let (done, written) = tokio::sync::oneshot::channel();
+        let file = Some(BufWriter::with_capacity(1 << 20, file));
+        (
+            Self { file, flushed: true, done: Some(done) },
+            written,
+        )
+    }
+
+    fn file(&mut self) -> Pin<&mut BufWriter<AsyncFile>> {
+        Pin::new(self.file.as_mut().expect("present until dropped"))
+    }
+}
+
+impl AsyncWrite for Spool {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.flushed = false;
+        self.file().poll_write(cx, bytes)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let flushed = std::task::ready!(self.file().poll_flush(cx));
+        self.flushed = flushed.is_ok();
+        Poll::Ready(flushed)
+    }
+
+    fn poll_shutdown(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        self.poll_flush(cx)
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        if let (true, Some(file), Some(done)) =
+            (self.flushed, self.file.take(), self.done.take())
+        {
+            // Nobody waits for it when the run failed: the file is closed.
+            let _ = done.send(file.into_inner());
+        }
+    }
+}
+
 /// An output on its way into a store.
 pub struct GspUpload {
     writer: Option<Sink>,
@@ -357,7 +429,7 @@ enum UploadState {
     Buffered {
         target:       GspTarget,
         content_type: &'static str,
-        spool:        tempfile::TempPath,
+        spool:        tokio::sync::oneshot::Receiver<AsyncFile>,
     },
     Streamed {
         endpoint: GspEndpoint,
@@ -373,16 +445,12 @@ impl GspUpload {
     ) -> anyhow::Result<Self> {
         match target.delivery {
             GspDelivery::Buffered => {
-                let (file, spool) = tempfile::NamedTempFile::new()
-                    .context("cannot create a temporary file for the store")?
-                    .into_parts();
-                let writer: Sink =
-                    Box::pin(tokio::io::BufWriter::with_capacity(
-                        1 << 20,
-                        tokio::fs::File::from_std(file),
-                    ));
+                let file = AsyncFile::anonymous(std::env::temp_dir())
+                    .await
+                    .context("cannot create a temporary file for the store")?;
+                let (writer, spool) = Spool::new(file);
                 Ok(Self {
-                    writer: Some(writer),
+                    writer: Some(Box::pin(writer)),
                     state:  UploadState::Buffered {
                         target: target.clone(),
                         content_type,
@@ -434,14 +502,13 @@ impl GspUpload {
         drop(self.writer);
         match self.state {
             UploadState::Buffered { target, content_type, spool } => {
-                let file = tokio::fs::File::open(&spool).await?;
+                let mut file = spool
+                    .await
+                    .context("the output for the store was not completed")?;
                 let length = file.metadata().await?.len();
+                file.seek(SeekFrom::Start(0)).await?;
                 let stream = ReaderStream::with_capacity(file, 1 << 16);
-                // `spool` lives until the request is done.
-                let result =
-                    target.post(content_type, Some(length), body(stream)).await;
-                drop(spool);
-                result
+                target.post(content_type, Some(length), body(stream)).await
             },
             UploadState::Streamed { finish, task, .. } => {
                 let _ = finish.send(true);
@@ -556,6 +623,30 @@ mod tests {
         let e: GspEndpoint = "http://h/ds?default".parse().unwrap();
         assert!(
             GspTarget::new(e, Some(g), GspDelivery::Buffered, None).is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_spool_is_handed_over_only_when_it_is_complete() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let file = AsyncFile::anonymous(std::env::temp_dir()).await.unwrap();
+        let (mut spool, written) = Spool::new(file);
+        spool.write_all(b"quads").await.unwrap();
+        spool.flush().await.unwrap();
+        drop(spool);
+        let mut file = written.await.unwrap();
+        file.seek(SeekFrom::Start(0)).await.unwrap();
+        let mut text = String::new();
+        file.read_to_string(&mut text).await.unwrap();
+        assert_eq!(text, "quads");
+
+        let file = AsyncFile::anonymous(std::env::temp_dir()).await.unwrap();
+        let (mut spool, written) = Spool::new(file);
+        spool.write_all(b"lost").await.unwrap();
+        drop(spool);
+        assert!(
+            written.await.is_err(),
+            "unflushed output is not posted"
         );
     }
 }

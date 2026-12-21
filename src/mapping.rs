@@ -62,6 +62,9 @@ pub use {
     prefix::PrefixSet,
 };
 
+/// How large a `--mapping` file may be.
+const MAX_FILE_BYTES: usize = 16 << 20;
+
 /// A parsed, validated mapping file.
 #[derive(Debug, Clone)]
 pub struct Mapping {
@@ -145,10 +148,12 @@ impl Mapping {
         Ok(self)
     }
 
-    pub fn from_file(path: &Path) -> anyhow::Result<Self> {
-        let text = std::fs::read_to_string(path).map_err(|e| {
-            anyhow::anyhow!("cannot read mapping {}: {e}", path.display())
-        })?;
+    pub async fn from_file(path: &Path) -> anyhow::Result<Self> {
+        let text = async_fs_io::read_string_bounded(path, MAX_FILE_BYTES)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!("cannot read mapping {}: {e}", path.display())
+            })?;
         Self::parse(&text)
             .map_err(|e| anyhow::anyhow!("mapping {}: {e:#}", path.display()))
     }

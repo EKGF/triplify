@@ -1,5 +1,7 @@
 //! `raw:rowDigest`: change capture between two captures of a keyed table.
 
+mod support;
+
 use {
     oxrdf::{Dataset, GraphName, NamedOrBlankNode, Term},
     oxrdfio::{RdfFormat, RdfParser},
@@ -23,7 +25,7 @@ key = { column = "Code" }
 
 async fn capture(csv: &str, mapping: Option<&str>) -> Dataset {
     let input = tempfile::tempdir().unwrap();
-    std::fs::write(input.path().join("c.csv"), csv).unwrap();
+    support::write(input.path().join("c.csv"), csv).await;
     let out = tempfile::tempdir().unwrap();
     let file = out.path().join("raw.nq");
     let summary = Triplify::new(
@@ -37,12 +39,12 @@ async fn capture(csv: &str, mapping: Option<&str>) -> Dataset {
     .await
     .unwrap();
     assert_eq!(summary.failed, 0);
-    parse(&file)
+    parse(&file).await
 }
 
-fn parse(file: &Path) -> Dataset {
+async fn parse(file: &Path) -> Dataset {
     RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(file).unwrap())
+        .for_slice(&support::read(file).await)
         .collect::<Result<_, _>>()
         .unwrap()
 }

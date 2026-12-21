@@ -1,6 +1,8 @@
 //! Compressed CSV, TSV and SQL dump files are captured as stored: their
 //! checksum covers the compressed bytes, and their content is decompressed.
 
+mod support;
+
 use {
     oxrdf::{Dataset, NamedNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -36,7 +38,7 @@ async fn capture(input: &Path) -> (triplify::Summary, Dataset) {
     .await
     .unwrap();
     let ds = RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap())
+        .for_slice(&support::read(&file).await)
         .collect::<Result<_, _>>()
         .unwrap();
     (summary, ds)
@@ -63,20 +65,20 @@ async fn gzip_and_zstd_text_sources_are_decompressed_and_checksummed_as_stored()
 {
     let input = tempfile::tempdir().unwrap();
     let csv_gz = gzip(b"id,name\n1,Acme\n");
-    std::fs::write(input.path().join("customers.csv.gz"), &csv_gz).unwrap();
-    std::fs::write(
+    support::write(input.path().join("customers.csv.gz"), &csv_gz).await;
+    support::write(
         input.path().join("orders.tsv.zst"),
         zstd::encode_all(&b"order\tamount\n1001\t250.00\n"[..], 3).unwrap(),
     )
-    .unwrap();
-    let dump = std::fs::read("tests/fixtures/pg_dump/db.sql").unwrap();
-    std::fs::write(input.path().join("db.sql.gz"), gzip(&dump)).unwrap();
+    .await;
+    let dump = support::read("tests/fixtures/pg_dump/db.sql").await;
+    support::write(input.path().join("db.sql.gz"), gzip(&dump)).await;
     // Formats that need random access are not read compressed.
-    std::fs::write(
+    support::write(
         input.path().join("book.xlsx.gz"),
         gzip(b"not read"),
     )
-    .unwrap();
+    .await;
 
     let (summary, ds) = capture(input.path()).await;
     assert_eq!((summary.sources, summary.failed), (3, 0));

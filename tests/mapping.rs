@@ -1,5 +1,7 @@
 //! `--mapping`: keyed row IRIs, prefix stripping and the mapped graph.
 
+mod support;
+
 use {
     oxrdf::{Dataset, Literal, NamedNode, NamedNodeRef, QuadRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -30,7 +32,11 @@ async fn run(input: &Path, mapping: &str) -> (Summary, Dataset) {
     .await
     .unwrap();
     let ds = RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap_or_default())
+        .for_slice(
+            &async_fs_io::read_bounded(&file, 1 << 30)
+                .await
+                .unwrap_or_default(),
+        )
         .collect::<Result<_, _>>()
         .unwrap();
     (summary, ds)
@@ -83,17 +89,17 @@ key = { column = "Code" }
 #[tokio::test]
 async fn a_key_mints_the_same_row_iri_after_reordering_and_edits() {
     let a = tempfile::tempdir().unwrap();
-    std::fs::write(
+    support::write(
         a.path().join("c.csv"),
         "Code,Name\n00123,Acme\n123,Bolt\n",
     )
-    .unwrap();
+    .await;
     let b = tempfile::tempdir().unwrap();
-    std::fs::write(
+    support::write(
         b.path().join("c.csv"),
         "Code,Name\n456,New\n123,Bolt Ltd\n00123,Acme\n",
     )
-    .unwrap();
+    .await;
     let (sa, da) = run(a.path(), KEYED).await;
     let (sb, db) = run(b.path(), KEYED).await;
     assert_eq!((sa.failed, sb.failed), (0, 0));
@@ -123,7 +129,7 @@ async fn duplicate_and_blank_keys_fail_the_source() {
         "Code,Name\n1,a\nNULL,b\n",
     ] {
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("c.csv"), body).unwrap();
+        support::write(d.path().join("c.csv"), body).await;
         let (s, _) = run(d.path(), KEYED).await;
         assert_eq!(s.failed, 1, "{body:?}");
     }
@@ -248,12 +254,12 @@ resource = true
 #[tokio::test]
 async fn keyed_rows_stripped_text_and_resources_combine() {
     let d = tempfile::tempdir().unwrap();
-    std::fs::write(
+    support::write(
         d.path().join("c.csv"),
         "Code,Name,Region\n00123,Acme,Company/Europe/Benelux\n00456,Bolt,\
          Company/Europe/Benelux\n00789,Cog,Company/Asia\n",
     )
-    .unwrap();
+    .await;
     let (s, ds) = run(d.path(), MAPPED).await;
     assert_eq!(s.failed, 0);
     let name = NamedNode::new(format!("{NS}name")).unwrap();
@@ -312,11 +318,11 @@ async fn keyed_rows_stripped_text_and_resources_combine() {
 #[tokio::test]
 async fn colliding_header_predicates_fail_the_source() {
     let d = tempfile::tempdir().unwrap();
-    std::fs::write(
+    support::write(
         d.path().join("c.csv"),
         "Customer ID,customer-id\n1,2\n",
     )
-    .unwrap();
+    .await;
     let (s, _) = run(
         d.path(),
         r#"
@@ -338,7 +344,7 @@ column = "customer-id"
 #[tokio::test]
 async fn sources_without_a_matching_rule_are_captured_as_before() {
     let d = tempfile::tempdir().unwrap();
-    std::fs::write(d.path().join("other.tsv"), "Code\n1\n").unwrap();
+    support::write(d.path().join("other.tsv"), "Code\n1\n").await;
     let (s, ds) = run(d.path(), KEYED).await;
     assert_eq!((s.sources, s.failed), (1, 0));
     assert_eq!(objects(&ds, raw::ROW_KEY).count(), 0);

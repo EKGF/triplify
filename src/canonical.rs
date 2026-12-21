@@ -16,6 +16,7 @@ mod run;
 use {
     crate::encode::EncodedLines,
     anyhow::Context,
+    async_fs_io::TempDir,
     merge::Merge,
     run::{Block, BlockWriter, FirstLine, UnsortedRun},
     sort_governor::{SortPlan, SortSession, SorterError},
@@ -23,7 +24,6 @@ use {
         collections::VecDeque,
         num::{NonZeroU16, ParseIntError},
     },
-    tempfile::TempDir,
     tokio::{
         io::{AsyncWrite, AsyncWriteExt},
         task::JoinHandle,
@@ -212,16 +212,18 @@ pub(crate) struct CanonicalSorter {
 }
 
 impl CanonicalSorter {
-    pub(crate) fn new(memory: SortMemory) -> anyhow::Result<Self> {
-        Self::new_in(memory, &std::env::temp_dir())
+    pub(crate) async fn new(memory: SortMemory) -> anyhow::Result<Self> {
+        Self::new_in(memory, &std::env::temp_dir()).await
     }
 
-    fn new_in(
+    async fn new_in(
         memory: SortMemory,
         parent: &std::path::Path,
     ) -> anyhow::Result<Self> {
-        let scratch = TempDir::with_prefix_in("triplify-sort-", parent)
-            .context("cannot create a temporary directory to sort in")?;
+        let scratch =
+            TempDir::create_private(parent, "triplify-sort-")
+                .await
+                .context("cannot create a temporary directory to sort in")?;
         Ok(Self {
             memory,
             gathering: UnsortedRun::default(),
@@ -388,10 +390,10 @@ impl CanonicalSorter {
         for level in &mut self.levels {
             level.session.abort().await?;
         }
-        let path = self.scratch.path().to_owned();
-        tokio::fs::remove_dir_all(&path)
+        self.scratch
+            .remove()
             .await
-            .with_context(|| format!("cannot remove {}", path.display()))
+            .context("cannot remove the sorted runs")
     }
 }
 
@@ -520,8 +522,13 @@ mod tests {
         }
     }
 
-    fn entries(dir: &std::path::Path) -> usize {
-        std::fs::read_dir(dir).unwrap().count()
+    async fn entries(dir: &std::path::Path) -> usize {
+        let mut dir = async_fs_io::DirectoryReader::open(dir).await.unwrap();
+        let mut count = 0;
+        while dir.next().await.unwrap().is_some() {
+            count += 1;
+        }
+        count
     }
 
     #[tokio::test]
@@ -531,10 +538,10 @@ mod tests {
             for encoding in [Encoding::NQuads, Encoding::NTriples] {
                 let dir = tempfile::tempdir().unwrap();
                 let mut sorter =
-                    CanonicalSorter::new_in(SMALL, dir.path()).unwrap();
+                    CanonicalSorter::new_in(SMALL, dir.path()).await.unwrap();
                 fill(&mut sorter, &batches, encoding).await;
                 assert_eq!(
-                    entries(sorter.scratch.path()) > 0,
+                    entries(sorter.scratch.path()).await > 0,
                     spills,
                     "{rows} rows"
                 );
@@ -546,7 +553,7 @@ mod tests {
                         oxrdf_canonical(&batches, encoding),
                     "{rows} rows, {encoding:?}"
                 );
-                assert_eq!(entries(dir.path()), 0, "runs are removed");
+                assert_eq!(entries(dir.path()).await, 0, "runs are removed");
             }
         }
     }
@@ -556,7 +563,8 @@ mod tests {
     async fn full_levels_merge_into_the_next() {
         let batches = batches(400);
         let dir = tempfile::tempdir().unwrap();
-        let mut sorter = CanonicalSorter::new_in(SMALL, dir.path()).unwrap();
+        let mut sorter =
+            CanonicalSorter::new_in(SMALL, dir.path()).await.unwrap();
         sorter.open_blocks = 0; // Two runs fill a level.
         fill(&mut sorter, &batches, Encoding::NQuads).await;
         let mut out = Vec::new();
@@ -567,13 +575,13 @@ mod tests {
             String::from_utf8(out).unwrap() ==
                 oxrdf_canonical(&batches, Encoding::NQuads)
         );
-        assert_eq!(entries(dir.path()), 0, "runs are removed");
+        assert_eq!(entries(dir.path()).await, 0, "runs are removed");
     }
 
     /// The escapes RDFC-1.0 prescribes, spelled out rather than compared.
     #[tokio::test]
     async fn escapes_exactly_what_canonical_nquads_escapes() {
-        let mut sorter = CanonicalSorter::new(SMALL).unwrap();
+        let mut sorter = CanonicalSorter::new(SMALL).await.unwrap();
         let text = "\0\u{7}\u{8}\t\n\u{B}\u{C}\r\u{E}\u{1F} \
                     \"'\\\u{7F}\u{80}é\u{FFFD}\u{FFFE}\u{FFFF}\u{1FFFE}";
         let triple = Triple {
@@ -632,12 +640,16 @@ mod tests {
     #[tokio::test]
     async fn runs_are_removed_after_a_failed_write() {
         let dir = tempfile::tempdir().unwrap();
-        let mut sorter = CanonicalSorter::new_in(SMALL, dir.path()).unwrap();
+        let mut sorter =
+            CanonicalSorter::new_in(SMALL, dir.path()).await.unwrap();
         fill(&mut sorter, &batches(400), Encoding::NQuads).await;
-        assert!(entries(sorter.scratch.path()) > 0, "spilled");
+        assert!(
+            entries(sorter.scratch.path()).await > 0,
+            "spilled"
+        );
         sorter.write_to(&mut Full).await.unwrap_err();
         sorter.close().await.unwrap();
-        assert_eq!(entries(dir.path()), 0);
+        assert_eq!(entries(dir.path()).await, 0);
     }
 
     /// Cancelled at every step: while filling, merging and writing.
@@ -647,7 +659,7 @@ mod tests {
         for polls in [1, 10, 40, 160, 640] {
             let dir = tempfile::tempdir().unwrap();
             let mut sorter =
-                CanonicalSorter::new_in(SMALL, dir.path()).unwrap();
+                CanonicalSorter::new_in(SMALL, dir.path()).await.unwrap();
             {
                 let work = async {
                     fill(&mut sorter, &batches, Encoding::NQuads).await;
@@ -665,14 +677,19 @@ mod tests {
                 .await;
             }
             sorter.close().await.unwrap();
-            assert_eq!(entries(dir.path()), 0, "after {polls} polls");
+            assert_eq!(
+                entries(dir.path()).await,
+                0,
+                "after {polls} polls"
+            );
         }
     }
 
     #[tokio::test]
     async fn a_line_beyond_the_budget_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let mut sorter = CanonicalSorter::new_in(SMALL, dir.path()).unwrap();
+        let mut sorter =
+            CanonicalSorter::new_in(SMALL, dir.path()).await.unwrap();
         let triple = Triple {
             subject:   node("urn:s".into()),
             predicate: raw::VALUE.into(),
@@ -694,7 +711,7 @@ mod tests {
             "{error:#}"
         );
         sorter.close().await.unwrap();
-        assert_eq!(entries(dir.path()), 0);
+        assert_eq!(entries(dir.path()).await, 0);
     }
 
     #[test]

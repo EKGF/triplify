@@ -20,6 +20,9 @@ const BUILT_IN: &[&str] = &[
     "NULL", "null", "Null", "\\N", "N/A", "n/a", "#N/A", "#NULL!", "NaN",
 ];
 
+/// How large a `--null-markers` file may be.
+const MAX_FILE_BYTES: usize = 16 << 20;
+
 /// The exact, whole-cell texts that are captured as absent, besides empty
 /// and whitespace-only text and a format's nulls; or, with
 /// [`NullMarkers::keep_all`], nothing at all.
@@ -47,10 +50,15 @@ impl NullMarkers {
     /// One marker per line, matched exactly. A line's trailing `\r` is not
     /// part of it and blank lines are ignored; there is no comment syntax,
     /// so `#N/A` is a marker. An empty file leaves only empty text as NULL.
-    pub fn from_file(path: &Path) -> anyhow::Result<Self> {
-        let text = std::fs::read_to_string(path).map_err(|e| {
-            anyhow::anyhow!("cannot read null markers {}: {e}", path.display())
-        })?;
+    pub async fn from_file(path: &Path) -> anyhow::Result<Self> {
+        let text = async_fs_io::read_string_bounded(path, MAX_FILE_BYTES)
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "cannot read null markers {}: {e}",
+                    path.display()
+                )
+            })?;
         Ok(Self::parse(&text))
     }
 

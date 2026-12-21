@@ -320,6 +320,6 @@ mod tests {
             }
             assert!(reader.next_value().unwrap().is_none());
         });
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        StalledDisk::assert_empty(dir.path());
     }
 }

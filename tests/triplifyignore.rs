@@ -1,6 +1,8 @@
 //! `.triplifyignore` files, in .gitignore syntax, decide which files are
 //! sources, and can re-include files that .gitignore excludes.
 
+mod support;
+
 use {
     oxrdf::Dataset,
     oxrdfio::{RdfFormat, RdfParser},
@@ -18,17 +20,17 @@ async fn ignored_files_are_not_sources_and_negation_overrides_gitignore() {
         .status()
         .unwrap();
     assert!(git.success());
-    std::fs::write(dir.join("orders.json"), r#"[{"id": 1}]"#).unwrap();
-    std::fs::write(dir.join("package.json"), r#"{"name": "app"}"#).unwrap();
-    std::fs::create_dir(dir.join("logs")).unwrap();
-    std::fs::write(dir.join("logs/run.csv"), "a\n1\n").unwrap();
-    std::fs::write(dir.join("generated.csv"), "b\n2\n").unwrap();
-    std::fs::write(dir.join(".gitignore"), "generated.csv\n").unwrap();
-    std::fs::write(
+    support::write(dir.join("orders.json"), r#"[{"id": 1}]"#).await;
+    support::write(dir.join("package.json"), r#"{"name": "app"}"#).await;
+    async_fs_io::create_dir(dir.join("logs")).await.unwrap();
+    support::write(dir.join("logs/run.csv"), "a\n1\n").await;
+    support::write(dir.join("generated.csv"), "b\n2\n").await;
+    support::write(dir.join(".gitignore"), "generated.csv\n").await;
+    support::write(
         dir.join(".triplifyignore"),
         "package.json\nlogs/\n!generated.csv\n",
     )
-    .unwrap();
+    .await;
 
     let out = tempfile::tempdir().unwrap();
     let file = out.path().join("raw.nq");
@@ -42,7 +44,7 @@ async fn ignored_files_are_not_sources_and_negation_overrides_gitignore() {
     .await
     .unwrap();
     let ds: Dataset = RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap())
+        .for_slice(&support::read(&file).await)
         .collect::<Result<_, _>>()
         .unwrap();
     let mut names: Vec<String> = ds

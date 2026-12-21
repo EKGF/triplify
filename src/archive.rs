@@ -12,10 +12,12 @@ use {
         location::Location,
         reader::SqlDialect,
         s3::{S3ObjectMeta, S3Store, S3Url},
+        scratch::{Scratch, ScratchDir},
         source::{Fingerprint, Source, SourceKind, describe_s3},
         vocab::{dcat, dcterms, prov, raw, rdf, spdx, xsd},
     },
     anyhow::{Context as _, ensure},
+    async_fs_io::{AsyncFile, BlockingFile, BlockingFs, with_blocking_fs},
     oxrdf::{Literal, NamedNode},
     std::{
         fmt,
@@ -23,8 +25,7 @@ use {
         path::{Path, PathBuf},
         sync::Arc,
     },
-    tempfile::TempDir,
-    tokio::io::AsyncWriteExt as _,
+    tokio_util::sync::CancellationToken,
     tracing::debug,
 };
 
@@ -70,93 +71,159 @@ impl ArchiveFormat {
             Self::TarGz => Some("application/gzip"),
         }
     }
+}
 
-    /// Extract the wanted members of the archive file at `archive` into
-    /// `into`, fingerprinting each as it is written.
-    fn extract(
-        self,
+/// The extraction of one archive's wanted members into the directory `into`,
+/// fingerprinting each as it is written. One native job: the archive
+/// libraries only read synchronously.
+struct Extraction<'a> {
+    fs:   &'a BlockingFs,
+    into: &'a Path,
+    /// Cancelled when nobody waits for the members any more.
+    stop: &'a CancellationToken,
+}
+
+impl Extraction<'_> {
+    fn run(
+        &self,
+        format: ArchiveFormat,
         archive: &Path,
-        into: &Path,
     ) -> anyhow::Result<Vec<Extracted>> {
-        let file = std::fs::File::open(archive)
+        let file = self
+            .fs
+            .open(archive)
             .with_context(|| format!("cannot open {}", archive.display()))?;
         let file = BufReader::new(file);
-        match self {
-            Self::Zip => extract_zip(file, into),
-            Self::Tar => extract_tar(file, into),
-            Self::TarGz => {
-                extract_tar(flate2::read::MultiGzDecoder::new(file), into)
+        match format {
+            ArchiveFormat::Zip => self.zip(file),
+            ArchiveFormat::Tar => self.tar(file),
+            ArchiveFormat::TarGz => {
+                self.tar(flate2::read::MultiGzDecoder::new(file))
             },
         }
     }
-}
 
-fn extract_zip(
-    file: BufReader<std::fs::File>,
-    into: &Path,
-) -> anyhow::Result<Vec<Extracted>> {
-    let mut zip =
-        zip::ZipArchive::new(file).context("not a readable zip archive")?;
-    let mut out = Vec::new();
-    for index in 0..zip.len() {
-        let entry = zip
-            .by_index_raw(index)
-            .with_context(|| format!("cannot read zip entry {index}"))?;
-        if entry.is_dir() {
-            continue;
+    fn zip(
+        &self,
+        file: BufReader<BlockingFile>,
+    ) -> anyhow::Result<Vec<Extracted>> {
+        let mut zip =
+            zip::ZipArchive::new(file).context("not a readable zip archive")?;
+        let mut out = Vec::new();
+        for index in 0..zip.len() {
+            let entry = zip
+                .by_index_raw(index)
+                .with_context(|| format!("cannot read zip entry {index}"))?;
+            if entry.is_dir() {
+                continue;
+            }
+            let name = entry.name().with_context(|| {
+                format!("zip entry {index} has no readable name")
+            })?;
+            let path = MemberPath::new(&name)?;
+            if !path.is_wanted() {
+                debug!("{path}: not a supported member, skipped");
+                continue;
+            }
+            ensure!(
+                !entry.encrypted(),
+                "{path}: encrypted members are not supported"
+            );
+            drop(entry);
+            let mut entry = zip
+                .by_index(index)
+                .with_context(|| format!("{path}: cannot read member"))?;
+            let size = entry.size();
+            out.extend(self.member(path, size, &mut entry, index)?);
         }
-        let name = entry.name().with_context(|| {
-            format!("zip entry {index} has no readable name")
-        })?;
-        let path = MemberPath::new(&name)?;
-        if !path.is_wanted() {
-            debug!("{path}: not a supported member, skipped");
-            continue;
+        Ok(out)
+    }
+
+    fn tar(&self, input: impl Read) -> anyhow::Result<Vec<Extracted>> {
+        let mut tar = tar::Archive::new(input);
+        let mut out = Vec::new();
+        let entries = tar.entries().context("not a readable tar archive")?;
+        for (index, entry) in entries.enumerate() {
+            let mut entry = entry.context("corrupt tar archive")?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
+            let name =
+                entry.path().context("tar entry has no readable path")?;
+            let name = name
+                .to_str()
+                .with_context(|| {
+                    format!("{}: not a UTF-8 path", name.display())
+                })?
+                .to_owned();
+            let path = MemberPath::new(&name)?;
+            if !path.is_wanted() {
+                debug!("{path}: not a supported member, skipped");
+                continue;
+            }
+            let size = entry.size();
+            out.extend(self.member(path, size, &mut entry, index)?);
         }
+        Ok(out)
+    }
+
+    /// Write the member to `<into>/<index>/<file name>`, keeping the file
+    /// name so readers see the member's extension. A `.sql` member is a
+    /// source only when it is a SQL dump; none when it is not.
+    fn member(
+        &self,
+        path: MemberPath,
+        size: u64,
+        input: &mut impl Read,
+        index: usize,
+    ) -> anyhow::Result<Option<Extracted>> {
+        let Some(mut kind) = path.kind() else {
+            anyhow::bail!("{path}: not a supported format")
+        };
+        let dir = self.into.join(index.to_string());
+        self.fs.create_dir(&dir)?;
+        let file = dir.join(path.file_name());
+        let mut out = std::io::BufWriter::new(self.fs.create_new(&file)?);
+        let mut fingerprint = Fingerprint::new(size);
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut written = 0u64;
+        loop {
+            ensure!(
+                !self.stop.is_cancelled(),
+                "{path}: extraction stopped"
+            );
+            let n = input
+                .read(&mut buf)
+                .with_context(|| format!("{path}: cannot read member"))?;
+            if n == 0 {
+                break;
+            }
+            fingerprint.observe(&buf[..n]);
+            out.write_all(&buf[..n])?;
+            written += n as u64;
+        }
+        out.flush()?;
         ensure!(
-            !entry.encrypted(),
-            "{path}: encrypted members are not supported"
+            written == size,
+            "{path}: {written} bytes read, but the archive declares {size}"
         );
-        drop(entry);
-        let mut entry = zip
-            .by_index(index)
-            .with_context(|| format!("{path}: cannot read member"))?;
-        let size = entry.size();
-        out.push(Extracted::write(
-            path, size, &mut entry, into, index,
-        )?);
-    }
-    Ok(out)
-}
-
-fn extract_tar(
-    input: impl Read,
-    into: &Path,
-) -> anyhow::Result<Vec<Extracted>> {
-    let mut tar = tar::Archive::new(input);
-    let mut out = Vec::new();
-    let entries = tar.entries().context("not a readable tar archive")?;
-    for (index, entry) in entries.enumerate() {
-        let mut entry = entry.context("corrupt tar archive")?;
-        if !entry.header().entry_type().is_file() {
-            continue;
+        if kind == SourceKind::Sql {
+            let Some(dialect) = SqlDialect::of_file(self.fs, &file) else {
+                debug!("{path}: not a SQL dump, skipped");
+                return Ok(None);
+            };
+            kind = dialect.kind();
         }
-        let name = entry.path().context("tar entry has no readable path")?;
-        let name = name
-            .to_str()
-            .with_context(|| format!("{}: not a UTF-8 path", name.display()))?
-            .to_owned();
-        let path = MemberPath::new(&name)?;
-        if !path.is_wanted() {
-            debug!("{path}: not a supported member, skipped");
-            continue;
-        }
-        let size = entry.size();
-        out.push(Extracted::write(
-            path, size, &mut entry, into, index,
-        )?);
+        let (digest, git_blob) = fingerprint.finish();
+        Ok(Some(Extracted {
+            path,
+            kind,
+            file,
+            size,
+            digest,
+            git_blob,
+        }))
     }
-    Ok(out)
 }
 
 /// A member's path inside its archive: relative, without `.` or empty
@@ -223,48 +290,11 @@ impl fmt::Display for MemberPath {
 /// One member written to disk, with its fingerprint.
 struct Extracted {
     path:     MemberPath,
+    kind:     SourceKind,
     file:     PathBuf,
     size:     u64,
     digest:   ContentDigest,
     git_blob: String,
-}
-
-impl Extracted {
-    /// Write the member to `<into>/<index>/<file name>`, keeping the file
-    /// name so readers see the member's extension.
-    fn write(
-        path: MemberPath,
-        size: u64,
-        input: &mut impl Read,
-        into: &Path,
-        index: usize,
-    ) -> anyhow::Result<Self> {
-        let dir = into.join(index.to_string());
-        std::fs::create_dir(&dir)?;
-        let file = dir.join(path.file_name());
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&file)?);
-        let mut fingerprint = Fingerprint::new(size);
-        let mut buf = vec![0u8; 256 * 1024];
-        let mut written = 0u64;
-        loop {
-            let n = input
-                .read(&mut buf)
-                .with_context(|| format!("{path}: cannot read member"))?;
-            if n == 0 {
-                break;
-            }
-            fingerprint.observe(&buf[..n]);
-            out.write_all(&buf[..n])?;
-            written += n as u64;
-        }
-        out.flush()?;
-        ensure!(
-            written == size,
-            "{path}: {written} bytes read, but the archive declares {size}"
-        );
-        let (digest, git_blob) = fingerprint.finish();
-        Ok(Self { path, file, size, digest, git_blob })
-    }
 }
 
 /// A zip or tar archive found by the walker, not yet opened.
@@ -286,10 +316,10 @@ impl ArchiveCandidate {
     /// Fingerprint the archive and extract its source members into a new
     /// directory under `scratch`. Any corrupt entry, unsafe path or
     /// encrypted member fails the whole archive.
-    pub async fn open(
+    pub(crate) async fn open(
         self,
         store: &S3Store,
-        scratch: &Path,
+        scratch: &Scratch,
     ) -> anyhow::Result<Vec<Source>> {
         let label = self.to_string();
         self.open_inner(store, scratch).await.with_context(|| label)
@@ -298,19 +328,22 @@ impl ArchiveCandidate {
     async fn open_inner(
         self,
         store: &S3Store,
-        scratch: &Path,
+        scratch: &Scratch,
     ) -> anyhow::Result<Vec<Source>> {
         let dir = Arc::new(
-            TempDir::new_in(scratch)
+            scratch
+                .directory()
+                .await
                 .context("cannot create a temporary directory")?,
         );
         let (file, archive) = match self.location {
             Location::Local(path) => {
-                let path = tokio::fs::canonicalize(&path).await.with_context(
-                    || format!("cannot resolve {}", path.display()),
-                )?;
-                let size = tokio::fs::metadata(&path).await?.len();
-                let input = tokio::fs::File::open(&path).await?;
+                let path =
+                    async_fs_io::canonicalize(&path).await.with_context(
+                        || format!("cannot resolve {}", path.display()),
+                    )?;
+                let size = async_fs_io::metadata(&path).await?.len();
+                let input = AsyncFile::open(&path).await?;
                 let (digest, _) = Fingerprint::new(size).read(input).await?;
                 let archive = ArchiveRef {
                     iris: ArchiveIris::new(digest),
@@ -336,40 +369,32 @@ impl ArchiveCandidate {
         };
         let archive = Arc::new(archive);
         let into = dir.path().join("members");
-        tokio::fs::create_dir(&into).await?;
+        async_fs_io::create_dir(&into).await?;
         let format = self.format;
+        let stop = CancellationToken::new();
+        // Giving up on this future stops the extraction as well.
+        let _stop_on_drop = stop.clone().drop_guard();
         let extracted = {
             let file = file.clone();
-            tokio::task::spawn_blocking(move || format.extract(&file, &into))
-                .await??
+            with_blocking_fs(move |fs| {
+                let extraction = Extraction { fs, into: &into, stop: &stop };
+                extraction.run(format, &file)
+            })
+            .await?
         };
         // A downloaded archive is no longer needed once extracted.
         if matches!(archive.location, ArchiveLocation::S3 { .. }) {
-            tokio::fs::remove_file(&file).await?;
+            async_fs_io::remove_file(&file).await?;
         }
         let mut sources = Vec::with_capacity(extracted.len());
         for e in extracted {
-            let Some(mut kind) = e.path.kind() else {
-                anyhow::bail!(
-                    "{}: extracted but not a supported format",
-                    e.path
-                )
-            };
-            // A `.sql` member is a source only when it is a SQL dump.
-            if kind == SourceKind::Sql {
-                let Some(dialect) = SqlDialect::of_file(&e.file) else {
-                    debug!("{}: not a SQL dump, skipped", e.path);
-                    continue;
-                };
-                kind = dialect.kind();
-            }
             let member = ArchiveMember {
                 path:    e.path,
                 archive: Arc::clone(&archive),
                 scratch: Arc::clone(&dir),
             };
             sources.push(Source::member(
-                e.file, member, kind, e.size, e.digest, e.git_blob,
+                e.file, member, e.kind, e.size, e.digest, e.git_blob,
             ));
         }
         Ok(sources)
@@ -392,7 +417,7 @@ async fn download(
     use sha2::Digest as _;
     let meta = store.head(url).await?;
     let mut body = store.get(url, &meta, None).await?;
-    let mut out = tokio::fs::File::create(file).await?;
+    let mut out = AsyncFile::create(file).await?;
     let mut sha256 = sha2::Sha256::new();
     let mut received = 0u64;
     while let Some(chunk) = body
@@ -538,7 +563,7 @@ impl ArchiveRef {
 pub struct ArchiveMember {
     path:    MemberPath,
     archive: Arc<ArchiveRef>,
-    scratch: Arc<TempDir>,
+    scratch: Arc<ScratchDir>,
 }
 
 impl ArchiveMember {
@@ -606,5 +631,22 @@ mod tests {
                 "{skipped}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn an_extraction_nobody_waits_for_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let into = dir.path().to_owned();
+        let result = with_blocking_fs(move |fs| {
+            let stop = CancellationToken::new();
+            stop.cancel();
+            let extraction = Extraction { fs, into: &into, stop: &stop };
+            let path = MemberPath::new("a.csv")?;
+            // Endless: only the token can end this.
+            extraction.member(path, 1, &mut std::io::repeat(b'x'), 0)
+        })
+        .await;
+        let error = result.err().unwrap().to_string();
+        assert_eq!(error, "a.csv: extraction stopped");
     }
 }

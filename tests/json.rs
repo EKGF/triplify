@@ -2,6 +2,8 @@
 //! order of first appearance, values keep JSON's types, and arrays and
 //! objects are composite values.
 
+mod support;
+
 use {
     oxrdf::{Dataset, Literal, NamedNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
@@ -16,7 +18,7 @@ use {
 /// Capture one file; `None` when the source failed.
 async fn capture(name: &str, content: &[u8]) -> Option<Dataset> {
     let input = tempfile::tempdir().unwrap();
-    std::fs::write(input.path().join(name), content).unwrap();
+    support::write(input.path().join(name), content).await;
     let out = tempfile::tempdir().unwrap();
     let file = out.path().join("raw.nq");
     let summary = Triplify::new(
@@ -34,7 +36,7 @@ async fn capture(name: &str, content: &[u8]) -> Option<Dataset> {
     }
     Some(
         RdfParser::from_format(RdfFormat::NQuads)
-            .for_slice(&std::fs::read(&file).unwrap())
+            .for_slice(&support::read(&file).await)
             .collect::<Result<_, _>>()
             .unwrap(),
     )
@@ -248,11 +250,11 @@ async fn gzip_compressed_json_lines_are_read_as_stored() {
 #[tokio::test]
 async fn keep_nulls_captures_nulls_empty_text_and_markers() {
     let input = tempfile::tempdir().unwrap();
-    std::fs::write(
+    support::write(
         input.path().join("t.jsonl"),
         "{\"a\": null, \"b\": \"\", \"c\": \"NULL\", \"d\": [1, null]}\n",
     )
-    .unwrap();
+    .await;
     let out = tempfile::tempdir().unwrap();
     let file = out.path().join("raw.nq");
     Triplify::new(
@@ -266,7 +268,7 @@ async fn keep_nulls_captures_nulls_empty_text_and_markers() {
     .await
     .unwrap();
     let ds: Dataset = RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap())
+        .for_slice(&support::read(&file).await)
         .collect::<Result<_, _>>()
         .unwrap();
     // `a` and the list's second member are nulls; "" and "NULL" are text.

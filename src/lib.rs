@@ -32,6 +32,8 @@ pub mod reader;
 pub mod row_digest;
 #[cfg(feature = "standalone")]
 pub mod s3;
+#[cfg(feature = "standalone")]
+mod scratch;
 pub mod source;
 pub mod spill;
 #[cfg(feature = "standalone")]

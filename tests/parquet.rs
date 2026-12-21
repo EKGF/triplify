@@ -2,6 +2,8 @@
 
 #![cfg(feature = "standalone")]
 
+mod support;
+
 use {
     arrow_array::{
         ArrayRef,
@@ -25,7 +27,7 @@ use {
     },
 };
 
-fn write_fixture(path: &std::path::Path) {
+async fn write_fixture(path: &std::path::Path) {
     let columns: Vec<(&str, ArrayRef)> = vec![
         ("id", Arc::new(Int64Array::from(vec![1, 2, 3]))),
         (
@@ -66,10 +68,12 @@ fn write_fixture(path: &std::path::Path) {
         ),
     ];
     let batch = RecordBatch::try_from_iter(columns).unwrap();
-    let file = std::fs::File::create(path).unwrap();
-    let mut writer = ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+    let mut file = Vec::new();
+    let mut writer =
+        ArrowWriter::try_new(&mut file, batch.schema(), None).unwrap();
     writer.write(&batch).unwrap();
     writer.close().unwrap();
+    support::write(path, file).await;
 }
 
 fn literals(ds: &Dataset, p: NamedNodeRef<'_>) -> Vec<(String, String)> {
@@ -95,7 +99,7 @@ fn literals(ds: &Dataset, p: NamedNodeRef<'_>) -> Vec<(String, String)> {
 #[tokio::test]
 async fn parquet_values_keep_schema_types() {
     let input = tempfile::tempdir().unwrap();
-    write_fixture(&input.path().join("orders.parquet"));
+    write_fixture(&input.path().join("orders.parquet")).await;
     let out_dir = tempfile::tempdir().unwrap();
     let out = out_dir.path().join("raw.nq");
     let summary = Triplify::new(
@@ -108,7 +112,7 @@ async fn parquet_values_keep_schema_types() {
     .unwrap();
     assert_eq!((summary.sources, summary.failed), (1, 0));
     let ds: Dataset = RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&out).unwrap())
+        .for_slice(&support::read(&out).await)
         .collect::<Result<_, _>>()
         .unwrap();
 
@@ -176,7 +180,7 @@ async fn parquet_values_keep_schema_types() {
 #[tokio::test]
 async fn parquet_ignores_no_header() {
     let input = tempfile::tempdir().unwrap();
-    write_fixture(&input.path().join("orders.parquet"));
+    write_fixture(&input.path().join("orders.parquet")).await;
     let out_dir = tempfile::tempdir().unwrap();
     let out = out_dir.path().join("raw.nq");
     Triplify::new(
@@ -188,7 +192,7 @@ async fn parquet_ignores_no_header() {
     .await
     .unwrap();
     let ds: Dataset = RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&out).unwrap())
+        .for_slice(&support::read(&out).await)
         .collect::<Result<_, _>>()
         .unwrap();
     let rows = ds

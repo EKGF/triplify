@@ -1,5 +1,7 @@
 //! Empty text and null markers are captured as no value.
 
+mod support;
+
 use {
     oxrdf::Dataset,
     oxrdfio::{RdfFormat, RdfParser},
@@ -28,7 +30,7 @@ async fn literals(input: &Path, nulls: NullMarkers) -> BTreeSet<String> {
     .await
     .unwrap();
     let ds: Dataset = RdfParser::from_format(RdfFormat::NQuads)
-        .for_slice(&std::fs::read(&file).unwrap())
+        .for_slice(&support::read(&file).await)
         .collect::<Result<_, _>>()
         .unwrap();
     ds.iter()
@@ -42,12 +44,12 @@ async fn literals(input: &Path, nulls: NullMarkers) -> BTreeSet<String> {
         .collect()
 }
 
-fn csv(dir: &Path) {
-    std::fs::write(
+async fn csv(dir: &Path) {
+    support::write(
         dir.join("codes.csv"),
         "code,note\nNA,\"\"\n\\N,   \nNULL,kept\n#N/A,None\n",
     )
-    .unwrap();
+    .await;
 }
 
 fn set(items: &[&str]) -> BTreeSet<String> {
@@ -57,7 +59,7 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 #[tokio::test]
 async fn csv_empty_whitespace_and_built_in_markers_are_no_value() {
     let input = tempfile::tempdir().unwrap();
-    csv(input.path());
+    csv(input.path()).await;
     assert_eq!(
         literals(input.path(), NullMarkers::default()).await,
         set(&["NA", "kept", "None"]),
@@ -67,23 +69,23 @@ async fn csv_empty_whitespace_and_built_in_markers_are_no_value() {
 #[tokio::test]
 async fn a_marker_file_replaces_the_built_in_list() {
     let input = tempfile::tempdir().unwrap();
-    csv(input.path());
+    csv(input.path()).await;
     let dir = tempfile::tempdir().unwrap();
     let list = dir.path().join("nulls.txt");
-    std::fs::write(&list, "NA\r\nNone\n").unwrap();
+    support::write(&list, "NA\r\nNone\n").await;
     assert_eq!(
         literals(
             input.path(),
-            NullMarkers::from_file(&list).unwrap()
+            NullMarkers::from_file(&list).await.unwrap()
         )
         .await,
         set(&["\\N", "NULL", "kept", "#N/A"]),
     );
-    std::fs::write(&list, "").unwrap();
+    support::write(&list, "").await;
     assert_eq!(
         literals(
             input.path(),
-            NullMarkers::from_file(&list).unwrap()
+            NullMarkers::from_file(&list).await.unwrap()
         )
         .await,
         set(&["NA", "\\N", "NULL", "kept", "#N/A", "None"]),

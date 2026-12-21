@@ -10,18 +10,22 @@ use {
         temporal::{SinceEpoch, Written},
     },
     anyhow::Context,
+    async_fs_io::{BlockingFile, BlockingFs, FsError, with_blocking_fs},
     calamine::{
         Data,
         DataRef,
+        Ods,
         Reader,
         Sheets,
-        open_workbook_auto,
+        Xls,
+        Xlsb,
+        Xlsx,
         open_workbook_auto_from_rs,
     },
     std::{
         collections::BTreeMap,
-        io::{Read, Seek},
-        path::PathBuf,
+        io::{BufReader, Read, Seek},
+        path::{Path, PathBuf},
     },
     tracing::warn,
 };
@@ -83,13 +87,12 @@ pub async fn read(
     input: Input,
     emitter: SourceEmitter,
 ) -> anyhow::Result<SourceEmitter> {
-    tokio::task::spawn_blocking(move || {
+    with_blocking_fs(move |fs| {
         match input {
             Input::Path(path) => {
-                let workbook =
-                    open_workbook_auto(&path).with_context(|| {
-                        format!("cannot open {}", path.display())
-                    })?;
+                let workbook = open_file(fs, &path).with_context(|| {
+                    format!("cannot open {}", path.display())
+                })?;
                 read_blocking(workbook, emitter)
             },
             Input::Bytes(bytes) => {
@@ -100,7 +103,36 @@ pub async fn read(
             },
         }
     })
-    .await?
+    .await
+}
+
+/// Open the workbook at `path` as the format its extension names, as
+/// calamine does for a file it opens itself; any other spelling of the
+/// extension is tried as each format.
+fn open_file(
+    fs: &BlockingFs,
+    path: &Path,
+) -> anyhow::Result<Sheets<BufReader<BlockingFile>>> {
+    let file = || Ok::<_, FsError>(BufReader::new(fs.open(path)?));
+    Ok(match path.extension().and_then(|e| e.to_str()) {
+        Some("xls") => Sheets::Xls(Xls::new(file()?)?),
+        Some("xlsx" | "xlsm") => Sheets::Xlsx(Xlsx::new(file()?)?),
+        Some("xlsb") => Sheets::Xlsb(Xlsb::new(file()?)?),
+        Some("ods") => Sheets::Ods(Ods::new(file()?)?),
+        _ => {
+            if let Ok(xls) = Xls::new(file()?) {
+                Sheets::Xls(xls)
+            } else if let Ok(xlsx) = Xlsx::new(file()?) {
+                Sheets::Xlsx(xlsx)
+            } else if let Ok(xlsb) = Xlsb::new(file()?) {
+                Sheets::Xlsb(xlsb)
+            } else if let Ok(ods) = Ods::new(file()?) {
+                Sheets::Ods(ods)
+            } else {
+                anyhow::bail!("not a workbook")
+            }
+        },
+    })
 }
 
 fn read_blocking<RS: Read + Seek>(
@@ -330,5 +362,26 @@ mod tests {
             lexical(CellValue::iso_date_time("2016-12-31T23:59:60")),
             None
         );
+    }
+
+    /// An extension in capitals is as good, whatever the format inside.
+    #[tokio::test]
+    async fn the_format_is_found_for_any_spelling_of_the_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("BOOK.XLS");
+        let mut workbook = rust_xlsxwriter::Workbook::new();
+        workbook.add_worksheet().write_string(0, 0, "a").unwrap();
+        let bytes = workbook.save_to_buffer().unwrap();
+        async_fs_io::write_bytes(&path, &bytes).await.unwrap();
+        let found = with_blocking_fs(move |fs| {
+            anyhow::Ok(matches!(open_file(fs, &path)?, Sheets::Xlsx(_)))
+        });
+        assert!(found.await.unwrap());
+        let missing = dir.path().join("gone.xlsx");
+        let error =
+            with_blocking_fs(move |fs| open_file(fs, &missing).map(|_| ()))
+                .await
+                .unwrap_err();
+        assert!(error.to_string().contains("gone.xlsx"), "{error}");
     }
 }
