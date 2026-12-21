@@ -38,8 +38,9 @@ Each CSV row becomes about 43 quads: one `raw:Row`, plus four quads for each
   number of rows.
 - **Parallel encoding.** Producers hand structured batches to a pool of
   encoder threads. N-Quads is a set of lines, so batches can be encoded and
-  written in any order, and one large file uses all cores. The encoder writes
-  bytes directly and produces exactly the bytes of oxrdf's N-Quads form.
+  written in any order, and one large file uses all cores. The encoder is
+  [rdf-line-codec](https://crates.io/crates/rdf-line-codec); it copies no term
+  before writing it.
 - **Parallel gzip.** `.gz` output is compressed on all cores into a single
   standard gzip member, as `pigz` does, so any gzip reader can decompress it.
 - **Cheap identifiers.** Row and column IRIs are minted once and shared
@@ -48,21 +49,31 @@ Each CSV row becomes about 43 quads: one `raw:Row`, plus four quads for each
 - **Typed fast paths.** XLSX is read cell by cell, and Parquet in Arrow record
   batches.
 
-TriG output is serialized by a single writer.
+TriG output is serialized by a single writer. Each IRI is validated, but one
+that repeats within a batch is validated once.
 
 ## Canonical output
 
 `--canonical` sorts the encoded lines within a fixed memory budget
 (`--canonical-memory`, 256 MiB by default) and on disk beyond it. Measured on
-an Apple M3 Max with 16 cores, writing N-Quads to a file:
+an Apple M3 Max with 16 cores, writing N-Quads:
 
-| Input | Output lines | Time | CPU time | Peak memory |
-| --- | --- | --- | --- | --- |
-| CSV, 200,000 rows × 10 columns (17 MB), 0.3.7 | 10.2M | 82.8 s | 81 s | 17.7 GiB |
-| same, sorted on disk | 10.2M | 15.1 s | 16 s | 538 MiB |
-| CSV, 3.5M rows × 10 columns (295 MB), sorted on disk | 178M (32.6 GB) | 409 s | 418 s | 507 MiB |
+| Input | Output lines | Version | Time | CPU time | Peak memory |
+| --- | --- | --- | --- | --- | --- |
+| CSV, 200,000 rows × 10 columns (17 MB) | 10.2M | 0.3.8 | 13.8 s | 15.1 s | 539 MiB |
+| same | 10.2M | after 0.3.10 | 2.6 s | 4.8 s | 288 MiB |
+| CSV, 3.5M rows × 10 columns (309 MB) | 178M (32.6 GB) | after 0.3.10 | 71 s | 102 s | 360 MiB |
 
 Peak memory is that of the whole process.
+
+- **Runs on several threads.** Up to four threads each sort a run of lines and
+  drop its duplicates. Comparisons start after the prefix that all lines of a
+  run share.
+- **Blocks, not lines.** A sorted run is packed into 32 KiB blocks, in which
+  each line stores only what differs from the line before it. Only whole
+  blocks are spilled and read back.
+- **One merge.** A block is opened when its first line is due, so merging holds
+  one block for each run.
 
 ## Memory
 

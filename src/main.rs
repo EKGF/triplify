@@ -277,6 +277,10 @@ impl Interrupted {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if cli.canonical {
+        cli.canonical_memory.unwrap_or_default().limit_allocator();
+    }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(

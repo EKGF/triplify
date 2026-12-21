@@ -77,6 +77,15 @@ pub enum Encoding {
 
 #[cfg(feature = "standalone")]
 impl Encoding {
+    /// Bytes to reserve per line: about a fifth more than the lines of a
+    /// table take, so that a batch rarely has to grow its buffer.
+    fn typical_line(self) -> usize {
+        match self {
+            Self::NQuads => 224,
+            Self::NTriples => 160,
+        }
+    }
+
     /// Encode a structured batch; encoded batches pass through.
     pub fn encode(self, batch: QuadBatch) -> Result<QuadBatch, EncodeError> {
         let QuadBatch::Triples { graph, triples } = batch else {
@@ -90,7 +99,7 @@ impl Encoding {
             Self::NQuads => GraphView::Iri(graph.as_ref().as_ref().view()?),
             Self::NTriples => GraphView::Default,
         };
-        let mut bytes = Vec::with_capacity(triples.len() * 160);
+        let mut bytes = Vec::with_capacity(triples.len() * self.typical_line());
         for t in &triples {
             encoder
                 .encode_nquad(QuadView::new(t.view()?, graph), &mut bytes)?;

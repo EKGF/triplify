@@ -5,23 +5,46 @@
 //! nodes ([`EncodedLines`] can only hold ground quads), so nothing needs a
 //! label and canonicalization is an external sort of the encoded lines that
 //! drops duplicates. UTF-8 sorts by code point when compared by byte.
+//!
+//! Several threads sort runs of lines and pack them into blocks. The blocks,
+//! not the lines, are what `sort-governor` sorts and spills, by their first
+//! line; merging then opens each block when its first line is due.
+
+mod merge;
+mod run;
 
 use {
     crate::encode::EncodedLines,
     anyhow::Context,
-    bytes::Bytes,
-    futures::TryStreamExt,
-    serde::{Deserialize, Serialize},
-    sort_governor::{SortOutput, SortPlan, SortSession, SorterError},
-    std::num::{NonZeroU16, ParseIntError},
+    merge::Merge,
+    run::{Block, BlockWriter, FirstLine, UnsortedRun},
+    sort_governor::{SortPlan, SortSession, SorterError},
+    std::{
+        collections::VecDeque,
+        num::{NonZeroU16, ParseIntError},
+    },
     tempfile::TempDir,
-    tokio::io::{AsyncWrite, AsyncWriteExt},
+    tokio::{
+        io::{AsyncWrite, AsyncWriteExt},
+        task::JoinHandle,
+    },
 };
 
 const MIB: usize = 1 << 20;
 
 /// Runs merged at once; more runs are merged in passes.
 const FAN_IN: u32 = 64;
+
+/// Runs are sorted on at most this many threads, so that the budget still
+/// gives each of them a long run.
+const MAX_SORTERS: usize = 4;
+
+/// The longest run; longer ones sort slower, and merging can hold enough of
+/// these.
+const MAX_RUN_BYTES: usize = 16 << 20;
+
+/// The largest block. Merging holds one for every run.
+const BLOCK_BYTES: usize = 32 << 10;
 
 /// Sorted lines gathered before each write to the output.
 const WRITE_BYTES: usize = 256 << 10;
@@ -55,13 +78,61 @@ impl SortMemory {
         Ok(Self { mebibytes })
     }
 
+    /// Make glibc return freed memory to the system, for the whole process.
+    ///
+    /// By default glibc keeps ever larger freed buffers in every thread's
+    /// arena, which can take more than the budget again. Fixed limits
+    /// prevent that, but returning buffers too eagerly costs time, so a
+    /// larger budget lets it keep larger ones.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    pub fn limit_allocator(self) {
+        const TRIM: libc::c_int = 8 << 20;
+        // A 64th of the budget.
+        let largest = (libc::c_int::from(self.mebibytes.get()) << 14)
+            .clamp(1 << 20, 4 << 20);
+        // SAFETY: `mallopt` only sets parameters of the allocator. A refusal
+        // leaves the default, which is correct but uses more memory.
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, largest);
+            libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM);
+        }
+    }
+
     fn bytes(self) -> usize { usize::from(self.mebibytes.get()) * MIB }
 
-    /// The sorter spills a run when it fills this share of the budget; the
-    /// rest is for merging.
+    /// What one `sort-governor` session may use. There are two while a
+    /// level is merged into the next.
+    fn session(self) -> usize { self.bytes() / 4 }
+
+    /// What gathering and sorting runs may use.
+    fn sorting(self) -> usize { self.bytes() / 8 * 5 }
+
+    /// What open blocks may use while merging, when nothing is being sorted
+    /// but a run may be gathering.
+    fn open_blocks(self) -> usize { self.bytes() / 8 * 3 }
+
+    /// The size of a block, unless one line is longer.
+    fn block_bytes(self) -> usize { BLOCK_BYTES.min(self.bytes() / 2048) }
+
+    /// Runs sorted at once. Each takes its lines, as much again for its
+    /// blocks, and an index.
+    fn sorters(self) -> usize {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        cores
+            .min(MAX_SORTERS)
+            .min(self.sorting() / (4 * MIB))
+            .max(1)
+    }
+
+    /// Lines gathered for one run.
+    fn run_bytes(self) -> usize {
+        let share = self.sorting() * 4 / (4 + 9 * self.sorters());
+        share.min(MAX_RUN_BYTES)
+    }
+
     fn plan(self) -> SortPlan {
         SortPlan::External {
-            run_buffer_bytes: self.bytes() / 8,
+            run_buffer_bytes: self.session() / 8,
             max_fan_in:       FAN_IN,
         }
     }
@@ -88,19 +159,35 @@ impl std::fmt::Display for SortMemory {
     }
 }
 
-/// One canonical N-Quads or N-Triples line, with its line feed. Cloning
-/// shares the bytes.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
-)]
-#[serde(transparent)]
-struct CanonicalLine(Bytes);
+/// Sorted runs, whose blocks one session keeps.
+struct Level {
+    session:       SortSession<FirstLine, Block>,
+    runs:          usize,
+    largest_block: usize,
+}
 
-impl CanonicalLine {
-    /// Bytes the sorter accounts for: a row read back from a run holds its
-    /// key and its value in separate buffers.
-    fn retained_bytes(&self) -> usize {
-        2 * (self.0.len() + std::mem::size_of::<Self>())
+impl Level {
+    fn new(memory: SortMemory, scratch: &TempDir) -> Self {
+        let session =
+            SortSession::with_temp_dir(memory.plan(), scratch.path(), false)
+                .with_memory_limit_bytes(memory.session() as u64);
+        Self {
+            session,
+            runs: 0,
+            largest_block: memory.block_bytes(),
+        }
+    }
+
+    /// Whether one more run could take more open blocks than fit in memory.
+    fn is_full(&self, open_blocks: usize) -> bool {
+        self.runs >= 2 && (self.runs + 1) * self.largest_block > open_blocks
+    }
+
+    async fn push(&mut self, block: Block) -> Result<(), SorterError> {
+        let first = block.first_line();
+        let retained = block.retained_bytes(&first);
+        self.largest_block = self.largest_block.max(retained);
+        self.session.push_with_size(first, block, retained).await
     }
 }
 
@@ -110,11 +197,18 @@ impl CanonicalLine {
 /// before; dropping the sorter removes it too, without waiting for
 /// file operations still in flight.
 pub(crate) struct CanonicalSorter {
-    memory:  SortMemory,
-    session: SortSession<CanonicalLine, CanonicalLine>,
-    sorted:  Option<SortOutput<CanonicalLine>>,
+    memory:      SortMemory,
+    gathering:   UnsortedRun,
+    /// Emptied runs, whose buffers are used again.
+    spare:       Vec<UnsortedRun>,
+    sorting:     VecDeque<JoinHandle<(Vec<Block>, UnsortedRun)>>,
+    /// Bytes of blocks that merging may hold open.
+    open_blocks: usize,
+    /// A full level is merged into one run of the next.
+    levels:      Vec<Level>,
+    merging:     Option<Merge>,
     // Last, so that it is dropped last.
-    scratch: TempDir,
+    scratch:     TempDir,
 }
 
 impl CanonicalSorter {
@@ -128,10 +222,16 @@ impl CanonicalSorter {
     ) -> anyhow::Result<Self> {
         let scratch = TempDir::with_prefix_in("triplify-sort-", parent)
             .context("cannot create a temporary directory to sort in")?;
-        let session =
-            SortSession::with_temp_dir(memory.plan(), scratch.path(), true)
-                .with_memory_limit_bytes(memory.bytes() as u64);
-        Ok(Self { memory, session, sorted: None, scratch })
+        Ok(Self {
+            memory,
+            gathering: UnsortedRun::default(),
+            spare: Vec::new(),
+            sorting: VecDeque::new(),
+            open_blocks: memory.open_blocks(),
+            levels: vec![Level::new(memory, &scratch)],
+            merging: None,
+            scratch,
+        })
     }
 
     fn explain(&self, error: SorterError) -> anyhow::Error {
@@ -148,24 +248,110 @@ impl CanonicalSorter {
         anyhow::Error::new(error).context(hint)
     }
 
-    /// Add the lines of one batch, spilling when the budget is full.
+    /// Add the lines of one batch, sorting a run when there are enough.
     pub(crate) async fn push(
         &mut self,
         lines: EncodedLines,
     ) -> anyhow::Result<()> {
-        let mut rest = Bytes::from(lines.into_bytes());
-        // Literals escape line feeds and IRIs cannot hold any, so each one
-        // ends a line.
-        while let Some(end) = memchr::memchr(b'\n', &rest) {
-            let line = CanonicalLine(rest.split_to(end + 1));
-            let retained = line.retained_bytes();
-            let pushed = self
-                .session
-                .push_with_size(line.clone(), line, retained)
-                .await;
-            pushed.map_err(|e| self.explain(e))?;
+        let size = self.memory.run_bytes();
+        self.gathering.push(&lines, size);
+        drop(lines);
+        if self.gathering.bytes() >= size {
+            self.sort_gathered().await?;
         }
         Ok(())
+    }
+
+    /// Sort the gathered lines on another thread, once one is free.
+    async fn sort_gathered(&mut self) -> anyhow::Result<()> {
+        while self.sorting.len() >= self.memory.sorters() {
+            self.store_sorted().await?;
+        }
+        let empty = self.spare.pop().unwrap_or_default();
+        let mut run = std::mem::replace(&mut self.gathering, empty);
+        let target = self.memory.block_bytes();
+        let sorting = tokio::task::spawn_blocking(move || {
+            let blocks = run.sort(target);
+            (blocks, run)
+        });
+        self.sorting.push_back(sorting);
+        Ok(())
+    }
+
+    /// Wait for the oldest run being sorted and store it.
+    async fn store_sorted(&mut self) -> anyhow::Result<()> {
+        let Some(sorting) = self.sorting.front_mut() else {
+            return Ok(());
+        };
+        let (blocks, run) = sorting.await.context("sorting a run failed")?;
+        self.sorting.pop_front();
+        self.spare.push(run);
+        for block in blocks {
+            let pushed = self.levels[0].push(block).await;
+            pushed.map_err(|e| self.explain(e))?;
+        }
+        self.levels[0].runs += 1;
+        if self.levels[0].is_full(self.open_blocks) {
+            // Merging needs the memory that sorting uses.
+            while !self.sorting.is_empty() {
+                Box::pin(self.store_sorted()).await?;
+            }
+            self.spare.clear();
+            let mut level = 0;
+            while self.levels[level].is_full(self.open_blocks) {
+                self.merge_up(level).await?;
+                level += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Merge every run of a level into one run of the next.
+    async fn merge_up(&mut self, level: usize) -> anyhow::Result<()> {
+        if self.levels.len() == level + 1 {
+            self.levels.push(Level::new(self.memory, &self.scratch));
+        }
+        self.start_merge(level).await?;
+        let mut writer = BlockWriter::new(self.memory.block_bytes());
+        let mut lines = Vec::with_capacity(WRITE_BYTES);
+        let mut more = true;
+        while more {
+            lines.clear();
+            more = self.merged_lines(&mut lines).await?;
+            for line in lines.split_inclusive(|&b| b == b'\n') {
+                writer.push(line);
+            }
+            for block in writer.take() {
+                let pushed = self.levels[level + 1].push(block).await;
+                pushed.map_err(|e| self.explain(e))?;
+            }
+        }
+        self.levels[level + 1].runs += 1;
+        if let Some(mut merged) = self.merging.take() {
+            let closed = merged.close().await;
+            closed.map_err(|e| self.explain(e))?;
+        }
+        self.levels[level] = Level::new(self.memory, &self.scratch);
+        Ok(())
+    }
+
+    async fn start_merge(&mut self, level: usize) -> anyhow::Result<()> {
+        let finished = self.levels[level].session.finish().await;
+        let blocks = finished.map_err(|e| self.explain(e))?;
+        let started = self.merging.insert(Merge::new(blocks)).start().await;
+        started.map_err(|e| self.explain(e))
+    }
+
+    /// Append merged lines to `out`; `false` when there are no more.
+    async fn merged_lines(
+        &mut self,
+        out: &mut Vec<u8>,
+    ) -> anyhow::Result<bool> {
+        let Some(merge) = self.merging.as_mut() else {
+            return Ok(false);
+        };
+        let filled = merge.fill(out, WRITE_BYTES).await;
+        filled.map_err(|e| self.explain(e))
     }
 
     /// Write every distinct line in order.
@@ -173,38 +359,35 @@ impl CanonicalSorter {
         &mut self,
         sink: &mut W,
     ) -> anyhow::Result<()> {
-        let finished = self.session.finish().await;
-        self.sorted = Some(finished.map_err(|e| self.explain(e))?);
-        let mut pending = Vec::with_capacity(WRITE_BYTES);
-        while let Some(line) = self.next_line().await? {
-            if pending.len() + line.0.len() > WRITE_BYTES {
-                sink.write_all(&pending).await?;
-                pending.clear();
-            }
-            if line.0.len() > WRITE_BYTES {
-                sink.write_all(&line.0).await?;
-            } else {
-                pending.extend_from_slice(&line.0);
-            }
+        self.sort_gathered().await?;
+        while !self.sorting.is_empty() {
+            self.store_sorted().await?;
         }
-        sink.write_all(&pending).await?;
+        self.gathering = UnsortedRun::default();
+        self.spare.clear();
+        let top = self.levels.len() - 1;
+        for level in 0..top {
+            self.merge_up(level).await?;
+        }
+        self.start_merge(top).await?;
+        let mut lines = Vec::with_capacity(WRITE_BYTES);
+        let mut more = true;
+        while more {
+            lines.clear();
+            more = self.merged_lines(&mut lines).await?;
+            sink.write_all(&lines).await?;
+        }
         Ok(())
-    }
-
-    async fn next_line(&mut self) -> anyhow::Result<Option<CanonicalLine>> {
-        let Some(sorted) = self.sorted.as_mut() else {
-            return Ok(None);
-        };
-        let next = sorted.try_next().await;
-        next.map_err(|e| self.explain(e))
     }
 
     /// Wait for pending file operations and remove the spilled runs.
     pub(crate) async fn close(mut self) -> anyhow::Result<()> {
-        if let Some(sorted) = self.sorted.as_mut() {
-            sorted.close().await?;
+        if let Some(merging) = self.merging.as_mut() {
+            merging.close().await?;
         }
-        self.session.abort().await?;
+        for level in &mut self.levels {
+            level.session.abort().await?;
+        }
         let path = self.scratch.path().to_owned();
         tokio::fs::remove_dir_all(&path)
             .await
@@ -319,11 +502,15 @@ mod tests {
         batches: &[(Node, Vec<Triple>)],
         encoding: Encoding,
     ) {
-        for (graph, triples) in batches {
+        // Batches arrive in parts, as a source emits them.
+        let parts = batches.iter().flat_map(|(graph, triples)| {
+            triples.chunks(4096).map(move |part| (graph, part))
+        });
+        for (graph, triples) in parts {
             let batch = encoding
                 .encode(QuadBatch::Triples {
                     graph:   Arc::clone(graph),
-                    triples: triples.clone(),
+                    triples: triples.to_vec(),
                 })
                 .unwrap();
             let QuadBatch::Encoded(lines) = batch else {
@@ -339,7 +526,7 @@ mod tests {
 
     #[tokio::test]
     async fn equals_oxrdf_in_memory_and_spilled() {
-        for (rows, spills) in [(4, false), (200, true)] {
+        for (rows, spills) in [(4, false), (400, true)] {
             let batches = batches(rows);
             for encoding in [Encoding::NQuads, Encoding::NTriples] {
                 let dir = tempfile::tempdir().unwrap();
@@ -362,6 +549,25 @@ mod tests {
                 assert_eq!(entries(dir.path()), 0, "runs are removed");
             }
         }
+    }
+
+    /// More runs than may be merged at once, at every level.
+    #[tokio::test]
+    async fn full_levels_merge_into_the_next() {
+        let batches = batches(400);
+        let dir = tempfile::tempdir().unwrap();
+        let mut sorter = CanonicalSorter::new_in(SMALL, dir.path()).unwrap();
+        sorter.open_blocks = 0; // Two runs fill a level.
+        fill(&mut sorter, &batches, Encoding::NQuads).await;
+        let mut out = Vec::new();
+        sorter.write_to(&mut out).await.unwrap();
+        assert!(sorter.levels.len() > 2, "{}", sorter.levels.len());
+        sorter.close().await.unwrap();
+        assert!(
+            String::from_utf8(out).unwrap() ==
+                oxrdf_canonical(&batches, Encoding::NQuads)
+        );
+        assert_eq!(entries(dir.path()), 0, "runs are removed");
     }
 
     /// The escapes RDFC-1.0 prescribes, spelled out rather than compared.
@@ -427,7 +633,7 @@ mod tests {
     async fn runs_are_removed_after_a_failed_write() {
         let dir = tempfile::tempdir().unwrap();
         let mut sorter = CanonicalSorter::new_in(SMALL, dir.path()).unwrap();
-        fill(&mut sorter, &batches(200), Encoding::NQuads).await;
+        fill(&mut sorter, &batches(400), Encoding::NQuads).await;
         assert!(entries(sorter.scratch.path()) > 0, "spilled");
         sorter.write_to(&mut Full).await.unwrap_err();
         sorter.close().await.unwrap();
@@ -437,7 +643,7 @@ mod tests {
     /// Cancelled at every step: while filling, merging and writing.
     #[tokio::test]
     async fn runs_are_removed_after_cancellation() {
-        let batches = batches(200);
+        let batches = batches(400);
         for polls in [1, 10, 40, 160, 640] {
             let dir = tempfile::tempdir().unwrap();
             let mut sorter =
@@ -481,7 +687,8 @@ mod tests {
         let QuadBatch::Encoded(lines) = batch else {
             panic!("not encoded")
         };
-        let error = sorter.push(lines).await.unwrap_err();
+        sorter.push(lines).await.unwrap();
+        let error = sorter.write_to(&mut tokio::io::sink()).await.unwrap_err();
         assert!(
             error.to_string().contains("--canonical-memory"),
             "{error:#}"

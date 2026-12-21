@@ -5276,6 +5276,7 @@ dependencies = [
  "iri-rfc3987",
  "itoa",
  "jiff 1.1.1",
+ "libc",
  "memchr",
  "orc-rust",
  "oxrdf",

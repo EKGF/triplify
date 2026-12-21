@@ -64,7 +64,8 @@ walk → source → reader::{csv, spreadsheet} → reader::TableBuilder → emit
   through a bounded channel.
 - `writer`: a single task that writes N-Quads, N-Triples or TriG, optionally
   gzip-compressed, optionally RDFC-1.0 canonical.
-- `canonical`: sorts the encoded lines for RDFC-1.0, spilling to disk. This is
+- `canonical`: sorts the encoded lines for RDFC-1.0, spilling to disk: `run`
+  sorts and packs runs of lines, `merge` reads them back in order. This is
   canonical only because triplify emits no blank nodes; `encode` accepts
   nothing else.
 

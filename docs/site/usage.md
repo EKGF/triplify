@@ -270,7 +270,7 @@ triplify ./dumps --canonical --canonical-memory 1024 -o raw.nq
   `--canonical`. A single statement too long to sort in the budget, such as
   a cell of many megabytes, fails the run; raise the budget for it.
 - **Disk.** What does not fit in memory is sorted in the system's temporary
-  directory (`TMPDIR`, or `TEMP` on Windows). Allow about three times the
+  directory (`TMPDIR`, or `TEMP` on Windows). Allow about as much as the
   size of the uncompressed output there. The files are removed when the run
   ends, also when it fails or is interrupted with Ctrl-C or `SIGTERM`.
 - **Time.** Nothing is written to the output until every source is read. See
