@@ -143,6 +143,7 @@ impl Urn {
     }
 
     /// Whether `iri` is one, which makes it a valid IRI.
+    #[cfg(feature = "standalone")]
     pub(crate) fn is(iri: &str) -> bool {
         iri.len() == Self::LENGTH &&
             iri.strip_prefix("urn:uuid:").is_some_and(|uuid| {
