@@ -237,8 +237,8 @@ not try. Leave the option out when the output leaves your organization.
 
 ### Personal data in the metadata
 
-Triplify checks what it writes about the run itself, never the captured
-data, for personal data. The checks are exact, with no guessing:
+Triplify checks what it writes about the run itself for personal data. The
+checks are exact, with no guessing:
 
 | Kind | Found in a recorded path or a Git remote |
 | --- | --- |
@@ -255,11 +255,85 @@ run graph. Its message names the kind of data, never the value, and there is
 no `sh:value`. Without findings there is no report. The usual cause is
 `--record-paths` with a path below a home directory.
 
-The report is about datasets that are not marked as sensitive. A table file
-cannot say that it is (with `dprod:informationSensitivityClassification` or a
-[DPV](https://w3id.org/dpv) personal data category on its `dcat:Dataset`), so
-triplify always reports what it finds; inference-engine, which reads RDF,
-leaves out findings for datasets marked that way.
+The report is about data sets that are not marked as containing personal
+data. A table file cannot say that it does, but you can, with
+[`--personal-data known`](#data-known-to-contain-personal-data). Only a
+credential is then still reported. inference-engine, which reads RDF, also
+leaves out findings for data sets marked that way.
+
+## Personal data in the columns
+
+As part of its [profile](#column-profiles), every column is checked for four
+kinds of personal data that can be told reliably from a single cell:
+
+| Kind | A value matches when | Rests on | Reported when | Category |
+| --- | --- | --- | --- | --- |
+| e-mail address | it is one address with a domain of two labels or more, also as `Name <address>` | the form alone | 10% of the values match | [`pd:EmailAddress`](https://w3id.org/dpv/pd#EmailAddress) |
+| bank account number | it is an IBAN: a known country, that country's length and structure, and right check digits (mod 97) | form and check digits | 20% match, with 2 different values | [`pd:FinancialAccountNumber`](https://w3id.org/dpv/pd#FinancialAccountNumber) |
+| payment card number | it has the prefix and length of a card network and a right check digit (Luhn), as one number or in groups with spaces or hyphens | form and check digit | 80% match, with 3 different values | [`pd:PaymentCardNumber`](https://w3id.org/dpv/pd#PaymentCardNumber) |
+| US social security number | it has the form `ddd-dd-dddd`, without the area, group and serial numbers that are never issued | the form alone | 95% match, with 3 different values | [`pd:OfficialID`](https://w3id.org/dpv/pd#OfficialID) |
+
+Every value is checked, and nulls do not count. The shares follow from how
+often other data matches by chance. One in ten numbers of the right length and
+prefix passes the check of a payment card, so a column of 16-digit order
+numbers is not reported. One in 97 texts in the form of an IBAN has the right
+check digits. Nine digits without hyphens are never taken for a social
+security number, but nothing tells other codes written `ddd-dd-dddd` apart
+from one: a short column of them can be reported.
+
+A finding is an `sh:Warning` in the same `sh:ValidationReport` in the run
+graph. It says what the column looks like, never that it is so, and names no
+value:
+
+```turtle
+<report> a sh:ValidationReport ; sh:conforms false ; sh:result <result> .
+<result> a sh:ValidationResult ;
+    sh:focusNode <column> ;
+    dcterms:subject pd:EmailAddress ;
+    sh:resultSeverity sh:Warning ;
+    sh:sourceConstraintComponent <urn:triplify:constraint:NoPersonalData> ;
+    sh:resultMessage "view 1, column 2 (contact) looks like it holds e-mail addresses: 98 of 100 values match, by their form alone, without a check digit. If the data set is known to contain personal data, state it with --personal-data known." .
+```
+
+`sh:focusNode` is the `raw:Column`. `dcterms:subject` is the kind, as a
+category of the
+[Data Privacy Vocabulary](https://w3id.org/dpv) (DPV) of the W3C community
+group; `pd:` is its personal data extension, `https://w3id.org/dpv/pd#`. A
+column header that itself looks like personal data, as in a file without a
+header row, is left out of the message.
+
+**No finding is no proof.** A data set without findings can be full of
+personal data. Not detected are, among others:
+
+- names, postal addresses, dates of birth, telephone numbers, IP addresses,
+  and national numbers other than the US social security number;
+- values inside longer text, several values in one cell, and members of
+  [nested values](#nested-values);
+- a kind that fewer values than the share above match, or that only one or
+  two different values match;
+- numbers that lost digits, such as 16-digit numbers typed into Excel, which
+  keeps 15;
+- columns read with `--no-profile` or `--personal-data off`.
+
+The values themselves are not hidden. The output holds every captured value,
+and the [column profile](#column-profiles) repeats some of them: `raw:top`,
+and for numbers `raw:min`, `raw:max` and the percentiles.
+
+### Data known to contain personal data
+
+`--personal-data known` says that every data set of the run contains personal
+data. The warnings stop, and the output states it instead: each source graph,
+a `dcat:Dataset`, in the run graph, and each column that looks like one of the
+kinds above in its own source graph:
+
+```turtle
+<source graph> dpv:hasPersonalData dpv:PersonalData .
+<column> dpv:hasPersonalData pd:EmailAddress .
+```
+
+DPROD's `dprod:informationSensitivityClassification` is not stated: its values
+are the classes of your organization's own classification, which triplify does
+not know. Add it to the `dcat:Dataset` yourself where you use one.
 
 ## Nulls, empty text and null markers
 

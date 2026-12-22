@@ -16,7 +16,7 @@ use {
         null::NullMarkers,
         path_record::{PathPolicy, PathRecord},
         personal_data::Disclosures,
-        profile::{ProfileMemory, Profiling},
+        profile::{PersonalDataCheck, ProfileMemory, Profiling},
         s3::S3Store,
         writer::{Destination, Output},
     },
@@ -75,6 +75,16 @@ struct Cli {
     /// values or quartiles; the output and a warning name them.
     #[arg(long, value_name = "MIB")]
     profile_memory: Option<ProfileMemory>,
+
+    /// What to do about columns whose values look like e-mail addresses,
+    /// bank account numbers (IBAN), payment card numbers or US social
+    /// security numbers. `detect` (the default) warns, in the log and in the
+    /// output's validation report, without naming a value; `known` states
+    /// that the data set contains personal data, and in which of these
+    /// columns, instead of warning; `off` does not look. Other personal
+    /// data, such as names, is not detected. Part of the column profiles.
+    #[arg(long, value_enum, value_name = "MODE")]
+    personal_data: Option<PersonalDataCheck>,
 
     /// CSV/TSV files and worksheets have no header row: the first row is
     /// data and columns get no labels. Parquet, Avro and ORC always use
@@ -192,6 +202,17 @@ impl Cli {
             (false, Some(memory)) => Profiling::Within(memory),
             (false, None) => Profiling::Detected,
         }
+    }
+
+    /// What to do about columns that look like personal data.
+    fn personal_data(&self) -> anyhow::Result<PersonalDataCheck> {
+        anyhow::ensure!(
+            !(self.no_profile &&
+                self.personal_data == Some(PersonalDataCheck::Detect)),
+            "--personal-data detect needs the column profiles that \
+             --no-profile turns off"
+        );
+        Ok(self.personal_data.unwrap_or_default())
     }
 
     /// The mapping `--mapping` and `--all-columns` describe.
@@ -343,10 +364,12 @@ async fn main() -> anyhow::Result<()> {
         None => DigestManifest::default(),
     };
     let profiling = cli.profiling();
+    let personal_data = cli.personal_data()?;
     let outcome = Triplify::new(cli.paths, output)
         .with_known(known)
         .with_manifest_output(cli.write_manifest)
         .with_profile(profiling)
+        .with_personal_data(personal_data)
         .with_mapping(mapping)
         .with_activity(cli.activity)
         .with_path_policy(PathPolicy::new(

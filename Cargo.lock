@@ -127,6 +127,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "arrow"
 version = "59.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3157,6 +3163,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "iban_validate"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f695c602ee9bb55c4100c3e50559461ea3f49ca0d543cf770720af8165dc756"
+dependencies = [
+ "arrayvec",
+]
+
+[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5284,6 +5299,7 @@ dependencies = [
  "hyper 1.12.0",
  "hyper-rustls 0.27.10",
  "hyper-util",
+ "iban_validate",
  "ignore",
  "iri-namespace",
  "iri-rfc3987",

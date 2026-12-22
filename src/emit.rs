@@ -20,7 +20,7 @@ use {
         spill,
         suggest::{ColumnSuggester, Suggestion, spool::Spool},
         temporal::{UtcDateTime, XsdLexical},
-        vocab::{prov, raw, rdf, rdfs, xsd},
+        vocab::{dpv, prov, raw, rdf, rdfs, xsd},
     },
     anyhow::Context as _,
     oxrdf::{
@@ -983,7 +983,18 @@ impl ViewEmitter<'_> {
         };
         let mut profiles = profiles.finish().await?;
         for c in 1..=self.column_count() {
-            let profile = profiles.column(ColumnNumber(c));
+            let node = self.column_node(ColumnNumber(c));
+            let profile = profiles.column(ColumnNumber(c), &node);
+            // Stated as a fact only of data said to contain it.
+            if profiles.is_known_personal() {
+                for finding in &profile.personal {
+                    self.out.quad(
+                        node.clone(),
+                        dpv::HAS_PERSONAL_DATA,
+                        finding.kind.category(),
+                    );
+                }
+            }
             self.emit_profile(ColumnNumber(c), profile);
         }
         Ok(())
