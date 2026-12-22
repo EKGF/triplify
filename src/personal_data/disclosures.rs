@@ -12,8 +12,10 @@ use {
     std::sync::{Arc, Mutex},
 };
 
-/// The constraint component of a finding: no undeclared personal data.
-pub const NO_PERSONAL_DATA: &str = "urn:triplify:constraint:NoPersonalData";
+/// The kind of issue that a finding reports, a term of the EKGF Data Quality
+/// Ontology.
+pub const UNDECLARED_PERSONAL_DATA: &str =
+    "https://ekgf.org/ontology/data-quality#UndeclaredPersonalData";
 
 /// Personal data found in one written value.
 #[derive(Debug, Clone)]
@@ -76,7 +78,7 @@ impl Warning {
         out.quad(
             result.clone(),
             sh::SOURCE_CONSTRAINT_COMPONENT,
-            NamedNode::new_unchecked(NO_PERSONAL_DATA),
+            NamedNode::new_unchecked(UNDECLARED_PERSONAL_DATA),
         );
         out.quad(
             result,

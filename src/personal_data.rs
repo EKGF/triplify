@@ -238,7 +238,7 @@ impl PersonalDataDetector {
 
 mod disclosures;
 
-pub use disclosures::{Disclosures, NO_PERSONAL_DATA};
+pub use disclosures::{Disclosures, UNDECLARED_PERSONAL_DATA};
 
 #[cfg(test)]
 mod tests;

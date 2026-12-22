@@ -248,12 +248,17 @@ checks are exact, with no guessing:
 | a credential | a user or password before `@` in a URL, or a query parameter such as `token`, `access_token`, `private_token`, `password`, `secret`, `key` or `sig` |
 
 Each finding is an `sh:ValidationResult` with `sh:resultSeverity sh:Warning`,
-`sh:sourceConstraintComponent <urn:triplify:constraint:NoPersonalData>`, the
+`sh:sourceConstraintComponent ekg-data-quality:UndeclaredPersonalData`, the
 described resource as `sh:focusNode` and `prov:atLocation` or
 `raw:gitRepository` as `sh:resultPath`, in an `sh:ValidationReport` in the
 run graph. Its message names the kind of data, never the value, and there is
 no `sh:value`. Without findings there is no report. The usual cause is
 `--record-paths` with a path below a home directory.
+
+The prefix `ekg-data-quality:` is `https://ekgf.org/ontology/data-quality#`,
+the [Data Quality Ontology](https://github.com/EKGF/ekg-ontologies/blob/main/docs/data-quality.md)
+of the EKGF. It gives each kind of issue a name and an explanation, so that
+reports of different tools can be combined.
 
 The report is about data sets that are not marked as containing personal
 data. A table file cannot say that it does, but you can, with
@@ -291,7 +296,7 @@ value:
     sh:focusNode <column> ;
     dcterms:subject pd:EmailAddress ;
     sh:resultSeverity sh:Warning ;
-    sh:sourceConstraintComponent <urn:triplify:constraint:NoPersonalData> ;
+    sh:sourceConstraintComponent ekg-data-quality:UndeclaredPersonalData ;
     sh:resultMessage "view 1, column 2 (contact) looks like it holds e-mail addresses: 98 of 100 values match, by their form alone, without a check digit. If the data set is known to contain personal data, state it with --personal-data known." .
 ```
 
