@@ -61,6 +61,20 @@ impl Codec {
         out.extend_from_slice(text.as_bytes());
     }
 
+    /// Split encoded bytes into what precedes the lexical form (the tag and
+    /// datatype or language) and the lexical form itself.
+    pub(super) fn split(bytes: &[u8]) -> (&[u8], &[u8]) {
+        let header = match bytes[0] {
+            SIMPLE => 1,
+            NUMBERED => 2,
+            _ => {
+                let len: [u8; 4] = bytes[1..5].try_into().expect("4 bytes");
+                5 + u32::from_le_bytes(len) as usize
+            },
+        };
+        bytes.split_at(header)
+    }
+
     /// The literal `bytes` encode; `bytes` came from [`Self::encode`].
     pub(super) fn decode<'a>(&'a self, bytes: &'a [u8]) -> LiteralRef<'a> {
         let text =

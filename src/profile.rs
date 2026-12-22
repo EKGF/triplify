@@ -40,6 +40,7 @@ mod stats;
 mod system;
 #[cfg(test)]
 mod tests;
+mod worker;
 
 use {
     crate::{emit::CellValue, temporal::XsdLexical, vocab::xsd},

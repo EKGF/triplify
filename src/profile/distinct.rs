@@ -120,27 +120,55 @@ impl Counter {
 
     fn finish(&self) -> (u64, Option<(Literal, u64)>) {
         let mut top: Option<Entry> = None;
-        // Ties go to the first literal in N-Triples order.
-        let (mut best, mut text) = (String::new(), String::new());
+        let mut texts = (String::new(), String::new());
         for e in &self.table {
-            let better = match top {
-                None => true,
-                Some(t) if e.count != t.count => e.count > t.count,
-                Some(_) => {
-                    self.render(*e, &mut text);
-                    text < best
-                },
-            };
+            let better = top.is_none_or(|t| {
+                e.count > t.count ||
+                    (e.count == t.count && self.precedes(*e, t, &mut texts))
+            });
             if better {
-                if top.is_none_or(|t| t.count != e.count) {
-                    self.render(*e, &mut text);
-                }
-                std::mem::swap(&mut best, &mut text);
                 top = Some(*e);
             }
         }
         let top = top.map(|e| (self.literal(e).into_owned(), e.count));
         (self.table.len() as u64, top)
+    }
+
+    /// Whether `a`'s literal comes before `b`'s in N-Triples order, which
+    /// breaks ties for the most frequent value. Literals of one datatype
+    /// whose lexical forms N-Triples writes unescaped compare by their
+    /// bytes, followed by the closing quote; others are written out.
+    fn precedes(
+        &self,
+        a: Entry,
+        b: Entry,
+        texts: &mut (String, String),
+    ) -> bool {
+        let (a_bytes, b_bytes) =
+            (self.arena.get(a.span), self.arena.get(b.span));
+        let ((a_head, a_value), (b_head, b_value)) =
+            (Codec::split(a_bytes), Codec::split(b_bytes));
+        if a_head == b_head &&
+            Self::unescaped(a_value) &&
+            Self::unescaped(b_value)
+        {
+            let a = a_value.iter().copied().chain(*b"\"");
+            return a.lt(b_value.iter().copied().chain(*b"\""));
+        }
+        self.render(a, &mut texts.0);
+        self.render(b, &mut texts.1);
+        texts.0 < texts.1
+    }
+
+    /// Whether N-Triples writes `value` as it is: no control character,
+    /// quote, backslash or noncharacter U+FFFE/U+FFFF.
+    fn unescaped(value: &[u8]) -> bool {
+        !value
+            .iter()
+            .any(|&b| b < 0x20 || matches!(b, b'"' | b'\\' | 0x7F)) &&
+            !value
+                .windows(3)
+                .any(|w| w[0] == 0xEF && w[1] == 0xBF && w[2] >= 0xBE)
     }
 
     fn literal(&self, e: Entry) -> LiteralRef<'_> {
@@ -182,6 +210,33 @@ mod tests {
         assert_eq!((top.value(), freq), ("a", 2));
         assert_eq!(top.datatype(), xsd::STRING);
         assert_eq!(b.used(), 0);
+    }
+
+    /// Ties go to the first literal in N-Triples order, also where that
+    /// differs from the order of the lexical forms.
+    #[test]
+    fn ties_break_on_ntriples_order() {
+        let cases: &[&[&str]] = &[
+            &["abc!", "abc"],
+            &["abc", "abc d"],
+            &["a\"b", "a"],
+            &["b", "a\tb", "a"],
+            &["\u{FFFF}", "~"],
+            &["z", "y", "x"],
+        ];
+        for values in cases {
+            let b = budget(1 << 30);
+            let mut d = DistinctValues::new(&b);
+            for v in *values {
+                d.observe(LiteralRef::new_simple_literal(v));
+            }
+            let (_, top) = d.finish().unwrap();
+            let expected = values
+                .iter()
+                .min_by_key(|v| LiteralRef::new_simple_literal(v).to_string())
+                .unwrap();
+            assert_eq!(top.unwrap().0.value(), *expected, "{values:?}");
+        }
     }
 
     #[test]

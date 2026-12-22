@@ -4,7 +4,7 @@ use {
     super::{
         ColumnProfile,
         ProfileBudget,
-        feed::{Columns, Feed},
+        feed::{Feed, Finished},
     },
     crate::{
         emit::CellValue,
@@ -94,13 +94,13 @@ impl ViewProfiles {
 #[derive(Debug)]
 pub struct FinishedProfiles {
     names:   Names,
-    columns: Columns,
+    columns: Finished,
 }
 
 impl FinishedProfiles {
     /// The finished profile of `column`; omitted measures are reported.
     pub fn column(&mut self, column: ColumnNumber) -> ColumnProfile {
-        let profile = self.columns.take(column).finish();
+        let profile = self.columns.take(column);
         if let Some(reason) = profile.omitted.reason() {
             self.names.report(column, &profile, reason);
         }
