@@ -10,7 +10,7 @@ use {
     std::path::Path,
     support::cli::{Run, git},
     triplify::{
-        personal_data::NO_PERSONAL_DATA,
+        personal_data::UNDECLARED_PERSONAL_DATA,
         vocab::{prov, raw, rdf, sh},
     },
 };
@@ -33,7 +33,7 @@ fn warnings<'a>(run: &'a Run, path: NamedNodeRef<'_>) -> Vec<&'a str> {
             );
             assert_eq!(
                 run.iri_of(q.subject, sh::SOURCE_CONSTRAINT_COMPONENT),
-                Some(NO_PERSONAL_DATA)
+                Some(UNDECLARED_PERSONAL_DATA)
             );
             assert!(run.object(q.subject, sh::VALUE).is_none());
             run.text_of(q.subject, sh::RESULT_MESSAGE).unwrap()

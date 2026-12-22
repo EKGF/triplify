@@ -19,7 +19,7 @@ use {
     },
     support::cli::Run,
     triplify::{
-        personal_data::NO_PERSONAL_DATA,
+        personal_data::UNDECLARED_PERSONAL_DATA,
         vocab::{dcat, dcterms, dpv, dpv_pd, raw, rdf, rdfs, sh},
     },
 };
@@ -207,7 +207,7 @@ fn findings(run: &Run) -> BTreeMap<String, String> {
             );
             assert_eq!(
                 run.iri_of(r, sh::SOURCE_CONSTRAINT_COMPONENT),
-                Some(NO_PERSONAL_DATA)
+                Some(UNDECLARED_PERSONAL_DATA)
             );
             assert!(run.object(r, sh::VALUE).is_none());
             let message = run.text_of(r, sh::RESULT_MESSAGE).unwrap();
