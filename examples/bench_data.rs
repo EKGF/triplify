@@ -8,6 +8,8 @@
 //! - `wide.csv`: 5M rows × 10 mixed columns (~400 MB);
 //! - `book.xlsx`: 1M rows × 8 columns, one filled-down formula column;
 //! - `table.parquet`: 10M rows × 8 typed columns, Zstd;
+//! - `columns.csv`: 250,000 rows × 400 varied columns, a fifth of them with a
+//!   distinct value in every row (~1 GB);
 //! - `many/`: 2,000 small CSV files in a git repository.
 
 use {
@@ -78,6 +80,11 @@ fn generate(fs: &BlockingFs, out: &Path, scale: f64) -> anyhow::Result<()> {
         fs,
         &out.join("table.parquet"),
         scaled(10_000_000, scale),
+    )?;
+    columns(
+        fs,
+        &out.join("columns.csv"),
+        scaled(250_000, scale),
     )?;
     many(fs, &out.join("many"), scaled(2_000, scale))?;
     Ok(())
@@ -244,6 +251,41 @@ fn parquet(fs: &BlockingFs, path: &Path, rows: u64) -> anyhow::Result<()> {
     if let Some(w) = writer {
         w.close()?;
     }
+    Ok(())
+}
+
+/// A wide table: column `c` holds, by `c % 5`, an identifier distinct in
+/// every row, an integer, a decimal, a date or a word.
+fn columns(fs: &BlockingFs, path: &Path, rows: u64) -> anyhow::Result<()> {
+    const COLUMNS: u64 = 400;
+    let mut rng = Rng(5);
+    let mut w = BufWriter::with_capacity(1 << 20, create(fs, path)?);
+    let header: Vec<String> = (0..COLUMNS).map(|c| format!("c{c}")).collect();
+    writeln!(w, "{}", header.join(","))?;
+    for r in 0..rows {
+        for c in 0..COLUMNS {
+            if c > 0 {
+                w.write_all(b",")?;
+            }
+            match c % 5 {
+                0 => write!(w, "k{r:x}-{c}")?,
+                1 => write!(w, "{}", rng.below(1_000_000))?,
+                2 => write!(w, "{}.{:02}", rng.below(100_000), rng.below(100))?,
+                3 => {
+                    write!(
+                        w,
+                        "20{:02}-{:02}-{:02}",
+                        rng.below(30),
+                        1 + rng.below(12),
+                        1 + rng.below(28)
+                    )?
+                },
+                _ => w.write_all(WORDS[rng.below(16) as usize].as_bytes())?,
+            }
+        }
+        w.write_all(b"\n")?;
+    }
+    w.flush()?;
     Ok(())
 }
 

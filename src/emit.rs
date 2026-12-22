@@ -15,7 +15,7 @@ use {
         },
         mapping::{SourceMapping, ViewMapping},
         null::NullMarkers,
-        profile::{ColumnProfile, ColumnProfiler},
+        profile::{ColumnProfile, SourceProfiling, ViewProfiles},
         row_digest::RowDigester,
         spill,
         suggest::{ColumnSuggester, Suggestion, spool::Spool},
@@ -644,7 +644,7 @@ pub enum Header {
 pub struct SourceEmitter {
     iris:    SourceIris,
     out:     GraphEmitter,
-    profile: bool,
+    profile: Option<SourceProfiling>,
     header:  Header,
     nulls:   NullMarkers,
     mapping: Option<SourceMapping>,
@@ -655,7 +655,7 @@ impl SourceEmitter {
         Self {
             iris,
             out,
-            profile: false,
+            profile: None,
             header: Header::FirstRow,
             nulls: NullMarkers::default(),
             mapping: None,
@@ -679,8 +679,9 @@ impl SourceEmitter {
         self.mapping.as_ref().map_or(Ok(()), SourceMapping::finish)
     }
 
-    /// Profile every column (`--profile`).
-    pub fn with_profile(mut self, profile: bool) -> Self {
+    /// Profile every column within this budget; none: no profiles
+    /// (`--no-profile`).
+    pub fn with_profile(mut self, profile: Option<SourceProfiling>) -> Self {
         self.profile = profile;
         self
     }
@@ -733,7 +734,7 @@ impl SourceEmitter {
                 Literal::new_simple_literal(label),
             );
         }
-        let profiles = self.profile.then(BTreeMap::new);
+        let profiles = self.profile.as_ref().map(|p| p.view(number));
         Ok(ViewEmitter {
             iris,
             view,
@@ -771,7 +772,7 @@ pub struct ViewEmitter<'a> {
     columns:    Vec<Node>,
     /// The row currently being emitted.
     row:        Option<(RowNumber, Node)>,
-    profiles:   Option<BTreeMap<u32, ColumnProfiler>>,
+    profiles:   Option<ViewProfiles>,
     /// Columns that may turn out to hold one boolean pair.
     suggesters: BTreeMap<u32, ColumnSuggester>,
     /// Holds the suggesters' values that did not stay in memory.
@@ -801,10 +802,7 @@ impl ViewEmitter<'_> {
     /// still counted by the column's profile as a null.
     pub fn note_absent(&mut self, column: ColumnNumber) {
         if let Some(profiles) = &mut self.profiles {
-            profiles
-                .entry(column.0)
-                .or_default()
-                .observe(&CellValue::Null { source_text: None }, None);
+            profiles.push(column, CellValue::Null { source_text: None });
         }
     }
 
@@ -837,6 +835,9 @@ impl ViewEmitter<'_> {
         if self.must_spill() {
             self.spill().await?;
         }
+        if let Some(profiles) = &mut self.profiles {
+            profiles.flush().await?;
+        }
         if self.out.is_full() {
             self.out.flush().await?;
         }
@@ -847,6 +848,9 @@ impl ViewEmitter<'_> {
     pub fn flush_if_full_blocking(&mut self) -> anyhow::Result<()> {
         if self.must_spill() {
             spill::wait_on_thread(self.spill())??;
+        }
+        if let Some(profiles) = &mut self.profiles {
+            profiles.flush_blocking()?;
         }
         self.out.flush_if_full_blocking()
     }
@@ -903,6 +907,9 @@ impl ViewEmitter<'_> {
         );
         if let Some(h) = header.filter(|h| !h.is_empty()) {
             out.quad(col, rdfs::LABEL, Literal::new_simple_literal(h));
+            if let Some(profiles) = &mut self.profiles {
+                profiles.label(number, h);
+            }
         }
         // A column found after the rules were resolved (a ragged row, a new
         // JSON key); the others get theirs in `resolve_mapping`.
@@ -961,16 +968,25 @@ impl ViewEmitter<'_> {
         );
     }
 
-    /// Emit the profile of every declared column (no-op without
-    /// `--profile`).
-    pub fn finish_profiles(&mut self) {
-        let Some(mut profiles) = self.profiles.take() else {
-            return
+    /// Profile `cell` of `column`, which [`Self::value`] emitted.
+    pub fn profile(&mut self, column: ColumnNumber, cell: CellValue) {
+        if let Some(profiles) = &mut self.profiles {
+            profiles.push(column, cell);
+        }
+    }
+
+    /// Emit the profile of every declared column once all its cells are
+    /// profiled (no-op with `--no-profile`).
+    pub async fn finish_profiles(&mut self) -> anyhow::Result<()> {
+        let Some(profiles) = self.profiles.take() else {
+            return Ok(());
         };
+        let mut profiles = profiles.finish().await?;
         for c in 1..=self.column_count() {
-            let profile = profiles.remove(&c).unwrap_or_default().finish();
+            let profile = profiles.column(ColumnNumber(c));
             self.emit_profile(ColumnNumber(c), profile);
         }
+        Ok(())
     }
 
     /// Emit the suggestions of every column that turned out to have one, now
@@ -1172,13 +1188,6 @@ impl ViewEmitter<'_> {
             cell,
             &mut self.spool,
         );
-        if let Some(profiles) = &mut self.profiles {
-            let literal = literal.map(LiteralRef::into_owned);
-            profiles
-                .entry(column.0)
-                .or_default()
-                .observe(cell, literal.as_ref());
-        }
         if let Some(literal) = literal {
             emit(raw::LITERAL_VALUE, literal.into());
         }

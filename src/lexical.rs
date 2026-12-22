@@ -52,14 +52,23 @@ pub fn parse_date_time(s: &str) -> Option<DateTime> {
     if s.len() < 19 {
         return None;
     }
-    let normalised = if s.as_bytes()[10] == b' ' {
+    // Long enough for any date-time; a longer text is copied.
+    let mut buffer = [0u8; 64];
+    let copied;
+    let normalised = if s.as_bytes()[10] != b' ' {
+        s
+    } else if let Some(buffer) = buffer.get_mut(..s.len()) {
+        buffer.copy_from_slice(s.as_bytes());
+        buffer[10] = b'T';
+        // A space replaced by a `T` keeps the text UTF-8.
+        std::str::from_utf8(buffer).ok()?
+    } else {
         let mut t = s.to_owned();
         t.replace_range(10..11, "T");
-        t
-    } else {
-        s.to_owned()
+        copied = t;
+        &copied
     };
-    let written = Written::new(&normalised);
+    let written = Written::new(normalised);
     written
         .rfc3339()
         .map(|instant| instant.civil())

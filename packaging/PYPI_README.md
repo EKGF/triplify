@@ -6,6 +6,13 @@ DCAT, PROV, checksum and git provenance, and no local path unless
 `--record-paths` asks for it. There is no mapping step. The package
 installs the `triplify` command.
 
+Every column also gets an exact profile: value and null counts, distinct values
+and the most frequent one, an inferred datatype with its evidence, extremes,
+mean, standard deviation and quartiles. All profiles share one memory budget,
+detected from the machine or container (`--profile-memory` sets it), and
+`--no-profile` turns them off. See
+[Column profiles](https://ekgf.org/triplify/usage/#column-profiles).
+
 ```sh
 uv tool install triplify
 triplify ./dumps -o raw.nq.gz

@@ -16,6 +16,7 @@ use {
         mapping::Mapping,
         null::NullMarkers,
         path_record::PathPolicy,
+        profile::{ProfileBudget, Profiling, SourceProfiling},
         s3::S3Store,
         scratch::Scratch,
         source::{Input, Source},
@@ -59,7 +60,9 @@ pub struct Triplify {
     output:      Output,
     store:       Arc<S3Store>,
     concurrency: usize,
-    profile:     bool,
+    profile:     Profiling,
+    /// The budget [`Self::profile`] resolves to when the run starts.
+    budget:      Option<ProfileBudget>,
     header:      Header,
     nulls:       NullMarkers,
     csv:         CsvOptions,
@@ -235,7 +238,8 @@ impl Triplify {
             output,
             store: Arc::new(S3Store::default()),
             concurrency,
-            profile: false,
+            profile: Profiling::default(),
+            budget: None,
             header: Header::FirstRow,
             nulls: NullMarkers::default(),
             csv: CsvOptions::default(),
@@ -254,7 +258,6 @@ impl Triplify {
         self
     }
 
-    /// Compute column profiles (counts, inferred datatype, statistics).
     /// Text that means no value (`--null-markers`); empty text always does.
     /// The character encoding and delimiter of CSV/TSV files, when they
     /// are not read from the files themselves.
@@ -310,7 +313,10 @@ impl Triplify {
         self
     }
 
-    pub fn with_profile(mut self, profile: bool) -> Self {
+    /// Whether to profile columns, and within which memory budget. By
+    /// default columns are profiled within a share of the memory this
+    /// process may use ([`crate::profile::ProfileMemory::detect`]).
+    pub fn with_profile(mut self, profile: Profiling) -> Self {
         self.profile = profile;
         self
     }
@@ -327,8 +333,13 @@ impl Triplify {
         self,
         stop: impl Future<Output = anyhow::Error>,
     ) -> anyhow::Result<Summary> {
+        let mut this = self;
+        if let Some(memory) = this.profile.budget().await? {
+            info!("profiling columns within {memory}");
+            this.budget = Some(ProfileBudget::new(memory));
+        }
         let scratch = Scratch::create().await?;
-        let result = self.run_in(&scratch, stop).await;
+        let result = this.run_in(&scratch, stop).await;
         scratch.remove().await;
         result
     }
@@ -550,10 +561,13 @@ impl Triplify {
         let iris = SourceIris::new(source.digest());
         let mut out = GraphEmitter::text(iris.graph(), writer);
         source.describe(&iris, &self.paths, &mut out);
-        let mut emitter = SourceEmitter::new(iris.clone(), out)
-            .with_profile(self.profile)
-            .with_header(self.header)
-            .with_null_markers(self.nulls.clone());
+        let mut emitter =
+            SourceEmitter::new(iris.clone(), out)
+                .with_profile(self.budget.clone().map(|budget| {
+                    SourceProfiling::new(budget, source.display())
+                }))
+                .with_header(self.header)
+                .with_null_markers(self.nulls.clone());
         if let Some(mapping) = &self.mapping {
             let name = source.file_name().unwrap_or_default();
             emitter = emitter

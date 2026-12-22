@@ -154,7 +154,6 @@ fn assert_every_format(text: &str) {
 
 async fn capture(input: &Path, output: Output) -> triplify::Summary {
     Triplify::new(vec![input.to_owned()], output)
-        .with_profile(true)
         .with_mapping(Some(Mapping::all_columns(
             "https://example.org/ns/".parse().unwrap(),
         )))

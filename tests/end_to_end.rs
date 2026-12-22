@@ -220,7 +220,6 @@ async fn profile_states_inferred_datatypes_on_columns() {
         vec![input.path().to_owned()],
         Output::file(out.clone(), false).unwrap(),
     )
-    .with_profile(true)
     .run()
     .await
     .unwrap();

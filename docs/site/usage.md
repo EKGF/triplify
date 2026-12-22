@@ -29,7 +29,8 @@ Options:
       --gsp-stream                   With a store output: POST while the run writes (no temporary file). A failed run then aborts the request, and a store that does not load a request atomically may keep part of it
       --canonical                    Emit RDFC-1.0 canonical N-Quads/N-Triples: sorted, without duplicates. Output that outgrows --canonical-memory is sorted in the system's temporary directory
       --canonical-memory <MIB>       How much memory --canonical may sort in, at least 16 (default 256)
-      --profile                      Profile every column: exact value/null/distinct counts, most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/percentiles. Costs memory per column and time
+      --no-profile                   Do not profile columns. By default every column gets exact value/null/distinct counts, its most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/quartiles
+      --profile-memory <MIB>         The memory all column profiles of the run may share, in MiB. Defaults to a quarter of the memory this process may use (the cgroup limit on Linux, physical memory elsewhere). When it is spent, the columns holding the most drop their distinct counts, most frequent values or quartiles, and a warning names each
       --no-header                    CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet, Avro and ORC always use their schema
       --null-markers <FILE>          Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a, #N/A, #NULL!, NaN) with the lines of this text file, matched exactly against whole cells. Matching cells, empty or whitespace-only ones and a format's nulls are captured as no value. An empty file keeps only empty cells and nulls as no value
       --keep-nulls                   Capture nulls instead of leaving them out: empty text and null markers stay text values, and a format's nulls (JSON null, Parquet, Avro, ORC and SQL nulls) are raw:NullValue
@@ -299,15 +300,39 @@ triplify ./dumps --canonical --canonical-memory 1024 -o raw.nq
 
 ## Column profiles
 
-`--profile` adds data-quality measures to every column: counts, the most
-frequent value, an inferred datatype with its evidence, and numeric statistics.
-They are computed in the same streaming pass, which is far cheaper than
-computing them in SPARQL afterwards. They do cost memory for each column, so
-they are opt-in. See [Output model](../output-model/#column-profiles) for the
-measures and the inference policy.
+Every column gets data-quality measures: counts, the most frequent value, an
+inferred datatype with its evidence, and numeric statistics. They are computed
+in the same streaming pass, which is far cheaper than computing them in SPARQL
+afterwards. See [Output model](../output-model/#column-profiles) for the
+measures and the inference policy. `--no-profile` leaves them out:
 
 ```sh
-triplify ./dumps --profile -o raw.nq.gz
+triplify ./dumps --no-profile -o raw.nq.gz
+```
+
+All profiles of a run share one memory budget. By default it is a quarter of
+the memory triplify may use: the cgroup limit on Linux (in a container, for
+example), physical memory elsewhere. `--profile-memory` sets it in MiB:
+
+```sh
+triplify ./dumps --profile-memory 512 -o raw.nq.gz
+```
+
+Memory grows towards that budget: exact measures keep every distinct value
+until the budget is spent, so a long table with many distinct values can use
+much of it (about 1.6 GiB for 4M rows × 8 columns on a 128 GiB machine). To keep
+a run smaller, lower the budget, for example `--profile-memory 256`, or turn
+profiles off with `--no-profile`.
+
+Most measures take a fixed, small amount of memory per column. Three keep
+values: the distinct value count and the most frequent value keep every
+distinct value of a column, and the quartiles keep its numbers. When the
+budget is spent, the columns whose values take the most drop those measures.
+They are omitted, never approximated, and every other measure stays exact. A
+warning names each column and what it lost:
+
+```text
+WARN ./dumps/orders.csv: view 1, column 3 (order_id): omitted the distinct value count, most frequent value and its frequency of the column profile: the profile memory budget was reached (raise it with --profile-memory)
 ```
 
 ## Mapping file

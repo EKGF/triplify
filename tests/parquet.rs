@@ -106,7 +106,6 @@ async fn parquet_values_keep_schema_types() {
         vec![input.path().to_owned()],
         Output::file(out.clone(), false).unwrap(),
     )
-    .with_profile(true)
     .run()
     .await
     .unwrap();

@@ -23,6 +23,13 @@ checksum, its Git origin and a PROV activity for the run. No local path is
 written unless `--record-paths` asks for it, since output gets shared and paths
 name users, clients and folders.
 
+Every column also gets an exact profile: value and null counts, distinct values
+and the most frequent one, an inferred datatype with its evidence, extremes,
+mean, standard deviation and quartiles. All profiles share one memory budget,
+detected from the machine or container (`--profile-memory` sets it), and
+`--no-profile` turns them off. See
+[Column profiles](https://ekgf.org/triplify/usage/#column-profiles).
+
 **Documentation: <https://ekgf.org/triplify/>**
 
 - [Install](https://ekgf.org/triplify/install/)

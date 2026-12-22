@@ -552,6 +552,7 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
                     forms.insert(r1c1);
                 }
             }
+            self.view.profile(p.column, p.cell);
         }
         // The next row uses its memory.
         self.cells = cells;
@@ -585,7 +586,7 @@ impl<'v, 'e> TableBuilder<'v, 'e> {
             self.resolve_mapping()?;
         }
         self.view.finish_mapping().await?;
-        self.view.finish_profiles();
+        self.view.finish_profiles().await?;
         for (column, forms) in std::mem::take(&mut self.column_formulas) {
             if let [single] = forms.into_iter().collect::<Vec<_>>().as_slice() {
                 self.view.column_formula(ColumnNumber(column), single);
