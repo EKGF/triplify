@@ -522,10 +522,11 @@ Every column also carries exact measures computed over its values, unless
 | `raw:25pct`, `raw:50pct`, `raw:75pct` | percentiles by linear interpolation (Hyndman and Fan type 7) |
 
 The inferred datatype describes the column. The values keep their source
-literals. A CSV column with 98 ISO dates and two `n/a` entries gets
+literals. A CSV column with 98 ISO dates and two `unknown` entries gets
 `raw:inferredDatatype xsd:date ; raw:conformingCount 98 ; raw:count 100`, and
 every value remains an `xsd:string`. A later step can cast with known
-confidence and look directly at the two exceptions.
+confidence and look directly at the two exceptions. Entries such as `n/a` are
+null markers instead: they count in `raw:nullCount`, not in `raw:count`.
 
 Inference policy:
 
