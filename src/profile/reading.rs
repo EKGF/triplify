@@ -8,7 +8,8 @@ use {
         vocab::xsd,
     },
     jiff::civil::{Date, DateTime, Time},
-    oxrdf::{Literal, NamedNodeRef},
+    oxrdf::NamedNodeRef,
+    std::fmt::Write as _,
 };
 
 /// Datatypes a column can be inferred to have, most specific first.
@@ -56,13 +57,16 @@ pub(super) enum DecimalText<'a> {
 }
 
 impl DecimalText<'_> {
-    pub(super) fn literal(self) -> Literal {
-        let lexical = match self {
-            Self::Text(s) => s.to_owned(),
-            Self::Integer(i) => i.to_string(),
-            Self::Double(f) => format!("{f}"),
-        };
-        Literal::new_typed_literal(lexical, xsd::DECIMAL)
+    /// Replace `out` with this lexical form, reusing its memory.
+    pub(super) fn write_into(self, out: &mut String) {
+        out.clear();
+        match self {
+            Self::Text(s) => out.push_str(s),
+            Self::Integer(i) => {
+                write!(out, "{i}").expect("writing to a string")
+            },
+            Self::Double(f) => write!(out, "{f}").expect("writing to a string"),
+        }
     }
 }
 

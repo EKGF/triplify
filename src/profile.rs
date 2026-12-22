@@ -48,7 +48,7 @@ use {
     oxrdf::{Literal, LiteralRef, NamedNodeRef},
     reading::{Candidate, Reading},
     samples::{NumericKind, Sample, Samples},
-    stats::{Extremes, Moments},
+    stats::{DecimalExtremes, Extremes, Moments},
 };
 pub use {
     budget::ProfileBudget,
@@ -75,7 +75,7 @@ pub struct ColumnProfiler {
     moments:    [Moments; 3],
     boolean:    Extremes<bool>,
     integer:    Extremes<i128>,
-    decimal:    Extremes<f64>,
+    decimal:    DecimalExtremes,
     double:     Extremes<f64>,
     date:       Extremes<Date>,
     date_time:  Extremes<DateTime>,
@@ -109,7 +109,7 @@ impl ColumnProfiler {
             moments:    Default::default(),
             boolean:    Extremes::default(),
             integer:    Extremes::default(),
-            decimal:    Extremes::default(),
+            decimal:    DecimalExtremes::default(),
             double:     Extremes::default(),
             date:       Extremes::default(),
             date_time:  Extremes::default(),
@@ -137,23 +137,21 @@ impl ColumnProfiler {
         self.observe_reading(r);
     }
 
-    fn observe_reading(&mut self, r: Reading) {
+    fn observe_reading(&mut self, r: Reading<'_>) {
         if let Some(b) = r.boolean {
-            self.boolean.push(b, || Literal::from(b));
+            self.boolean.push(b);
         }
         if let Some(i) = r.integer {
             self.moments[0].push(i as f64);
-            self.integer.push(i, || {
-                Literal::new_typed_literal(i.to_string(), xsd::INTEGER)
-            });
+            self.integer.push(i);
         }
         if let Some((f, lexical)) = r.decimal {
             self.moments[1].push(f);
-            self.decimal.push(f, || lexical.literal());
+            self.decimal.push(f, lexical);
         }
         if let Some(f) = r.double {
             self.moments[2].push(f);
-            self.double.push(f, || Literal::from(f));
+            self.double.push(f);
             self.samples.push(Sample {
                 value:   f,
                 integer: r.integer.is_some(),
@@ -161,14 +159,10 @@ impl ColumnProfiler {
             });
         }
         if let Some(d) = r.date {
-            self.date.push(d, || {
-                Literal::new_typed_literal(d.xsd_lexical(), xsd::DATE)
-            });
+            self.date.push(d);
         }
         if let Some(dt) = r.date_time {
-            self.date_time.push(dt, || {
-                Literal::new_typed_literal(dt.xsd_lexical(), xsd::DATE_TIME)
-            });
+            self.date_time.push(dt);
         }
     }
 
@@ -188,12 +182,27 @@ impl ColumnProfiler {
             inferred.map(|c| (c.datatype(), self.conforming[c.index()]));
         let extremes = inferred.and_then(|c| {
             match c {
-                Candidate::Boolean => self.boolean.literals(),
-                Candidate::Integer => self.integer.literals(),
+                Candidate::Boolean => self.boolean.literals(Literal::from),
+                Candidate::Integer => {
+                    self.integer.literals(|i| {
+                        Literal::new_typed_literal(i.to_string(), xsd::INTEGER)
+                    })
+                },
                 Candidate::Decimal => self.decimal.literals(),
-                Candidate::Double => self.double.literals(),
-                Candidate::Date => self.date.literals(),
-                Candidate::DateTime => self.date_time.literals(),
+                Candidate::Double => self.double.literals(Literal::from),
+                Candidate::Date => {
+                    self.date.literals(|d| {
+                        Literal::new_typed_literal(d.xsd_lexical(), xsd::DATE)
+                    })
+                },
+                Candidate::DateTime => {
+                    self.date_time.literals(|dt| {
+                        Literal::new_typed_literal(
+                            dt.xsd_lexical(),
+                            xsd::DATE_TIME,
+                        )
+                    })
+                },
             }
         });
         let numeric = match inferred {

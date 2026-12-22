@@ -1,6 +1,6 @@
 //! Streaming statistics of one column: moments and extremes.
 
-use oxrdf::Literal;
+use {super::reading::DecimalText, crate::vocab::xsd, oxrdf::Literal};
 
 /// Streaming statistics over one numeric candidate.
 #[derive(Debug, Default, Clone)]
@@ -23,36 +23,69 @@ impl Moments {
     }
 }
 
-/// Least and greatest value seen, each with its literal.
-#[derive(Debug, Clone)]
-pub(super) struct Extremes<K: PartialOrd> {
-    min: Option<(K, Literal)>,
-    max: Option<(K, Literal)>,
+/// Least and greatest value seen. Their literals are made only when the
+/// profile is finished.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Extremes<K> {
+    min: Option<K>,
+    max: Option<K>,
 }
 
-impl<K: PartialOrd + Clone> Default for Extremes<K> {
+impl<K> Default for Extremes<K> {
     fn default() -> Self { Self { min: None, max: None } }
 }
 
-impl<K: PartialOrd + Clone> Extremes<K> {
-    pub(super) fn push(&mut self, key: K, literal: impl FnOnce() -> Literal) {
-        let below = self.min.as_ref().is_none_or(|(m, _)| key < *m);
-        let above = self.max.as_ref().is_none_or(|(m, _)| key > *m);
-        if below || above {
-            let lit = literal();
-            if below {
-                self.min = Some((key.clone(), lit.clone()));
-            }
-            if above {
-                self.max = Some((key, lit));
-            }
+/// Which extremes a value replaced.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Replaced {
+    pub(super) min: bool,
+    pub(super) max: bool,
+}
+
+impl<K: PartialOrd + Copy> Extremes<K> {
+    /// Keep `key` if it is a new extreme; the first of equal values stays.
+    pub(super) fn push(&mut self, key: K) -> Replaced {
+        let min = self.min.is_none_or(|m| key < m);
+        let max = self.max.is_none_or(|m| key > m);
+        if min {
+            self.min = Some(key);
+        }
+        if max {
+            self.max = Some(key);
+        }
+        Replaced { min, max }
+    }
+
+    pub(super) fn literals(
+        &self,
+        literal: impl Fn(K) -> Literal,
+    ) -> Option<(Literal, Literal)> {
+        Some((literal(self.min?), literal(self.max?)))
+    }
+}
+
+/// The extremes of decimal values, with the lexical form each was read in.
+#[derive(Debug, Default)]
+pub(super) struct DecimalExtremes {
+    keys: Extremes<f64>,
+    min:  String,
+    max:  String,
+}
+
+impl DecimalExtremes {
+    pub(super) fn push(&mut self, value: f64, text: DecimalText<'_>) {
+        let replaced = self.keys.push(value);
+        if replaced.min {
+            text.write_into(&mut self.min);
+        }
+        if replaced.max {
+            text.write_into(&mut self.max);
         }
     }
 
     pub(super) fn literals(&self) -> Option<(Literal, Literal)> {
-        Some((
-            self.min.as_ref()?.1.clone(),
-            self.max.as_ref()?.1.clone(),
-        ))
+        self.keys.min?;
+        let typed = |t: &str| Literal::new_typed_literal(t, xsd::DECIMAL);
+        Some((typed(&self.min), typed(&self.max)))
     }
 }
