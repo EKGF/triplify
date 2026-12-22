@@ -31,6 +31,7 @@ mod budget;
 mod cgroup;
 mod columns;
 mod distinct;
+mod feed;
 mod memory;
 mod omission;
 mod reading;
@@ -51,7 +52,7 @@ use {
 };
 pub use {
     budget::ProfileBudget,
-    columns::{SourceProfiling, ViewProfiles},
+    columns::{FinishedProfiles, SourceProfiling, ViewProfiles},
     memory::{
         InvalidProfileMemory,
         ProfileMemory,
@@ -146,11 +147,9 @@ impl ColumnProfiler {
                 Literal::new_typed_literal(i.to_string(), xsd::INTEGER)
             });
         }
-        if let Some((f, lexical)) = &r.decimal {
-            self.moments[1].push(*f);
-            self.decimal.push(*f, || {
-                Literal::new_typed_literal(lexical, xsd::DECIMAL)
-            });
+        if let Some((f, lexical)) = r.decimal {
+            self.moments[1].push(f);
+            self.decimal.push(f, || lexical.literal());
         }
         if let Some(f) = r.double {
             self.moments[2].push(f);

@@ -802,9 +802,7 @@ impl ViewEmitter<'_> {
     /// still counted by the column's profile as a null.
     pub fn note_absent(&mut self, column: ColumnNumber) {
         if let Some(profiles) = &mut self.profiles {
-            profiles
-                .column(column)
-                .observe(&CellValue::Null { source_text: None }, None);
+            profiles.push(column, CellValue::Null { source_text: None });
         }
     }
 
@@ -837,6 +835,9 @@ impl ViewEmitter<'_> {
         if self.must_spill() {
             self.spill().await?;
         }
+        if let Some(profiles) = &mut self.profiles {
+            profiles.flush().await?;
+        }
         if self.out.is_full() {
             self.out.flush().await?;
         }
@@ -847,6 +848,9 @@ impl ViewEmitter<'_> {
     pub fn flush_if_full_blocking(&mut self) -> anyhow::Result<()> {
         if self.must_spill() {
             spill::wait_on_thread(self.spill())??;
+        }
+        if let Some(profiles) = &mut self.profiles {
+            profiles.flush_blocking()?;
         }
         self.out.flush_if_full_blocking()
     }
@@ -964,16 +968,25 @@ impl ViewEmitter<'_> {
         );
     }
 
-    /// Emit the profile of every declared column (no-op with
-    /// `--no-profile`).
-    pub fn finish_profiles(&mut self) {
-        let Some(mut profiles) = self.profiles.take() else {
-            return
+    /// Profile `cell` of `column`, which [`Self::value`] emitted.
+    pub fn profile(&mut self, column: ColumnNumber, cell: CellValue) {
+        if let Some(profiles) = &mut self.profiles {
+            profiles.push(column, cell);
+        }
+    }
+
+    /// Emit the profile of every declared column once all its cells are
+    /// profiled (no-op with `--no-profile`).
+    pub async fn finish_profiles(&mut self) -> anyhow::Result<()> {
+        let Some(profiles) = self.profiles.take() else {
+            return Ok(());
         };
+        let mut profiles = profiles.finish().await?;
         for c in 1..=self.column_count() {
-            let profile = profiles.finish(ColumnNumber(c));
+            let profile = profiles.column(ColumnNumber(c));
             self.emit_profile(ColumnNumber(c), profile);
         }
+        Ok(())
     }
 
     /// Emit the suggestions of every column that turned out to have one, now
@@ -1175,9 +1188,6 @@ impl ViewEmitter<'_> {
             cell,
             &mut self.spool,
         );
-        if let Some(profiles) = &mut self.profiles {
-            profiles.column(column).observe(cell, literal);
-        }
         if let Some(literal) = literal {
             emit(raw::LITERAL_VALUE, literal.into());
         }

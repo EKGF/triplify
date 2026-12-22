@@ -1,70 +1,65 @@
 //! The distinct values of a column and how often each occurs, within the
 //! run's profile budget.
 
+mod arena;
+mod encoded;
+
 use {
     super::budget::{Meter, ProfileBudget},
-    crate::vocab::xsd,
+    arena::{Arena, Span},
+    encoded::Codec,
+    hashbrown::{DefaultHashBuilder, HashTable},
     oxrdf::{Literal, LiteralRef},
-    std::{
-        borrow::Borrow,
-        collections::HashMap,
-        fmt::Write as _,
-        hash::{Hash, Hasher},
-    },
+    std::{fmt::Write as _, hash::BuildHasher},
 };
 
-type Map = HashMap<Key, u64, foldhash::fast::RandomState>;
+/// One distinct value: where its bytes are, and how often it occurs.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    span:  Span,
+    count: u64,
+}
 
 /// Every distinct literal of a column with its frequency, or nothing once
 /// the budget asked for its memory back.
 #[derive(Debug)]
 pub(super) enum DistinctValues {
-    Counting { map: Map, meter: Meter, table: u64 },
+    Counting(Box<Counter>),
     Dropped,
+}
+
+#[derive(Debug)]
+pub(super) struct Counter {
+    table:  HashTable<Entry>,
+    arena:  Arena,
+    codec:  Codec,
+    hasher: DefaultHashBuilder,
+    meter:  Meter,
 }
 
 impl DistinctValues {
     pub(super) fn new(budget: &ProfileBudget) -> Self {
-        Self::Counting {
-            map:   Map::default(),
-            meter: budget.meter(),
-            table: 0,
-        }
+        Self::Counting(Box::new(Counter {
+            table:  HashTable::new(),
+            arena:  Arena::default(),
+            codec:  Codec::default(),
+            hasher: DefaultHashBuilder::default(),
+            meter:  budget.meter(),
+        }))
     }
 
     pub(super) fn observe(&mut self, literal: LiteralRef<'_>) {
-        let Self::Counting { map, meter, table } = self else {
+        let Self::Counting(counter) = self else {
             return;
         };
-        if meter.dropped() {
+        if !counter.observe(literal) {
             *self = Self::Dropped;
-            return;
         }
-        if let Some(n) = map.get_mut(&literal as &dyn KeyView) {
-            *n += 1;
-            return;
-        }
-        let grown = if map.len() == map.capacity() {
-            Key::table_bytes((map.capacity() + 1).max(4) * 2)
-        } else {
-            *table
-        };
-        if !meter.grow(Key::heap_bytes(literal) + grown - *table) {
-            *self = Self::Dropped;
-            return;
-        }
-        map.insert(Key(literal.into_owned()), 1);
-        let actual = Key::table_bytes(map.capacity());
-        if actual > grown && !meter.grow(actual - grown) {
-            *self = Self::Dropped;
-            return;
-        }
-        *table = actual.max(grown);
     }
 
     pub(super) fn is_dropped(&self) -> bool {
         match self {
-            Self::Counting { meter, .. } => meter.dropped(),
+            Self::Counting(counter) => counter.meter.dropped(),
             Self::Dropped => true,
         }
     }
@@ -72,108 +67,98 @@ impl DistinctValues {
     /// The number of distinct values and the most frequent one, unless the
     /// measure was dropped.
     pub(super) fn finish(self) -> Option<(u64, Option<(Literal, u64)>)> {
-        let Self::Counting { map, meter, .. } = self else {
+        let Self::Counting(counter) = self else {
             return None;
         };
-        if meter.dropped() {
-            return None;
+        (!counter.meter.dropped()).then(|| counter.finish())
+    }
+}
+
+impl Counter {
+    /// The size of a table entry, its control byte included.
+    const ENTRY_BYTES: u64 = std::mem::size_of::<Entry>() as u64 + 1;
+
+    /// Count `literal`. False when the measure must be dropped.
+    fn observe(&mut self, literal: LiteralRef<'_>) -> bool {
+        if self.meter.dropped() {
+            return false;
         }
-        let mut top: Option<(&Key, u64)> = None;
+        let bytes = self.codec.encode(literal);
+        let hash = self.hasher.hash_one(bytes);
+        let arena = &self.arena;
+        if let Some(e) =
+            self.table.find_mut(hash, |e| arena.get(e.span) == bytes)
+        {
+            e.count += 1;
+            return true;
+        }
+        let mut cost = self.arena.cost_of(bytes.len());
+        if self.table.len() == self.table.capacity() {
+            let buckets = Self::buckets(self.table.capacity());
+            cost += buckets.max(4) * Self::ENTRY_BYTES;
+        }
+        if !self.meter.grow(cost) {
+            return false;
+        }
+        let span = self.arena.push(bytes);
+        let (arena, hasher) = (&self.arena, &self.hasher);
+        self.table
+            .insert_unique(hash, Entry { span, count: 1 }, |e| {
+                hasher.hash_one(arena.get(e.span))
+            });
+        true
+    }
+
+    /// The buckets of a table that holds up to `capacity` entries.
+    fn buckets(capacity: usize) -> u64 {
+        if capacity == 0 {
+            0
+        } else {
+            (capacity * 8 / 7 + 1).next_power_of_two() as u64
+        }
+    }
+
+    fn finish(&self) -> (u64, Option<(Literal, u64)>) {
+        let mut top: Option<Entry> = None;
         // Ties go to the first literal in N-Triples order.
         let (mut best, mut text) = (String::new(), String::new());
-        for (key, &n) in &map {
+        for e in &self.table {
             let better = match top {
                 None => true,
-                Some((_, m)) if n != m => n > m,
+                Some(t) if e.count != t.count => e.count > t.count,
                 Some(_) => {
-                    text.clear();
-                    write!(text, "{}", key.0).ok();
+                    self.render(*e, &mut text);
                     text < best
                 },
             };
             if better {
-                if top.is_none_or(|(_, m)| n != m) {
-                    text.clear();
-                    write!(text, "{}", key.0).ok();
+                if top.is_none_or(|t| t.count != e.count) {
+                    self.render(*e, &mut text);
                 }
                 std::mem::swap(&mut best, &mut text);
-                top = Some((key, n));
+                top = Some(*e);
             }
         }
-        let top = top.map(|(k, n)| (k.0.clone(), n));
-        Some((map.len() as u64, top))
-    }
-}
-
-/// A literal in the map, looked up by [`LiteralRef`] without copying it.
-#[derive(Debug)]
-pub(super) struct Key(Literal);
-
-impl Key {
-    /// What one entry holds on the heap, allocator rounding included.
-    fn heap_bytes(l: LiteralRef<'_>) -> u64 {
-        const ALLOCATION: u64 = 16;
-        let value = l.value().len() as u64 + ALLOCATION;
-        let extra = match l.language() {
-            Some(lang) => lang.len() as u64 + ALLOCATION,
-            None if l.datatype() == xsd::STRING => 0,
-            None => l.datatype().as_str().len() as u64 + ALLOCATION,
-        };
-        value + extra
+        let top = top.map(|e| (self.literal(e).into_owned(), e.count));
+        (self.table.len() as u64, top)
     }
 
-    /// The table of a map that can hold `capacity` entries.
-    fn table_bytes(capacity: usize) -> u64 {
-        if capacity == 0 {
-            return 0;
-        }
-        let buckets = (capacity * 8 / 7 + 1).next_power_of_two() as u64;
-        buckets * (std::mem::size_of::<(Key, u64)>() as u64 + 1)
+    fn literal(&self, e: Entry) -> LiteralRef<'_> {
+        self.codec.decode(self.arena.get(e.span))
+    }
+
+    /// `e`'s literal in N-Triples, into `out`.
+    fn render(&self, e: Entry, out: &mut String) {
+        out.clear();
+        write!(out, "{}", self.literal(e)).expect("writing to a string");
     }
 }
-
-trait KeyView {
-    fn view(&self) -> LiteralRef<'_>;
-}
-
-impl KeyView for Key {
-    fn view(&self) -> LiteralRef<'_> { self.0.as_ref() }
-}
-
-impl KeyView for LiteralRef<'_> {
-    fn view(&self) -> LiteralRef<'_> { *self }
-}
-
-impl<'a> Borrow<dyn KeyView + 'a> for Key {
-    fn borrow(&self) -> &(dyn KeyView + 'a) { self }
-}
-
-impl Hash for dyn KeyView + '_ {
-    fn hash<H: Hasher>(&self, state: &mut H) { self.view().hash(state) }
-}
-
-impl PartialEq for dyn KeyView + '_ {
-    fn eq(&self, other: &Self) -> bool { self.view() == other.view() }
-}
-
-impl Eq for dyn KeyView + '_ {}
-
-impl Hash for Key {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        (self as &dyn KeyView).hash(state)
-    }
-}
-
-impl PartialEq for Key {
-    fn eq(&self, other: &Self) -> bool { self.0 == other.0 }
-}
-
-impl Eq for Key {}
 
 #[cfg(test)]
 mod tests {
     use {
         super::{super::memory::ProfileMemory, *},
+        crate::vocab::xsd,
         std::num::NonZeroU64,
     };
 
@@ -184,16 +169,19 @@ mod tests {
     }
 
     #[test]
-    fn counts_by_borrowed_literal() {
+    fn counts_literals_by_term() {
         let b = budget(1 << 30);
         let mut d = DistinctValues::new(&b);
-        for v in ["a", "b", "a"] {
+        for v in ["b", "a", "b", "a"] {
             d.observe(LiteralRef::new_simple_literal(v));
         }
         d.observe(LiteralRef::new_typed_literal("a", xsd::INTEGER));
         let (unique, top) = d.finish().unwrap();
         assert_eq!(unique, 3);
-        assert_eq!(top.unwrap().1, 2);
+        let (top, freq) = top.unwrap();
+        assert_eq!((top.value(), freq), ("a", 2));
+        assert_eq!(top.datatype(), xsd::STRING);
+        assert_eq!(b.used(), 0);
     }
 
     #[test]

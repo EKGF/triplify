@@ -299,15 +299,33 @@ triplify ./dumps --canonical --canonical-memory 1024 -o raw.nq
 
 ## Column profiles
 
-`--profile` adds data-quality measures to every column: counts, the most
-frequent value, an inferred datatype with its evidence, and numeric statistics.
-They are computed in the same streaming pass, which is far cheaper than
-computing them in SPARQL afterwards. They do cost memory for each column, so
-they are opt-in. See [Output model](../output-model/#column-profiles) for the
-measures and the inference policy.
+Every column gets data-quality measures: counts, the most frequent value, an
+inferred datatype with its evidence, and numeric statistics. They are computed
+in the same streaming pass, which is far cheaper than computing them in SPARQL
+afterwards. See [Output model](../output-model/#column-profiles) for the
+measures and the inference policy. `--no-profile` leaves them out:
 
 ```sh
-triplify ./dumps --profile -o raw.nq.gz
+triplify ./dumps --no-profile -o raw.nq.gz
+```
+
+All profiles of a run share one memory budget. By default it is a quarter of
+the memory triplify may use: the cgroup limit on Linux (in a container, for
+example), physical memory elsewhere. `--profile-memory` sets it in MiB:
+
+```sh
+triplify ./dumps --profile-memory 512 -o raw.nq.gz
+```
+
+Most measures take a fixed, small amount of memory per column. Three keep
+values: the distinct value count and the most frequent value keep every
+distinct value of a column, and the quartiles keep its numbers. When the
+budget is spent, the columns whose values take the most drop those measures.
+They are omitted, never approximated, and every other measure stays exact. A
+warning names each column and what it lost:
+
+```text
+WARN ./dumps/orders.csv: view 1, column 3 (order_id): omitted the distinct value count, most frequent value and its frequency of the column profile: the profile memory budget was reached (raise it with --profile-memory)
 ```
 
 ## Mapping file

@@ -8,6 +8,13 @@ npm install --save-dev @ekgf/triplify
 npx triplify ./data -o raw.nq.gz
 ```
 
+Every column also gets an exact profile: value and null counts, distinct values
+and the most frequent one, an inferred datatype with its evidence, extremes,
+mean, standard deviation and quartiles. All profiles share one memory budget,
+detected from the machine or container (`--profile-memory` sets it), and
+`--no-profile` turns them off. See
+[Column profiles](https://ekgf.org/triplify/usage/#column-profiles).
+
 The package requires Node.js 20 or newer. Keep optional dependencies enabled:
 they provide the exact-version native executable for your operating system.
 No install script downloads an executable or compiles from source.

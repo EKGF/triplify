@@ -278,7 +278,7 @@ no `raw:NullValue` and no quads:
 - a null member of a list, struct or map. The other members keep their source
   positions, so `[1, null, 3]` has members 0 and 2.
 
-With `--profile`, each column's `raw:nullCount` still counts these.
+Each column's `raw:nullCount` still counts these.
 
 The built-in markers are `NULL`, `null`, `Null`, `\N` (MySQL and PostgreSQL
 dumps), `N/A`, `n/a`, `#N/A`, `#NULL!` and `NaN`. `NA`, `-` and `None` are
@@ -509,8 +509,8 @@ activity has one start and one end, and those are the job's to state.
 
 ## Column profiles
 
-With `--profile`, every column also carries exact measures computed over its
-values. Header cells are not values.
+Every column also carries exact measures computed over its values, unless
+`--no-profile` is given. Header cells are not values.
 
 | Measure | Meaning |
 | --- | --- |
@@ -540,8 +540,11 @@ Inference policy:
   midnight is also a date.
 
 Every measure is exact or omitted, never approximated. `raw:unique`, `raw:top`
-and `raw:freq` are omitted for a column with more than 100,000 distinct values.
-Percentiles are omitted for a column with more than 1,000,000 numbers. The
+and `raw:freq` keep every distinct value of a column in memory, and the
+percentiles every number. All columns of a run share one
+[memory budget](../usage/#column-profiles); when it is spent, the columns that
+take the most omit these measures, and a warning names them. The other
+measures are always stated. The
 measures and their SHACL shape (`raw:ColumnProfileShape`) are defined in the
 [EKGF Raw Data Ontology](https://ekgf.org/ekg-ontologies/spec/main/ekg-raw/index.html).
 

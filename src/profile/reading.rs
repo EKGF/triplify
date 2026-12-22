@@ -8,7 +8,7 @@ use {
         vocab::xsd,
     },
     jiff::civil::{Date, DateTime, Time},
-    oxrdf::NamedNodeRef,
+    oxrdf::{Literal, NamedNodeRef},
 };
 
 /// Datatypes a column can be inferred to have, most specific first.
@@ -46,33 +46,53 @@ impl Candidate {
     pub(super) fn index(self) -> usize { self as usize }
 }
 
+/// The decimal lexical form of a cell, rendered only when it becomes an
+/// extreme.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum DecimalText<'a> {
+    Text(&'a str),
+    Integer(i64),
+    Double(f64),
+}
+
+impl DecimalText<'_> {
+    pub(super) fn literal(self) -> Literal {
+        let lexical = match self {
+            Self::Text(s) => s.to_owned(),
+            Self::Integer(i) => i.to_string(),
+            Self::Double(f) => format!("{f}"),
+        };
+        Literal::new_typed_literal(lexical, xsd::DECIMAL)
+    }
+}
+
 /// How one cell conforms to the candidates.
 #[derive(Debug, Default)]
-pub(super) struct Reading {
+pub(super) struct Reading<'a> {
     pub(super) boolean:   Option<bool>,
     pub(super) integer:   Option<i128>,
     /// Numeric value and decimal lexical form, when decimal-conforming.
-    pub(super) decimal:   Option<(f64, String)>,
+    pub(super) decimal:   Option<(f64, DecimalText<'a>)>,
     pub(super) double:    Option<f64>,
     pub(super) date:      Option<Date>,
     pub(super) date_time: Option<DateTime>,
 }
 
-impl Reading {
-    pub(super) fn of(cell: &CellValue) -> Self {
+impl<'a> Reading<'a> {
+    pub(super) fn of(cell: &'a CellValue) -> Self {
         let mut r = Self::default();
         match cell {
             CellValue::Text(s) => r.read_text(s.trim()),
             CellValue::Integer(i) => {
                 r.integer = Some(i128::from(*i));
-                r.decimal = Some((*i as f64, i.to_string()));
+                r.decimal = Some((*i as f64, DecimalText::Integer(*i)));
                 r.double = Some(*i as f64);
             },
             CellValue::Double(f) if f.is_finite() => {
                 if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992.0 {
                     r.integer = Some(*f as i128);
                 }
-                r.decimal = Some((*f, format!("{f}")));
+                r.decimal = Some((*f, DecimalText::Double(*f)));
                 r.double = Some(*f);
             },
             CellValue::Boolean(b) => r.boolean = Some(*b),
@@ -98,24 +118,30 @@ impl Reading {
     }
 
     /// Numeric conformance of a decimal lexical form.
-    fn read_numeric_text(&mut self, s: &str) {
+    fn read_numeric_text(&mut self, s: &'a str) {
         if let Some(digits) = decimal_lexical(s) {
             let f: f64 = s.parse().unwrap_or(f64::NAN);
             if f.is_finite() {
                 if digits.integer_only {
                     self.integer = s.parse::<i128>().ok();
                 }
-                self.decimal = Some((f, s.to_owned()));
+                self.decimal = Some((f, DecimalText::Text(s)));
                 self.double = Some(f);
             }
         }
     }
 
-    fn read_text(&mut self, s: &str) {
+    fn read_text(&mut self, s: &'a str) {
         match s {
             "true" => self.boolean = Some(true),
             "false" => self.boolean = Some(false),
             _ => {},
+        }
+        // Every numeric, date and date-time lexical form starts so.
+        if !s.as_bytes().first().is_some_and(|b| {
+            b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.')
+        }) {
+            return;
         }
         if let Some(digits) = decimal_lexical(s) {
             let f: f64 = s.parse().unwrap_or(f64::NAN);
@@ -123,7 +149,7 @@ impl Reading {
                 if digits.integer_only {
                     self.integer = s.parse::<i128>().ok();
                 }
-                self.decimal = Some((f, s.to_owned()));
+                self.decimal = Some((f, DecimalText::Text(s)));
                 self.double = Some(f);
             }
         } else if double_lexical(s) {

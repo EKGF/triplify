@@ -6,7 +6,7 @@
 mod support;
 
 use {
-    arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray},
+    arrow_array::{ArrayRef, Int64Array, RecordBatch},
     oxrdf::{Dataset, NamedNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
     std::{
