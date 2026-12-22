@@ -61,18 +61,22 @@ again for every statement.
 Columns are profiled by default. Measured with the release build of the
 change that made them so, against triplify 0.3.15 (profiles opt-in, with caps
 of 100,000 distinct values and 1M samples per column), on an Apple M3 Max with
-16 cores under other load, writing N-Quads to `/dev/null`; the median of
-three runs:
+16 cores, writing N-Quads to `/dev/null`; the median of three runs:
 
 | Input | 0.3.15 | 0.3.15 `--profile` | Now (default) | Now `--no-profile` |
 | --- | --- | --- | --- | --- |
-| CSV, 800,000 rows × 10 columns | 11.9 s, 25 MiB | 15.0 s, 130 MiB | 13.8 s, 408 MiB | 13.7 s, 25 MiB |
-| XLSX, 400,000 rows × 8 columns | 2.8 s, 90 MiB | 3.5 s, 122 MiB | 2.9 s, 113 MiB | 2.4 s, 89 MiB |
-| Parquet, 4M rows × 8 typed columns | 12.5 s, 42 MiB | 16.2 s, 131 MiB | 13.9 s, 1619 MiB | 12.3 s, 40 MiB |
-| CSV, 100,000 rows × 400 varied columns | 25.5 s, 39 MiB | 44.4 s, 3.2 GiB | 25.9 s, 1.6 GiB | 20.3 s, 40 MiB |
-| 2,000 small CSV files | 0.16 s | 0.13 s | 0.13 s | 0.13 s |
+| CSV, 2M rows × 10 columns (176 MB) | 9.1 s, 25 MiB | 11.0 s, 128 MiB | 9.3 s, 408 MiB | 9.3 s, 25 MiB |
+| XLSX, 400,000 rows × 8 columns (17 MB) | 2.4 s, 90 MiB | 2.9 s, 120 MiB | 2.4 s, 112 MiB | 2.4 s, 89 MiB |
+| Parquet, 4M rows × 8 typed columns (86 MB) | 12.2 s, 42 MiB | 12.9 s, 129 MiB | 13.7 s, 1619 MiB | 12.1 s, 41 MiB |
+| CSV, 100,000 rows × 400 varied columns (343 MB) | 16.7 s, 39 MiB | 33.4 s, 3.1 GiB | 16.4 s, 1.5 GiB | 16.4 s, 39 MiB |
+| 2,000 small CSV files | 0.15 s | 0.14 s | 0.14 s | 0.13 s |
 
-The 400-column CSV with `--profile-memory 256` takes 18 s and 426 MiB.
+The 400-column CSV with `--profile-memory 256` takes 16.4 s and 391 MiB.
+
+Memory grows towards the budget: exact distinct counts keep every distinct
+value until it is spent, which is why the Parquet run reaches 1.6 GiB on a
+128 GiB machine. `--profile-memory 256` (or any lower number of MiB) keeps a
+run smaller; `--no-profile` turns profiles off.
 
 - **Exact, within one budget.** The profiles of a run share one memory budget,
   a quarter of the memory the process may use by default. Distinct values and

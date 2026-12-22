@@ -318,6 +318,12 @@ example), physical memory elsewhere. `--profile-memory` sets it in MiB:
 triplify ./dumps --profile-memory 512 -o raw.nq.gz
 ```
 
+Memory grows towards that budget: exact measures keep every distinct value
+until the budget is spent, so a long table with many distinct values can use
+much of it (about 1.6 GiB for 4M rows × 8 columns on a 128 GiB machine). To keep
+a run smaller, lower the budget, for example `--profile-memory 256`, or turn
+profiles off with `--no-profile`.
+
 Most measures take a fixed, small amount of memory per column. Three keep
 values: the distinct value count and the most frequent value keep every
 distinct value of a column, and the quartiles keep its numbers. When the
