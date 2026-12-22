@@ -30,7 +30,7 @@ Options:
       --canonical                    Emit RDFC-1.0 canonical N-Quads/N-Triples: sorted, without duplicates. Output that outgrows --canonical-memory is sorted in the system's temporary directory
       --canonical-memory <MIB>       How much memory --canonical may sort in, at least 16 (default 256)
       --no-profile                   Do not profile columns. By default every column gets exact value/null/distinct counts, its most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/quartiles
-      --profile-memory <MIB>         The memory all column profiles of the run may share, in MiB. Defaults to a quarter of the memory this process may use (the cgroup limit on Linux, physical memory elsewhere). When it is spent, the columns holding the most drop their distinct counts, most frequent values or quartiles, and a warning names each
+      --profile-memory <MIB>         The memory all column profiles of the run may share, in MiB. Defaults to a quarter of the memory this process may use (the cgroup limit on Linux, physical memory elsewhere). When it is spent, the columns holding the most drop their distinct counts, most frequent values or quartiles; the output and a warning name them
       --no-header                    CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet, Avro and ORC always use their schema
       --null-markers <FILE>          Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a, #N/A, #NULL!, NaN) with the lines of this text file, matched exactly against whole cells. Matching cells, empty or whitespace-only ones and a format's nulls are captured as no value. An empty file keeps only empty cells and nulls as no value
       --keep-nulls                   Capture nulls instead of leaving them out: empty text and null markers stay text values, and a format's nulls (JSON null, Parquet, Avro, ORC and SQL nulls) are raw:NullValue
@@ -328,8 +328,10 @@ Most measures take a fixed, small amount of memory per column. Three keep
 values: the distinct value count and the most frequent value keep every
 distinct value of a column, and the quartiles keep its numbers. When the
 budget is spent, the columns whose values take the most drop those measures.
-They are omitted, never approximated, and every other measure stays exact. A
-warning names each column and what it lost:
+They are omitted, never approximated, and every other measure stays exact.
+The column then states what it lost with `raw:omittedMeasure` and
+`raw:omissionReason raw:MemoryBudgetReached` (see
+[Output model](../output-model/#column-profiles)), and a warning names it:
 
 ```text
 WARN ./dumps/orders.csv: view 1, column 3 (order_id): omitted the distinct value count, most frequent value and its frequency of the column profile: the profile memory budget was reached (raise it with --profile-memory)

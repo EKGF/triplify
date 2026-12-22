@@ -1082,7 +1082,13 @@ impl ViewEmitter<'_> {
         if let Some([p25, p50, p75]) = p.percentiles {
             out.quad(col.clone(), raw::P25, Literal::from(p25));
             out.quad(col.clone(), raw::P50, Literal::from(p50));
-            out.quad(col, raw::P75, Literal::from(p75));
+            out.quad(col.clone(), raw::P75, Literal::from(p75));
+        }
+        if let Some(reason) = p.omitted.reason() {
+            for property in p.omitted.properties() {
+                out.quad(col.clone(), raw::OMITTED_MEASURE, property);
+            }
+            out.quad(col, raw::OMISSION_REASON, reason.term());
         }
     }
 

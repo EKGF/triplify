@@ -42,6 +42,15 @@ pub enum OmissionReason {
     MemoryBudget,
 }
 
+impl OmissionReason {
+    /// The `raw:OmissionReason` individual that states this reason.
+    pub fn term(self) -> NamedNodeRef<'static> {
+        match self {
+            Self::MemoryBudget => raw::MEMORY_BUDGET_REACHED,
+        }
+    }
+}
+
 impl fmt::Display for OmissionReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -75,6 +84,11 @@ impl Omitted {
             .into_iter()
             .flatten()
             .chain(self.quartiles.then_some(Measure::Quartiles))
+    }
+
+    /// The properties of every omitted measure.
+    pub fn properties(self) -> impl Iterator<Item = NamedNodeRef<'static>> {
+        self.measures().flat_map(|m| m.properties().iter().copied())
     }
 
     pub fn reason(self) -> Option<OmissionReason> {

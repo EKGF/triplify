@@ -72,7 +72,7 @@ struct Cli {
     /// Defaults to a quarter of the memory this process may use (the cgroup
     /// limit on Linux, physical memory elsewhere). When it is spent, the
     /// columns holding the most drop their distinct counts, most frequent
-    /// values or quartiles, and a warning names each.
+    /// values or quartiles; the output and a warning name them.
     #[arg(long, value_name = "MIB")]
     profile_memory: Option<ProfileMemory>,
 
