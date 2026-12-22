@@ -7,7 +7,13 @@
 //! it waits for the writer.
 
 use {
-    super::{ColumnProfile, ColumnProfiler, ProfileBudget, worker::Workers},
+    super::{
+        ColumnProfile,
+        ColumnProfiler,
+        PersonalDataCheck,
+        ProfileBudget,
+        worker::Workers,
+    },
     crate::{emit::CellValue, iri::ColumnNumber},
 };
 
@@ -19,20 +25,33 @@ const INLINE_CELLS: u64 = 1 << 16;
 const BATCH_CELLS: usize = 4096;
 const BATCH_BYTES: usize = 1 << 20;
 
+/// What every column of a run is profiled with.
+#[derive(Debug, Clone)]
+pub(super) struct Setup {
+    pub(super) budget:   ProfileBudget,
+    pub(super) personal: PersonalDataCheck,
+}
+
+impl Setup {
+    fn profiler(&self) -> ColumnProfiler {
+        ColumnProfiler::new(&self.budget).with_personal_data(self.personal)
+    }
+}
+
 /// The profilers of a view's columns.
 #[derive(Debug)]
 pub(super) struct Columns {
-    budget: ProfileBudget,
+    setup: Setup,
     /// Index `c - 1` holds column `c`'s profiler, once it has a cell.
     // bounded: one profiler per column of the view.
     list: Vec<Option<ColumnProfiler>>,
     /// The text of a typed cell's literal.
-    text:   String,
+    text:  String,
 }
 
 impl Columns {
-    pub(super) fn new(budget: ProfileBudget) -> Self {
-        Self { budget, list: Vec::new(), text: String::new() }
+    pub(super) fn new(setup: Setup) -> Self {
+        Self { setup, list: Vec::new(), text: String::new() }
     }
 
     pub(super) fn index(column: ColumnNumber) -> usize {
@@ -45,9 +64,8 @@ impl Columns {
         if index >= self.list.len() {
             self.list.resize_with(index + 1, || None);
         }
-        let budget = &self.budget;
         let profiler =
-            self.list[index].get_or_insert_with(|| ColumnProfiler::new(budget));
+            self.list[index].get_or_insert_with(|| self.setup.profiler());
         profiler.observe(cell, cell.literal_in(&mut self.text));
     }
 
@@ -57,9 +75,8 @@ impl Columns {
     /// Deal the profilers out into `shares`: column `c` goes to share
     /// `(c - 1) % shares`.
     pub(super) fn split(self, shares: usize) -> Vec<Self> {
-        let mut parts: Vec<Self> = (0..shares)
-            .map(|_| Self::new(self.budget.clone()))
-            .collect();
+        let mut parts: Vec<Self> =
+            (0..shares).map(|_| Self::new(self.setup.clone())).collect();
         for (index, profiler) in self.list.into_iter().enumerate() {
             let part = &mut parts[index % shares];
             if part.list.len() <= index {
@@ -77,16 +94,16 @@ impl Columns {
             .into_iter()
             .map(|p| p.map(ColumnProfiler::finish))
             .collect();
-        Finished { budget: self.budget, list }
+        Finished { setup: self.setup, list }
     }
 }
 
 /// The finished profiles of a view's columns.
 #[derive(Debug)]
 pub(super) struct Finished {
-    budget: ProfileBudget,
+    setup: Setup,
     // bounded: one profile per column of the view.
-    list:   Vec<Option<ColumnProfile>>,
+    list:  Vec<Option<ColumnProfile>>,
 }
 
 impl Finished {
@@ -108,7 +125,7 @@ impl Finished {
         self.list
             .get_mut(Columns::index(column))
             .and_then(Option::take)
-            .unwrap_or_else(|| ColumnProfiler::new(&self.budget).finish())
+            .unwrap_or_else(|| self.setup.profiler().finish())
     }
 }
 
@@ -151,8 +168,8 @@ pub(super) enum Feed {
 }
 
 impl Feed {
-    pub(super) fn new(budget: ProfileBudget) -> Self {
-        Self::Inline { columns: Columns::new(budget), seen: 0 }
+    pub(super) fn new(setup: Setup) -> Self {
+        Self::Inline { columns: Columns::new(setup), seen: 0 }
     }
 
     /// Profile `cell` of `column`, now or once its batch is sent.
@@ -220,7 +237,10 @@ mod tests {
         let budget = ProfileBudget::new(ProfileMemory::from_mib(
             NonZeroU64::new(64).unwrap(),
         ));
-        let mut feed = Feed::new(budget.clone());
+        let mut feed = Feed::new(Setup {
+            budget:   budget.clone(),
+            personal: PersonalDataCheck::Detect,
+        });
         let rows = INLINE_CELLS / 5 * 3;
         for r in 0..rows {
             for c in 1..=5 {

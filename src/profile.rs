@@ -34,6 +34,7 @@ mod distinct;
 mod feed;
 mod memory;
 mod omission;
+mod personal;
 mod reading;
 mod samples;
 mod stats;
@@ -47,6 +48,7 @@ use {
     distinct::DistinctValues,
     jiff::civil::{Date, DateTime},
     oxrdf::{Literal, LiteralRef, NamedNodeRef},
+    personal::PersonalTally,
     reading::{Candidate, Reading},
     samples::{NumericKind, Sample, Samples},
     stats::{DecimalExtremes, Extremes, Moments},
@@ -61,6 +63,15 @@ pub use {
         UndetectedMemory,
     },
     omission::{Measure, OmissionReason, Omitted},
+    personal::{
+        Basis,
+        EmailAddress,
+        PersonalDataCheck,
+        PersonalFinding,
+        PersonalKind,
+        Suspect,
+        Suspects,
+    },
     system::SystemMemory,
 };
 
@@ -81,6 +92,7 @@ pub struct ColumnProfiler {
     date:       Extremes<Date>,
     date_time:  Extremes<DateTime>,
     samples:    Samples,
+    personal:   Option<PersonalTally>,
 }
 
 /// The finished measures of a column, ready to be emitted.
@@ -97,6 +109,9 @@ pub struct ColumnProfile {
     pub percentiles: Option<[f64; 3]>,
     /// The measures left out because the budget was spent.
     pub omitted:     Omitted,
+    /// The kinds of personal data the values look like.
+    // bounded: one per kind.
+    pub personal: Vec<PersonalFinding>,
 }
 
 impl ColumnProfiler {
@@ -115,7 +130,15 @@ impl ColumnProfiler {
             date:       Extremes::default(),
             date_time:  Extremes::default(),
             samples:    Samples::new(budget),
+            personal:   Some(PersonalTally::default()),
         }
+    }
+
+    /// Whether to look for personal data; by default it does.
+    pub fn with_personal_data(mut self, check: PersonalDataCheck) -> Self {
+        self.personal =
+            (check != PersonalDataCheck::Off).then(PersonalTally::default);
+        self
     }
 
     pub fn observe(
@@ -129,6 +152,9 @@ impl ColumnProfiler {
         };
         self.count += 1;
         self.distinct.observe(literal);
+        if let Some(personal) = &mut self.personal {
+            personal.observe(cell);
+        }
         let r = Reading::of(cell);
         for c in Candidate::ALL {
             if r.conforms(c) {
@@ -233,6 +259,10 @@ impl ColumnProfiler {
             std: moments.and_then(Moments::std),
             percentiles,
             omitted: Omitted::new(distinct_dropped, quartiles_dropped),
+            personal: self
+                .personal
+                .map(|p| p.findings(self.count))
+                .unwrap_or_default(),
         }
     }
 }

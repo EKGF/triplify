@@ -1,4 +1,5 @@
-"""Write the Avro and ORC fixtures for tests/avro.rs and tests/orc.rs.
+"""Write the Avro and ORC fixtures for tests/avro.rs, tests/orc.rs and
+tests/personal_columns.rs.
 
 Independent writers (fastavro, pyarrow) so the readers are tested against
 files triplify did not produce. Regenerate with:
@@ -88,6 +89,35 @@ def orc_file():
     orc.write_table(table, HERE / "orders.orc", compression="zstd")
 
 
+# Published example and test numbers only: the IBAN registry's examples, card
+# networks' test numbers, and void social security numbers.
+PEOPLE = {
+    "id": [1, 2, 3, 4],
+    "email": ["ada@example.org", "bob@example.org", None, "eve@example.org"],
+    "iban": ["NL91ABNA0417164300", "GB29NWBK60161331926819", "DE89370400440532013000", None],
+    "card": [4111111111111111, 5555555555554444, 378282246310005, None],
+    "ssn": ["219-09-9999", "078-05-1120", "123-45-6789", None],
+}
+
+
+def people_avro():
+    kinds = {"id": "long", "card": "long"}
+    schema = {
+        "type": "record",
+        "name": "Person",
+        "fields": [{"name": n, "type": ["null", kinds.get(n, "string")]} for n in PEOPLE],
+    }
+    rows = [dict(zip(PEOPLE, row)) for row in zip(*PEOPLE.values())]
+    with open(HERE / "people.avro", "wb") as out:
+        fastavro.writer(out, fastavro.parse_schema(schema), rows, codec="deflate")
+
+
+def people_orc():
+    orc.write_table(pa.table(PEOPLE), HERE / "people.orc", compression="zstd")
+
+
 if __name__ == "__main__":
     avro()
     orc_file()
+    people_avro()
+    people_orc()

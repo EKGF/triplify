@@ -16,13 +16,18 @@ use {
         mapping::Mapping,
         null::NullMarkers,
         path_record::PathPolicy,
-        profile::{ProfileBudget, Profiling, SourceProfiling},
+        profile::{
+            PersonalDataCheck,
+            ProfileBudget,
+            Profiling,
+            SourceProfiling,
+        },
         s3::S3Store,
         scratch::Scratch,
         source::{Input, Source},
         temporal::XsdLexical,
         text::TextSender,
-        vocab::{dcat, prov, rdf, xsd},
+        vocab::{dcat, dpv, prov, rdf, xsd},
         walk::{Candidate, Walker},
         writer::{Cancelled, Output},
     },
@@ -63,6 +68,7 @@ pub struct Triplify {
     profile:     Profiling,
     /// The budget [`Self::profile`] resolves to when the run starts.
     budget:      Option<ProfileBudget>,
+    personal:    PersonalDataCheck,
     header:      Header,
     nulls:       NullMarkers,
     csv:         CsvOptions,
@@ -89,6 +95,7 @@ impl Produced {
         out: &mut GraphEmitter,
         activity: &NamedNode,
         output: &NamedNode,
+        personal: PersonalDataCheck,
     ) {
         let iris = SourceIris::new(self.digest);
         let (source, graph) = (iris.source(), iris.graph());
@@ -107,7 +114,20 @@ impl Produced {
                 dcat::DISTRIBUTION_P,
                 output.clone(),
             );
-            Self::describe_dataset(out, &mapped, graph, activity);
+            Self::describe_dataset(out, &mapped, graph.clone(), activity);
+            Self::declare_personal(out, mapped, personal);
+        }
+        Self::declare_personal(out, graph, personal);
+    }
+
+    /// State that the dataset contains personal data, if it is known to.
+    fn declare_personal(
+        out: &mut GraphEmitter,
+        graph: NamedNode,
+        personal: PersonalDataCheck,
+    ) {
+        if personal == PersonalDataCheck::Known {
+            out.quad(graph, dpv::HAS_PERSONAL_DATA, dpv::PERSONAL_DATA);
         }
     }
 
@@ -239,6 +259,7 @@ impl Triplify {
             store: Arc::new(S3Store::default()),
             concurrency,
             profile: Profiling::default(),
+            personal: PersonalDataCheck::default(),
             budget: None,
             header: Header::FirstRow,
             nulls: NullMarkers::default(),
@@ -310,6 +331,13 @@ impl Triplify {
     /// (`--git-metadata`).
     pub fn with_git_metadata(mut self, keys: GitMetadataKeys) -> Self {
         self.store = Arc::new(S3Store::default().with_git_metadata(keys));
+        self
+    }
+
+    /// What to do about columns that look like personal data. By default
+    /// the run's quality report warns about them.
+    pub fn with_personal_data(mut self, check: PersonalDataCheck) -> Self {
+        self.personal = check;
         self
     }
 
@@ -561,13 +589,16 @@ impl Triplify {
         let iris = SourceIris::new(source.digest());
         let mut out = GraphEmitter::text(iris.graph(), writer);
         source.describe(&iris, &self.paths, &mut out);
-        let mut emitter =
-            SourceEmitter::new(iris.clone(), out)
-                .with_profile(self.budget.clone().map(|budget| {
-                    SourceProfiling::new(budget, source.display())
-                }))
-                .with_header(self.header)
-                .with_null_markers(self.nulls.clone());
+        let mut emitter = SourceEmitter::new(iris.clone(), out)
+            .with_profile(self.budget.clone().map(|budget| {
+                SourceProfiling::new(budget, source.display())
+                    .with_personal_data(
+                        self.personal,
+                        self.paths.disclosures().suspects().clone(),
+                    )
+            }))
+            .with_header(self.header)
+            .with_null_markers(self.nulls.clone());
         if let Some(mapping) = &self.mapping {
             let name = source.file_name().unwrap_or_default();
             emitter = emitter
@@ -653,17 +684,21 @@ impl Triplify {
             self.paths
                 .describe(&Arc::new(output.clone()), &path, &mut out);
         }
-        self.paths.disclosures().describe(
-            &run.report(),
-            |n| run.result(n),
-            &mut out,
-        );
+        self.paths
+            .disclosures()
+            .describe(
+                self.personal,
+                &run.report(),
+                |n| run.result(n),
+                &mut out,
+            )
+            .await?;
         // Loaded into a store: no file to download, only the endpoint.
         if let Some(url) = self.output.access_url() {
             out.quad(output.clone(), dcat::ACCESS_URL, url);
         }
         for produced in produced {
-            produced.describe(&mut out, &a, &output);
+            produced.describe(&mut out, &a, &output, self.personal);
             out.flush_if_full().await?;
         }
         out.flush().await?;

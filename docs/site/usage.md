@@ -31,6 +31,7 @@ Options:
       --canonical-memory <MIB>       How much memory --canonical may sort in, at least 16 (default 256)
       --no-profile                   Do not profile columns. By default every column gets exact value/null/distinct counts, its most frequent value, an inferred datatype with its conforming count, and min/max/mean/std/quartiles
       --profile-memory <MIB>         The memory all column profiles of the run may share, in MiB. Defaults to a quarter of the memory this process may use (the cgroup limit on Linux, physical memory elsewhere). When it is spent, the columns holding the most drop their distinct counts, most frequent values or quartiles; the output and a warning name them
+      --personal-data <MODE>         What to do about columns whose values look like e-mail addresses, bank account numbers (IBAN), payment card numbers or US social security numbers. `detect` (the default) warns, in the log and in the output's validation report, without naming a value; `known` states that the data set contains personal data, and in which of these columns, instead of warning; `off` does not look. Other personal data, such as names, is not detected. Part of the column profiles [possible values: detect, known, off]
       --no-header                    CSV/TSV files and worksheets have no header row: the first row is data and columns get no labels. Parquet, Avro and ORC always use their schema
       --null-markers <FILE>          Replace the built-in null markers (NULL, null, Null, \N, N/A, n/a, #N/A, #NULL!, NaN) with the lines of this text file, matched exactly against whole cells. Matching cells, empty or whitespace-only ones and a format's nulls are captured as no value. An empty file keeps only empty cells and nulls as no value
       --keep-nulls                   Capture nulls instead of leaving them out: empty text and null markers stay text values, and a format's nulls (JSON null, Parquet, Avro, ORC and SQL nulls) are raw:NullValue
@@ -47,7 +48,7 @@ Options:
       --record-paths[=<MODE>]        Record where each local file was read and the output written. By default no local path is: output gets shared, and paths name users, clients and folders. `full` (the default with the bare flag) adds the path as a file: IRI and its SHA-256; `hash` only the SHA-256 of the path, which anyone can match against a path they guess [possible values: full, hash]
   -v, --verbose...                   Increase logging verbosity
   -q, --quiet...                     Decrease logging verbosity
-  -h, --help                         Print help
+  -h, --help                         Print help (see more with '--help')
   -V, --version                      Print version
 ```
 
@@ -336,6 +337,34 @@ The column then states what it lost with `raw:omittedMeasure` and
 ```text
 WARN ./dumps/orders.csv: view 1, column 3 (order_id): omitted the distinct value count, most frequent value and its frequency of the column profile: the profile memory budget was reached (raise it with --profile-memory)
 ```
+
+### Personal data
+
+The profiles also warn about columns whose values look like e-mail addresses,
+bank account numbers (IBAN), payment card numbers or US social security
+numbers:
+
+```text
+WARN ./dumps/orders.csv: view 1, column 2 (contact) looks like it holds e-mail addresses: 98 of 100 values match, by their form alone, without a check digit. If that is known, state it with --personal-data known
+```
+
+The same warnings are in the output, in an
+[`sh:ValidationReport`](../output-model/#personal-data-in-the-columns). They
+never show a value, and change neither the exit status nor what is captured.
+
+| `--personal-data` | Effect |
+| --- | --- |
+| `detect` (default) | warn about such columns |
+| `known` | the data is known to contain personal data: no warnings; the output states it for every data set and for each such column |
+| `off` | do not look |
+
+This finds four kinds of data and no others: no names, addresses, telephone
+numbers or dates of birth, and nothing inside longer text. **A run without
+warnings is no proof that the data holds no personal data.** See
+[what is not detected](../output-model/#personal-data-in-the-columns).
+
+`--no-profile` turns this off as well, except that `known` is still stated for
+the data sets.
 
 ## Mapping file
 

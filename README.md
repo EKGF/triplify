@@ -30,6 +30,11 @@ detected from the machine or container (`--profile-memory` sets it), and
 `--no-profile` turns them off. See
 [Column profiles](https://ekgf.org/triplify/usage/#column-profiles).
 
+Columns that look like e-mail addresses, IBANs, payment card numbers or US
+social security numbers are reported as warnings, never with a value. Other
+personal data is not detected. See
+[Personal data](https://ekgf.org/triplify/usage/#personal-data).
+
 **Documentation: <https://ekgf.org/triplify/>**
 
 - [Install](https://ekgf.org/triplify/install/)

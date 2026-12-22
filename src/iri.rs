@@ -201,7 +201,7 @@ impl fmt::Display for ContentDigest {
 }
 
 /// 1-based position of a view (worksheet) within a source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ViewNumber(pub u32);
 
 /// 1-based position of a part file within a partitioned dataset, in part
@@ -494,7 +494,7 @@ impl RunIri {
     /// The output file of the run, as a `dcat:Distribution`.
     pub fn output(&self) -> &NamedNode { &self.output }
 
-    /// The `sh:ValidationReport` on the run's own metadata.
+    /// The `sh:ValidationReport` on personal data in the run's output.
     pub fn report(&self) -> NamedNode { urn(uuid_v8_sha256(self.id, "report")) }
 
     /// Result `n` of the report, from 1.

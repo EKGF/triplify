@@ -90,6 +90,26 @@ run smaller; `--no-profile` turns profiles off.
 - **Compact.** Distinct values are kept encoded in an arena, with their
   datatype as a number; a quartile sample takes 9 bytes.
 
+### Personal data check
+
+The profiles also check every value for
+[personal data](usage.md#personal-data). Its cost was measured as instructions
+retired and CPU time, which other work on the machine disturbs far less than
+elapsed time, with the release build; the median of three to five runs:
+
+| Input | 0.3.18 | Now (default) | Now `--personal-data off` |
+| --- | --- | --- | --- |
+| CSV, 2M rows × 10 columns | 175.1 G, 27.2 s | 178.7 G (+2.1%), 26.8 s | 175.1 G, 26.9 s |
+| Parquet, 4M rows × 8 columns | 239.3 G, 36.4 s | 241.5 G (+0.9%), 36.3 s | 239.6 G, 35.6 s |
+| CSV, 100k rows × 400 columns | 317.6 G, 54.0 s | 324.4 G (+2.1%), 56.4 s | 317.6 G, 55.4 s |
+
+- **Every value, cheaply.** A cell that cannot match is dismissed on its
+  length, its first characters or the lack of an `@`, in about 10 ns. There
+  is no regular expression. Only what is left has its check digits computed.
+- **No shortcuts.** No column is given up on early, so a finding and its
+  counts do not depend on the order of the rows or on the number of threads.
+- **Little memory.** A column takes 160 bytes for it.
+
 ## Canonical output
 
 `--canonical` sorts the encoded lines within a fixed memory budget

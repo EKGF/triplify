@@ -117,7 +117,25 @@ pub mod dcat {
 pub mod dcterms {
     terms! { "http://purl.org/dc/terms/";
         MODIFIED = "modified", TITLE = "title", IDENTIFIER = "identifier",
-        IS_PART_OF = "isPartOf",
+        IS_PART_OF = "isPartOf", SUBJECT = "subject",
+    }
+}
+
+/// The [Data Privacy Vocabulary](https://w3id.org/dpv) of the W3C Data
+/// Privacy Vocabularies and Controls Community Group.
+pub mod dpv {
+    terms! { "https://w3id.org/dpv#";
+        PERSONAL_DATA = "PersonalData", HAS_PERSONAL_DATA = "hasPersonalData",
+    }
+}
+
+/// DPV's extension with [categories of personal data](https://w3id.org/dpv/pd).
+pub mod dpv_pd {
+    terms! { "https://w3id.org/dpv/pd#";
+        EMAIL_ADDRESS = "EmailAddress",
+        FINANCIAL_ACCOUNT_NUMBER = "FinancialAccountNumber",
+        PAYMENT_CARD_NUMBER = "PaymentCardNumber",
+        OFFICIAL_ID = "OfficialID",
     }
 }
 

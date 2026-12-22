@@ -1,5 +1,7 @@
 //! Exact checks for personal data in what triplify writes about a run: the
-//! paths and repository URLs it records, never the captured data.
+//! paths and repository URLs it records. Columns of the captured data are
+//! checked by their profiles ([`crate::profile::PersonalKind`]); both end
+//! up in one report ([`Disclosures::describe`]).
 //!
 //! Only these are recognized, without guessing:
 //!
@@ -10,7 +12,10 @@
 //! - a credential in a URL: a user or password before `@`, or a query parameter
 //!   named like a token.
 
-use std::{fmt, ops::BitOr, path::Component};
+use {
+    crate::profile::EmailAddress,
+    std::{fmt, ops::BitOr, path::Component},
+};
 
 /// A kind of personal data. Findings name the kind, never the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +68,11 @@ impl PersonalData {
     pub fn is_empty(self) -> bool { self.0 == 0 }
 
     fn with(self, kind: PersonalDataKind) -> Self { Self(self.0 | kind.bit()) }
+
+    /// Only the credentials, which are no less secret for being expected.
+    fn credentials(self) -> Self {
+        Self(self.0 & PersonalDataKind::Credential.bit())
+    }
 
     pub fn kinds(self) -> impl Iterator<Item = PersonalDataKind> {
         PersonalDataKind::ALL
@@ -147,7 +157,7 @@ impl PersonalDataDetector {
                 let host = match authority.rsplit_once('@') {
                     Some((user, host)) => {
                         found = found.with(
-                            if Self::is_email(user) {
+                            if EmailAddress::is(user) {
                                 PersonalDataKind::EmailAddress
                             } else {
                                 PersonalDataKind::Credential
@@ -182,7 +192,7 @@ impl PersonalDataDetector {
             if self.host.is(s) {
                 found = found.with(PersonalDataKind::HostName);
             }
-            if Self::is_email(s) {
+            if EmailAddress::is(s) {
                 found = found.with(PersonalDataKind::EmailAddress);
             }
         }
@@ -207,28 +217,6 @@ impl PersonalDataDetector {
     fn is_drive(segment: &str) -> bool {
         let b = segment.as_bytes();
         b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
-    }
-
-    /// `local@domain.tld`: one `@`, a non-empty local part, and a domain of
-    /// at least two labels of letters, digits and hyphens.
-    fn is_email(text: &str) -> bool {
-        let Some((local, domain)) = text.split_once('@') else {
-            return false
-        };
-        let local_ok = !local.is_empty() &&
-            local
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "._%+-".contains(c));
-        let labels: Vec<&str> = domain.split('.').collect(); // bounded: labels
-        local_ok &&
-            labels.len() >= 2 &&
-            labels.iter().all(|l| {
-                !l.is_empty() &&
-                    l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            }) &&
-            labels.last().is_some_and(|tld| {
-                tld.chars().all(|c| c.is_ascii_alphabetic())
-            })
     }
 
     fn is_token_parameter(param: &str) -> bool {
