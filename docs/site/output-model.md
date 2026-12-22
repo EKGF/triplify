@@ -543,8 +543,23 @@ Every measure is exact or omitted, never approximated. `raw:unique`, `raw:top`
 and `raw:freq` keep every distinct value of a column in memory, and the
 percentiles every number. All columns of a run share one
 [memory budget](../usage/#column-profiles); when it is spent, the columns that
-take the most omit these measures, and a warning names them. The other
-measures are always stated. The
+take the most omit these measures. The other measures are always stated.
+
+A column that omits measures says so, next to the measures it states, and a
+warning in the log names it too:
+
+```turtle
+<column> raw:count 2000 ; raw:nullCount 0 ;
+    raw:omittedMeasure raw:unique , raw:top , raw:freq ;
+    raw:omissionReason raw:MemoryBudgetReached .
+```
+
+`raw:omittedMeasure` names the property that would have stated the measure,
+and `raw:omissionReason` why; `raw:MemoryBudgetReached` is the only reason
+triplify states. A column lists only measures it would otherwise have
+stated: `raw:top` always together with `raw:freq`, and the percentiles only
+for a column with a numeric inferred datatype. A measure is never both stated
+and omitted. A run with a larger `--profile-memory` can state it. The
 measures and their SHACL shape (`raw:ColumnProfileShape`) are defined in the
 [EKGF Raw Data Ontology](https://ekgf.org/ekg-ontologies/spec/main/ekg-raw/index.html).
 
