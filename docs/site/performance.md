@@ -16,7 +16,9 @@ Triplify streams: memory does not grow with the number of rows, except for
 
 These numbers are for triplify 0.1, which still encoded on a pool of threads,
 measured on an Apple M3 Max with 16 cores,
-writing to stdout unless the case says otherwise.
+writing to stdout unless the case says otherwise. Column profiles were then
+opt-in: the cases without `--profile` correspond to `--no-profile` now. For
+profiles by default, see [Column profiles](#column-profiles).
 
 | Input | Output | Time | Peak memory | Throughput |
 | --- | --- | --- | --- | --- |
@@ -53,6 +55,36 @@ Each CSV row becomes about 43 quads: one `raw:Row`, plus four quads for each
 
 In TriG output each IRI is validated, but one that repeats is not validated
 again for every statement.
+
+## Column profiles
+
+Columns are profiled by default. Measured with the release build of the
+change that made them so, against triplify 0.3.15 (profiles opt-in, with caps
+of 100,000 distinct values and 1M samples per column), on an Apple M3 Max with
+16 cores under other load, writing N-Quads to `/dev/null`; the median of
+three runs:
+
+| Input | 0.3.15 | 0.3.15 `--profile` | Now (default) | Now `--no-profile` |
+| --- | --- | --- | --- | --- |
+| CSV, 800,000 rows × 10 columns | 11.9 s, 25 MiB | 15.0 s, 130 MiB | 13.8 s, 408 MiB | 13.7 s, 25 MiB |
+| XLSX, 400,000 rows × 8 columns | 2.8 s, 90 MiB | 3.5 s, 122 MiB | 2.9 s, 113 MiB | 2.4 s, 89 MiB |
+| Parquet, 4M rows × 8 typed columns | 12.5 s, 42 MiB | 16.2 s, 131 MiB | 13.9 s, 1619 MiB | 12.3 s, 40 MiB |
+| CSV, 100,000 rows × 400 varied columns | 25.5 s, 39 MiB | 44.4 s, 3.2 GiB | 25.9 s, 1.6 GiB | 20.3 s, 40 MiB |
+| 2,000 small CSV files | 0.16 s | 0.13 s | 0.13 s | 0.13 s |
+
+The 400-column CSV with `--profile-memory 256` takes 18 s and 426 MiB.
+
+- **Exact, within one budget.** The profiles of a run share one memory budget,
+  a quarter of the memory the process may use by default. Distinct values and
+  quartile samples grow until it is spent; then the measures that hold most
+  are dropped, as [Column profiles](usage.md#column-profiles) describes. So
+  profiles use more memory than before, but no longer stop at a fixed number
+  of values, and a wide table no longer grows without a bound.
+- **Beside the reader.** A view's columns are profiled on the reader's thread
+  until it has 65,536 cells, and then on up to four threads of their own,
+  which get the cells in batches. A reader waits only when they fall behind.
+- **Compact.** Distinct values are kept encoded in an arena, with their
+  datatype as a number; a quartile sample takes 9 bytes.
 
 ## Canonical output
 
