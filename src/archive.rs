@@ -7,7 +7,7 @@
 
 use {
     crate::{
-        emit::{GraphEmitter, Node},
+        emit::GraphEmitter,
         iri::{ArchiveIris, ContentDigest, FileIris as _},
         location::Location,
         path_record::{LocalPath, PathPolicy},
@@ -15,11 +15,11 @@ use {
         s3::{S3ObjectMeta, S3Store, S3Url},
         scratch::{Scratch, ScratchDir},
         source::{Fingerprint, Source, SourceKind, describe_s3},
-        vocab::{dcat, dcterms, prov, raw, rdf, spdx, xsd},
+        term::{Datatype, Literal, Node},
+        vocab::{dcat, dcterms, prov, raw, rdf, spdx},
     },
     anyhow::{Context as _, ensure},
     async_fs_io::{AsyncFile, BlockingFile, BlockingFs, with_blocking_fs},
-    oxrdf::{Literal, NamedNode},
     std::{
         fmt,
         io::{BufReader, Read, Write as _},
@@ -29,8 +29,6 @@ use {
     tokio_util::sync::CancellationToken,
     tracing::debug,
 };
-
-const MEDIA_TYPES: &str = "https://www.iana.org/assignments/media-types/";
 
 /// The archive formats whose members triplify captures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -475,8 +473,7 @@ impl ArchiveLocation {
                 }
             },
             Self::S3 { url, .. } => {
-                if let Ok(iri) = NamedNode::new(url.iri()) {
-                    let iri = Arc::new(iri);
+                if let Ok(iri) = Node::parse(&url.iri()) {
                     out.quad(s.clone(), dcat::DOWNLOAD_URL, &iri);
                     out.quad(s.clone(), prov::AT_LOCATION, iri);
                 }
@@ -516,48 +513,42 @@ impl ArchiveRef {
         paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) -> Node {
-        let s: Node = Arc::new(self.iris.file());
-        let media =
-            |t: &str| NamedNode::new_unchecked(format!("{MEDIA_TYPES}{t}"));
+        let s: Node = self.iris.file();
         for class in [prov::ENTITY, dcat::DISTRIBUTION] {
             out.quad(s.clone(), rdf::TYPE, class);
         }
         let name = self.location.file_name();
-        out.quad(
-            s.clone(),
-            raw::FILE_NAME,
-            Literal::new_simple_literal(&name),
-        );
-        out.quad(
-            s.clone(),
-            dcterms::TITLE,
-            Literal::new_simple_literal(name),
-        );
+        out.quad(s.clone(), raw::FILE_NAME, Literal::string(&name));
+        out.quad(s.clone(), dcterms::TITLE, Literal::string(name));
         self.location.describe(&s, paths, out);
         out.quad(
             s.clone(),
             dcat::PACKAGE_FORMAT,
-            media(self.format.package_format()),
+            Node::media_type(self.format.package_format()),
         );
         if let Some(c) = self.format.compress_format() {
-            out.quad(s.clone(), dcat::COMPRESS_FORMAT, media(c));
+            out.quad(
+                s.clone(),
+                dcat::COMPRESS_FORMAT,
+                Node::media_type(c),
+            );
         }
         out.quad(
             s.clone(),
             dcat::BYTE_SIZE,
-            Literal::new_typed_literal(
+            Literal::typed(
                 self.size.to_string(),
-                xsd::NON_NEGATIVE_INTEGER,
+                Datatype::NonNegativeInteger,
             ),
         );
-        let ck: Node = Arc::new(self.iris.checksum());
+        let ck: Node = self.iris.checksum();
         out.quad(s.clone(), spdx::CHECKSUM, &ck);
         out.quad(ck.clone(), rdf::TYPE, spdx::CHECKSUM_CLASS);
         out.quad(ck.clone(), spdx::ALGORITHM, spdx::SHA256);
         out.quad(
             ck,
             spdx::CHECKSUM_VALUE,
-            Literal::new_typed_literal(self.digest.hex(), xsd::HEX_BINARY),
+            Literal::typed(self.digest.hex(), Datatype::HexBinary),
         );
         if let ArchiveLocation::S3 { url, meta } = &self.location {
             describe_s3(&s, url, meta, &self.iris, paths, out);

@@ -7,8 +7,7 @@ use {
         iban::BankAccountNumber,
         ssn::SocialSecurityNumber,
     },
-    crate::{emit::CellValue, vocab::dpv_pd},
-    oxrdf::NamedNodeRef,
+    crate::{emit::CellValue, term::NodeRef, vocab::dpv_pd},
     std::fmt,
 };
 
@@ -87,7 +86,7 @@ impl PersonalKind {
     }
 
     /// The Data Privacy Vocabulary's category for this kind.
-    pub fn category(self) -> NamedNodeRef<'static> {
+    pub fn category(self) -> NodeRef<'static> {
         match self {
             Self::EmailAddress => dpv_pd::EMAIL_ADDRESS,
             Self::BankAccountNumber => dpv_pd::FINANCIAL_ACCOUNT_NUMBER,

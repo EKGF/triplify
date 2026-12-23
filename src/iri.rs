@@ -51,7 +51,7 @@
 //! are events, not content, so they get a time-ordered UUIDv7 instead.
 
 use {
-    oxrdf::{NamedNode, NamedNodeRef},
+    crate::term::{Node, NodeRef},
     sha2::{Digest, Sha256},
     std::{fmt, sync::LazyLock},
     uuid::Uuid,
@@ -126,7 +126,7 @@ impl ResourceName {
 
     pub fn uuid(&self) -> Uuid { uuid_v8_sha256(*NAMESPACE, &self.0) }
 
-    pub fn iri(&self) -> NamedNode { urn(self.uuid()) }
+    pub fn iri(&self) -> Node { urn(self.uuid()) }
 }
 
 /// The text of a `urn:uuid:` IRI, used again for the next one: for the
@@ -148,18 +148,17 @@ impl UrnText {
             })
     }
 
-    fn write(&mut self, uuid: Uuid) -> NamedNodeRef<'_> {
+    fn write(&mut self, uuid: Uuid) -> NodeRef<'_> {
         self.0.clear();
         self.0
             .push_str(uuid.urn().encode_lower(&mut [0; Self::LENGTH]));
-        NamedNodeRef::new_unchecked(&self.0)
+        NodeRef::new_unchecked(&self.0)
     }
 }
 
-fn urn(uuid: Uuid) -> NamedNode {
-    let mut text = UrnText::default();
-    text.write(uuid);
-    NamedNode::new_unchecked(text.0)
+fn urn(uuid: Uuid) -> Node {
+    let mut text = [0; UrnText::LENGTH];
+    NodeRef::new_unchecked(uuid.urn().encode_lower(&mut text)).into()
 }
 
 /// SHA-256 identity of a source's bytes.
@@ -228,7 +227,7 @@ pub struct SourceIris {
     /// The user's IRI for the source (`--distribution`), which replaces the
     /// one minted from its checksum. Everything else is still named after
     /// the checksum.
-    named: Option<NamedNode>,
+    named: Option<Node>,
 }
 
 impl SourceIris {
@@ -240,23 +239,23 @@ impl SourceIris {
     }
 
     /// Name the source itself `iri`.
-    pub fn named(mut self, iri: Option<NamedNode>) -> Self {
+    pub fn named(mut self, iri: Option<Node>) -> Self {
         self.named = iri;
         self
     }
 
-    pub fn source(&self) -> NamedNode {
+    pub fn source(&self) -> Node {
         self.named.clone().unwrap_or_else(|| self.name.iri())
     }
 
     /// Named graph holding everything triplified from this source.
-    pub fn graph(&self) -> NamedNode { self.name.child("graph").iri() }
+    pub fn graph(&self) -> Node { self.name.child("graph").iri() }
 
-    pub fn checksum(&self) -> NamedNode { self.name.child("checksum").iri() }
+    pub fn checksum(&self) -> Node { self.name.child("checksum").iri() }
 
     /// An S3 tag (`kind` = `tag`) or user metadata entry (`metadata`),
     /// named by its key: `source/<sha256>/s3/<kind>/<percent-encoded key>`.
-    pub fn s3_entry(&self, kind: &str, key: &str) -> NamedNode {
+    pub fn s3_entry(&self, kind: &str, key: &str) -> Node {
         self.name.child("s3").child(kind).child(encoded(key)).iri()
     }
 
@@ -266,7 +265,7 @@ impl SourceIris {
     }
 
     /// Named graph of the mapped triples (`--mapping`).
-    pub fn mapped_graph(&self) -> NamedNode { self.name.child("mapped").iri() }
+    pub fn mapped_graph(&self) -> Node { self.name.child("mapped").iri() }
 
     pub fn view(&self, v: ViewNumber) -> ViewIris {
         ViewIris::new(self.name.child("view").child(v.0))
@@ -279,16 +278,16 @@ pub trait FileIris {
     /// The canonical name of the file's node.
     fn file_name(&self) -> &ResourceName;
 
-    fn file(&self) -> NamedNode { self.file_name().iri() }
+    fn file(&self) -> Node { self.file_name().iri() }
 
-    fn checksum(&self) -> NamedNode { self.file_name().child("checksum").iri() }
+    fn checksum(&self) -> Node { self.file_name().child("checksum").iri() }
 
     /// The `csvw:Dialect` of a delimited text file.
-    fn dialect(&self) -> NamedNode { self.file_name().child("dialect").iri() }
+    fn dialect(&self) -> Node { self.file_name().child("dialect").iri() }
 
     /// An S3 tag (`kind` = `tag`) or user metadata entry (`metadata`),
     /// named by its key: `<file>/s3/<kind>/<percent-encoded key>`.
-    fn s3_entry(&self, kind: &str, key: &str) -> NamedNode {
+    fn s3_entry(&self, kind: &str, key: &str) -> Node {
         let key: String =
             url::form_urlencoded::byte_serialize(key.as_bytes()).collect();
         self.file_name().child("s3").child(kind).child(key).iri()
@@ -298,7 +297,7 @@ pub trait FileIris {
 impl FileIris for SourceIris {
     fn file_name(&self) -> &ResourceName { &self.name }
 
-    fn file(&self) -> NamedNode { self.source() }
+    fn file(&self) -> Node { self.source() }
 }
 
 /// Mints the IRIs of a recorded local path (`--record-paths`), from the
@@ -314,10 +313,10 @@ impl LocationIris {
     }
 
     /// The `prov:Location`, when the path itself is not recorded.
-    pub fn location(&self) -> NamedNode { self.name.iri() }
+    pub fn location(&self) -> Node { self.name.iri() }
 
     /// The `spdx:Checksum` of the path.
-    pub fn checksum(&self) -> NamedNode { self.name.child("checksum").iri() }
+    pub fn checksum(&self) -> Node { self.name.child("checksum").iri() }
 }
 
 /// Mints the IRIs of a zip or tar archive whose members are sources,
@@ -345,7 +344,7 @@ pub struct PartIris {
 
 impl PartIris {
     /// A Hive `key=value` directory on the part's path.
-    pub fn partition(&self, level: PartitionLevel) -> NamedNode {
+    pub fn partition(&self, level: PartitionLevel) -> Node {
         self.name.child("partition").child(level.0).iri()
     }
 }
@@ -370,20 +369,18 @@ impl ViewIris {
         Self { name, rows, column }
     }
 
-    pub fn view(&self) -> NamedNode { self.name.iri() }
+    pub fn view(&self) -> Node { self.name.iri() }
 
     #[cfg(test)]
     fn row_name(&self, r: RowNumber) -> ResourceName {
         self.name.child("row").child(r.0)
     }
 
-    pub fn column(&self, c: ColumnNumber) -> NamedNode {
+    pub fn column(&self, c: ColumnNumber) -> Node {
         urn(self.column.uuid_with(u64::from(c.0)))
     }
 
-    pub fn row(&self, r: RowNumber) -> NamedNode {
-        urn(self.rows.uuid_with(r.0))
-    }
+    pub fn row(&self, r: RowNumber) -> Node { urn(self.rows.uuid_with(r.0)) }
 
     /// Written into `text`.
     pub fn value<'a>(
@@ -391,7 +388,7 @@ impl ViewIris {
         r: RowNumber,
         c: ColumnNumber,
         text: &'a mut UrnText,
-    ) -> NamedNodeRef<'a> {
+    ) -> NodeRef<'a> {
         text.write(self.rows.uuid_with2(r.0, "/column/", u64::from(c.0)))
     }
 
@@ -409,7 +406,7 @@ impl ViewIris {
 pub struct ValueName(ResourceName);
 
 impl ValueName {
-    pub fn iri(&self) -> NamedNode { self.0.iri() }
+    pub fn iri(&self) -> Node { self.0.iri() }
 
     pub fn member_index(&self, index: usize) -> Self {
         Self(self.0.child("member").child(index))
@@ -445,7 +442,7 @@ impl MappingIris {
         table: &str,
         view: (&str, String),
         key: &str,
-    ) -> NamedNode {
+    ) -> Node {
         self.name
             .child("table")
             .child(encoded(table))
@@ -457,7 +454,7 @@ impl MappingIris {
     }
 
     /// The resource for `text` in `scope`.
-    pub fn resource(&self, scope: &str, text: &str) -> NamedNode {
+    pub fn resource(&self, scope: &str, text: &str) -> Node {
         self.name
             .child("resource")
             .child(encoded(scope))
@@ -468,13 +465,13 @@ impl MappingIris {
 
 /// The IRI of the caller's own `prov:Activity` (`--activity`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActivityIri(NamedNode);
+pub struct ActivityIri(Node);
 
 impl std::str::FromStr for ActivityIri {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        NamedNode::new(s)
+        Node::parse(s)
             .map(Self)
             .map_err(|e| format!("activity {s:?} is not an IRI: {e}"))
     }
@@ -483,10 +480,10 @@ impl std::str::FromStr for ActivityIri {
 /// One run of triplify (a `prov:Activity`), identified by a UUIDv7.
 #[derive(Debug, Clone)]
 pub struct RunIri {
-    node:     NamedNode,
-    graph:    NamedNode,
-    output:   NamedNode,
-    checksum: NamedNode,
+    node:     Node,
+    graph:    Node,
+    output:   Node,
+    checksum: Node,
     id:       Uuid,
 }
 
@@ -509,28 +506,28 @@ impl RunIri {
     }
 
     /// The output file of the run, as a `dcat:Distribution`.
-    pub fn output(&self) -> &NamedNode { &self.output }
+    pub fn output(&self) -> &Node { &self.output }
 
     /// The `sh:ValidationReport` on personal data in the run's output.
-    pub fn report(&self) -> NamedNode { urn(uuid_v8_sha256(self.id, "report")) }
+    pub fn report(&self) -> Node { urn(uuid_v8_sha256(self.id, "report")) }
 
     /// The dataset of all inputs of a run with more than one, which the
     /// quality metadata is about.
-    pub fn inputs(&self) -> NamedNode { urn(uuid_v8_sha256(self.id, "input")) }
+    pub fn inputs(&self) -> Node { urn(uuid_v8_sha256(self.id, "input")) }
 
     /// Result `n` of the report, from 1.
-    pub fn result(&self, n: usize) -> NamedNode {
+    pub fn result(&self, n: usize) -> Node {
         urn(uuid_v8_sha256(self.id, &format!("result/{n}")))
     }
 
     /// The checksum in the output's trailer.
-    pub fn checksum(&self) -> &NamedNode { &self.checksum }
+    pub fn checksum(&self) -> &Node { &self.checksum }
 
-    pub fn node(&self) -> &NamedNode { &self.node }
+    pub fn node(&self) -> &Node { &self.node }
 
-    pub fn graph(&self) -> &NamedNode { &self.graph }
+    pub fn graph(&self) -> &Node { &self.graph }
 
-    pub fn agent() -> NamedNode {
+    pub fn agent() -> Node {
         ResourceName(format!(
             "agent/triplify/{}",
             env!("CARGO_PKG_VERSION")

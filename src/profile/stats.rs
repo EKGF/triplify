@@ -1,6 +1,9 @@
 //! Streaming statistics of one column: moments and extremes.
 
-use {super::reading::DecimalText, crate::vocab::xsd, oxrdf::Literal};
+use {
+    super::reading::DecimalText,
+    crate::term::{Datatype, Literal},
+};
 
 /// Streaming statistics over one numeric candidate.
 #[derive(Debug, Default, Clone)]
@@ -85,7 +88,7 @@ impl DecimalExtremes {
 
     pub(super) fn literals(&self) -> Option<(Literal, Literal)> {
         self.keys.min?;
-        let typed = |t: &str| Literal::new_typed_literal(t, xsd::DECIMAL);
+        let typed = |t: &str| Literal::typed(t, Datatype::Decimal);
         Some((typed(&self.min), typed(&self.max)))
     }
 }

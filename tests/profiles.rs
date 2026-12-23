@@ -16,10 +16,10 @@ use {
         process::Command,
         sync::Arc,
     },
+    support::vocab::{raw, rdfs},
     triplify::{
         Triplify,
         profile::{ProfileMemory, Profiling},
-        vocab::{raw, rdfs},
         writer::Output,
     },
 };

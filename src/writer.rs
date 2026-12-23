@@ -24,11 +24,11 @@ use {
         path_record::LocalPath,
         s3::{S3Store, S3Upload, S3Url},
         structural::TrigBlocks,
+        term::Node,
         text::{BUFFER_BYTES, Statements, TextReceiver},
     },
     anyhow::Context,
     async_fs_io::AsyncFile,
-    oxrdf::NamedNode,
     std::{io::Write as _, path::PathBuf, pin::Pin, sync::Arc},
     tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter},
     tokio_util::sync::CancellationToken,
@@ -284,9 +284,9 @@ impl Output {
     /// Where the output can be fetched: an `s3:` IRI, or nothing for
     /// stdout, a store and a local file, whose path is private (see
     /// [`Self::local_path`]).
-    pub fn download_url(&self) -> Option<NamedNode> {
+    pub fn download_url(&self) -> Option<Node> {
         match &self.target {
-            Target::S3(u) => NamedNode::new(u.to_string()).ok(),
+            Target::S3(u) => Node::parse(&u.to_string()).ok(),
             Target::Stdout | Target::Store(_) | Target::File(_) => None,
         }
     }
@@ -310,9 +310,9 @@ impl Output {
 
     /// The store endpoint the output was loaded through (credentials
     /// removed), for a store output.
-    pub fn access_url(&self) -> Option<NamedNode> {
+    pub fn access_url(&self) -> Option<Node> {
         match &self.target {
-            Target::Store(t) => Some(t.endpoint().access_url()),
+            Target::Store(t) => t.endpoint().access_url(),
             _ => None,
         }
     }

@@ -20,36 +20,22 @@ use {
         spill,
         suggest::{ColumnSuggester, Suggestion, spool::Spool},
         temporal::{UtcDateTime, XsdLexical},
-        vocab::{dpv, prov, raw, rdf, rdfs, xsd},
+        term::{Datatype, Literal, LiteralRef, Node, NodeRef},
+        vocab::{dpv, prov, raw, rdf, rdfs},
     },
     anyhow::Context as _,
-    oxrdf::{
-        GraphNameRef,
-        Literal,
-        LiteralRef,
-        NamedNode,
-        NamedNodeRef,
-        Quad,
-        QuadRef,
-        TermRef,
-    },
-    std::{
-        collections::{BTreeMap, HashSet},
-        sync::Arc,
-    },
+    rdf_structural_model as model,
+    std::collections::{BTreeMap, HashSet},
 };
 
 #[cfg(feature = "standalone")]
 use crate::text::{TextSender, TextStream};
 
-/// A shared IRI: cloning it is a reference-count bump, not an allocation.
-pub type Node = Arc<NamedNode>;
-
 /// The object of an emitted triple.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Object {
     /// A vocabulary term; costs nothing to emit.
-    Static(NamedNodeRef<'static>),
+    Static(NodeRef<'static>),
     Node(Node),
     Literal(Literal),
 }
@@ -58,7 +44,7 @@ impl Object {
     pub fn as_ref(&self) -> ObjectRef<'_> {
         match self {
             Self::Static(n) => ObjectRef::Iri(*n),
-            Self::Node(n) => ObjectRef::Iri(n.as_ref().as_ref()),
+            Self::Node(n) => ObjectRef::Iri(n.as_ref()),
             Self::Literal(l) => ObjectRef::Literal(l.as_ref()),
         }
     }
@@ -68,37 +54,41 @@ impl Object {
 /// emit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObjectRef<'a> {
-    Iri(NamedNodeRef<'a>),
+    Iri(NodeRef<'a>),
     Literal(LiteralRef<'a>),
 }
 
-impl<'a> From<NamedNodeRef<'a>> for ObjectRef<'a> {
-    fn from(n: NamedNodeRef<'a>) -> Self { Self::Iri(n) }
+impl<'a> From<NodeRef<'a>> for ObjectRef<'a> {
+    fn from(n: NodeRef<'a>) -> Self { Self::Iri(n) }
 }
 
 impl<'a> From<&'a Node> for ObjectRef<'a> {
-    fn from(n: &'a Node) -> Self { Self::Iri(n.as_ref().as_ref()) }
+    fn from(n: &'a Node) -> Self { Self::Iri(n.as_ref()) }
 }
 
 impl<'a> From<LiteralRef<'a>> for ObjectRef<'a> {
     fn from(l: LiteralRef<'a>) -> Self { Self::Literal(l) }
 }
 
-impl<'a> From<ObjectRef<'a>> for TermRef<'a> {
-    fn from(o: ObjectRef<'a>) -> Self {
+impl<'a> From<Datatype> for ObjectRef<'a> {
+    fn from(d: Datatype) -> Self { Self::Iri(d.iri()) }
+}
+
+impl From<ObjectRef<'_>> for model::Term {
+    fn from(o: ObjectRef<'_>) -> Self {
         match o {
-            ObjectRef::Iri(n) => n.into(),
-            ObjectRef::Literal(l) => l.into(),
+            ObjectRef::Iri(n) => Self::Iri(n.to_iri()),
+            ObjectRef::Literal(l) => Self::Literal(l.to_model()),
         }
     }
 }
 
-impl From<NamedNodeRef<'static>> for Object {
-    fn from(n: NamedNodeRef<'static>) -> Self { Self::Static(n) }
+impl From<NodeRef<'static>> for Object {
+    fn from(n: NodeRef<'static>) -> Self { Self::Static(n) }
 }
 
-impl From<NamedNode> for Object {
-    fn from(n: NamedNode) -> Self { Self::Node(Arc::new(n)) }
+impl From<Datatype> for Object {
+    fn from(d: Datatype) -> Self { Self::Static(d.iri()) }
 }
 
 impl From<Node> for Object {
@@ -106,7 +96,7 @@ impl From<Node> for Object {
 }
 
 impl From<&Node> for Object {
-    fn from(n: &Node) -> Self { Self::Node(Arc::clone(n)) }
+    fn from(n: &Node) -> Self { Self::Node(n.clone()) }
 }
 
 impl From<Literal> for Object {
@@ -117,26 +107,26 @@ impl From<Literal> for Object {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Predicate {
     /// A vocabulary term; costs nothing to emit.
-    Static(NamedNodeRef<'static>),
+    Static(NodeRef<'static>),
     /// A configured predicate (`--mapping`).
     Node(Node),
 }
 
 impl Predicate {
-    pub fn as_ref(&self) -> NamedNodeRef<'_> {
+    pub fn as_ref(&self) -> NodeRef<'_> {
         match self {
             Self::Static(n) => *n,
-            Self::Node(n) => n.as_ref().as_ref(),
+            Self::Node(n) => n.as_ref(),
         }
     }
 }
 
-impl From<NamedNodeRef<'static>> for Predicate {
-    fn from(n: NamedNodeRef<'static>) -> Self { Self::Static(n) }
+impl From<NodeRef<'static>> for Predicate {
+    fn from(n: NodeRef<'static>) -> Self { Self::Static(n) }
 }
 
 impl From<&Node> for Predicate {
-    fn from(n: &Node) -> Self { Self::Node(Arc::clone(n)) }
+    fn from(n: &Node) -> Self { Self::Node(n.clone()) }
 }
 
 /// One emitted triple; its graph is the batch's.
@@ -150,7 +140,7 @@ pub struct Triple {
 impl Triple {
     pub fn as_ref(&self) -> TripleRef<'_> {
         TripleRef {
-            subject:   self.subject.as_ref().as_ref(),
+            subject:   self.subject.as_ref(),
             predicate: self.predicate.as_ref(),
             object:    self.object.as_ref(),
         }
@@ -160,15 +150,15 @@ impl Triple {
 /// A triple whose terms are where the emitter holds them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TripleRef<'a> {
-    pub subject:   NamedNodeRef<'a>,
-    pub predicate: NamedNodeRef<'a>,
+    pub subject:   NodeRef<'a>,
+    pub predicate: NodeRef<'a>,
     pub object:    ObjectRef<'a>,
 }
 
 impl<'a> TripleRef<'a> {
     pub fn new(
-        subject: NamedNodeRef<'a>,
-        predicate: NamedNodeRef<'a>,
+        subject: NodeRef<'a>,
+        predicate: NodeRef<'a>,
         object: impl Into<ObjectRef<'a>>,
     ) -> Self {
         Self { subject, predicate, object: object.into() }
@@ -176,13 +166,23 @@ impl<'a> TripleRef<'a> {
 
     pub fn into_owned(self) -> Triple {
         Triple {
-            subject:   Arc::new(self.subject.into_owned()),
-            predicate: Predicate::Node(Arc::new(self.predicate.into_owned())),
+            subject:   self.subject.into(),
+            predicate: Predicate::Node(self.predicate.into()),
             object:    match self.object {
-                ObjectRef::Iri(n) => n.into_owned().into(),
+                ObjectRef::Iri(n) => Object::Node(n.into()),
                 ObjectRef::Literal(l) => l.into_owned().into(),
             },
         }
+    }
+}
+
+impl From<TripleRef<'_>> for model::Triple {
+    fn from(t: TripleRef<'_>) -> Self {
+        Self::new(
+            model::Subject::Iri(t.subject.to_iri()),
+            t.predicate.to_iri(),
+            t.object.into(),
+        )
     }
 }
 
@@ -197,17 +197,19 @@ impl QuadBatch {
     pub fn quad_count(&self) -> u64 { self.triples.len() as u64 }
 
     /// Owned quads, in the default graph unless `keep_graph`.
-    pub fn into_quads(self, keep_graph: bool) -> impl Iterator<Item = Quad> {
+    pub fn into_quads(
+        self,
+        keep_graph: bool,
+    ) -> impl Iterator<Item = model::Quad> {
         let Self { graph, triples } = self;
-        triples.into_iter().map(move |t| {
-            let t = t.as_ref();
-            let graph = if keep_graph {
-                graph.as_ref().as_ref().into()
-            } else {
-                GraphNameRef::DefaultGraph
-            };
-            QuadRef::new(t.subject, t.predicate, t.object, graph).into_owned()
-        })
+        let graph = if keep_graph {
+            model::GraphName::Iri(graph.as_ref().to_iri())
+        } else {
+            model::GraphName::Default
+        };
+        triples
+            .into_iter()
+            .map(move |t| model::Quad::new(t.as_ref().into(), graph.clone()))
     }
 }
 
@@ -255,7 +257,7 @@ pub enum CellValue {
 
 impl CellValue {
     /// The `raw:` class of a value holding this cell.
-    pub(crate) fn class(&self) -> NamedNodeRef<'static> {
+    pub(crate) fn class(&self) -> NodeRef<'static> {
         match self {
             Self::Null { .. } => raw::NULL_VALUE,
             Self::List(_) => raw::LIST_VALUE,
@@ -286,7 +288,7 @@ impl CellValue {
         let members: Vec<(
             crate::iri::ValueName,
             Literal,
-            NamedNodeRef<'static>,
+            NodeRef<'static>,
             &CellValue,
         )> = match self {
             Self::List(items) => {
@@ -294,9 +296,9 @@ impl CellValue {
                     .iter()
                     .enumerate()
                     .map(|(i, v)| {
-                        let index = Literal::new_typed_literal(
+                        let index = Literal::typed(
                             i.to_string(),
-                            xsd::NON_NEGATIVE_INTEGER,
+                            Datatype::NonNegativeInteger,
                         );
                         (name.member_index(i), index, raw::MEMBER_INDEX, v)
                     })
@@ -308,7 +310,7 @@ impl CellValue {
                     .map(|(k, v)| {
                         (
                             name.member_key(k),
-                            Literal::new_simple_literal(k),
+                            Literal::string(k),
                             raw::MEMBER_KEY,
                             v,
                         )
@@ -321,7 +323,7 @@ impl CellValue {
                     .filter_map(|(k, v)| {
                         let key = k.literal()?;
                         Some((
-                            name.member_key(key.value()),
+                            name.member_key(key.lexical()),
                             key,
                             raw::MEMBER_KEY,
                             v,
@@ -337,7 +339,7 @@ impl CellValue {
             if nulls.drops(value) {
                 continue;
             }
-            let member: Node = Arc::new(member_name.iri());
+            let member: Node = member_name.iri();
             out.quad(member.clone(), rdf::TYPE, value.class());
             out.quad(member.clone(), raw::IS_MEMBER_OF, node);
             out.quad(member.clone(), position_property, position);
@@ -361,59 +363,53 @@ impl CellValue {
         &'a self,
         text: &'a mut String,
     ) -> Option<LiteralRef<'a>> {
-        use std::fmt::Write as _;
         text.clear();
         let datatype = match self {
-            Self::Text(s) => return Some(LiteralRef::new_simple_literal(s)),
+            Self::Text(s) => return Some(LiteralRef::string(s)),
             Self::Duration(d) => {
-                return Some(LiteralRef::new_typed_literal(d, xsd::DURATION));
+                return Some(LiteralRef::typed(d, Datatype::Duration));
             },
             Self::Decimal(s) => {
-                return Some(LiteralRef::new_typed_literal(s, xsd::DECIMAL));
+                return Some(LiteralRef::typed(s, Datatype::Decimal));
             },
             Self::Integer(i) => {
                 text.push_str(itoa::Buffer::new().format(*i));
-                xsd::INTEGER
+                Datatype::Integer
             },
             Self::Boolean(b) => {
                 text.push_str(if *b { "true" } else { "false" });
-                xsd::BOOLEAN
+                Datatype::Boolean
             },
             Self::Double(d) => {
-                // As XSD spells the special values, and like oxrdf.
-                if d.is_infinite() {
-                    text.push_str(if *d > 0.0 { "INF" } else { "-INF" });
-                } else {
-                    let _ = write!(text, "{d}");
-                }
-                xsd::DOUBLE
+                LiteralRef::write_double(*d, text);
+                Datatype::Double
             },
             Self::DateTime(dt) => {
                 *text = dt.xsd_lexical();
-                xsd::DATE_TIME
+                Datatype::DateTime
             },
             Self::DateTimeUtc(dt) => {
                 *text = dt.xsd_lexical();
-                xsd::DATE_TIME
+                Datatype::DateTime
             },
             Self::Date(d) => {
                 *text = d.xsd_lexical();
-                xsd::DATE
+                Datatype::Date
             },
             Self::Time(t) => {
                 *text = t.xsd_lexical();
-                xsd::TIME
+                Datatype::Time
             },
             Self::Binary(b) => {
                 *text = hex::encode_upper(b);
-                xsd::HEX_BINARY
+                Datatype::HexBinary
             },
             Self::Null { .. } |
             Self::List(_) |
             Self::Struct(_) |
             Self::Map(_) => return None,
         };
-        Some(LiteralRef::new_typed_literal(text, datatype))
+        Some(LiteralRef::typed(text, datatype))
     }
 }
 
@@ -457,12 +453,12 @@ impl QuadBuffer {
 }
 
 impl GraphEmitter {
-    fn to(graph: NamedNode, out: Destination) -> Self {
-        Self { graph: Arc::new(graph), mapped: None, out }
+    fn to(graph: Node, out: Destination) -> Self {
+        Self { graph, mapped: None, out }
     }
 
     /// Emit structured triples.
-    pub fn new(graph: NamedNode, sender: QuadSender) -> Self {
+    pub fn new(graph: Node, sender: QuadSender) -> Self {
         Self::to(
             graph,
             Destination::Quads(QuadBuffer {
@@ -475,24 +471,23 @@ impl GraphEmitter {
 
     /// Emit text: the start of a file's pipeline.
     #[cfg(feature = "standalone")]
-    pub(crate) fn text(graph: NamedNode, sender: TextSender) -> Self {
+    pub(crate) fn text(graph: Node, sender: TextSender) -> Self {
         let stream = Box::new(TextStream::new(sender));
         Self::to(graph, Destination::Text(stream))
     }
 
     /// Accept quads for the mapped graph `graph` too.
-    pub fn with_mapped_graph(mut self, graph: NamedNode) -> Self {
-        self.mapped =
-            Some(MappedGraph { graph: Arc::new(graph), used: false });
+    pub fn with_mapped_graph(mut self, graph: Node) -> Self {
+        self.mapped = Some(MappedGraph { graph, used: false });
         self
     }
 
     /// The mapped graph, if any quad was emitted into it.
-    pub fn used_mapped_graph(&self) -> Option<NamedNode> {
+    pub fn used_mapped_graph(&self) -> Option<Node> {
         self.mapped
             .as_ref()
             .filter(|m| m.used)
-            .map(|m| m.graph.as_ref().clone())
+            .map(|m| m.graph.clone())
     }
 
     /// A quad in the mapped graph.
@@ -516,7 +511,7 @@ impl GraphEmitter {
             Destination::Quads(quads) => quads.mapped.push(triple),
             #[cfg(feature = "standalone")]
             Destination::Text(text) => {
-                text.push_mapped(m.graph.as_ref().as_ref(), triple.as_ref());
+                text.push_mapped(m.graph.as_ref(), triple.as_ref());
             },
         }
     }
@@ -524,7 +519,7 @@ impl GraphEmitter {
     pub fn quad(
         &mut self,
         s: impl Into<Node>,
-        p: NamedNodeRef<'static>,
+        p: NodeRef<'static>,
         o: impl Into<Object>,
     ) {
         let triple = Triple {
@@ -536,7 +531,7 @@ impl GraphEmitter {
             Destination::Quads(quads) => quads.main.push(triple),
             #[cfg(feature = "standalone")]
             Destination::Text(text) => {
-                text.push(self.graph.as_ref().as_ref(), triple.as_ref());
+                text.push(self.graph.as_ref(), triple.as_ref());
             },
         }
     }
@@ -549,7 +544,7 @@ impl GraphEmitter {
             Destination::Quads(quads) => quads.main.push(triple.into_owned()),
             #[cfg(feature = "standalone")]
             Destination::Text(text) => {
-                text.push(self.graph.as_ref().as_ref(), triple);
+                text.push(self.graph.as_ref(), triple);
             },
         }
     }
@@ -571,7 +566,7 @@ impl GraphEmitter {
         let batch = |graph: &Node, triples: &mut Vec<Triple>| {
             let triples = std::mem::take(triples);
             (!triples.is_empty())
-                .then(|| QuadBatch { graph: Arc::clone(graph), triples })
+                .then(|| QuadBatch { graph: graph.clone(), triples })
         };
         let main = batch(graph, &mut quads.main);
         let mapped = mapped.and_then(|m| batch(&m.graph, &mut quads.mapped));
@@ -716,8 +711,8 @@ impl SourceEmitter {
             None => None,
         };
         let iris = self.iris.view(number);
-        let view: Node = Arc::new(iris.view());
-        let source: Node = Arc::new(self.iris.source());
+        let view: Node = iris.view();
+        let source: Node = self.iris.source();
         let out = &mut self.out;
         out.quad(view.clone(), rdf::TYPE, raw::VIEW);
         out.quad(view.clone(), raw::IS_VIEW_IN, &source);
@@ -728,11 +723,7 @@ impl SourceEmitter {
             Literal::from(i64::from(number.0)),
         );
         if let Some(label) = label {
-            out.quad(
-                view.clone(),
-                rdfs::LABEL,
-                Literal::new_simple_literal(label),
-            );
+            out.quad(view.clone(), rdfs::LABEL, Literal::string(label));
         }
         let profiles = self.profile.as_ref().map(|p| p.view(number));
         Ok(ViewEmitter {
@@ -862,16 +853,16 @@ impl ViewEmitter<'_> {
 
     /// The node of a declared column.
     fn column_node(&self, column: ColumnNumber) -> Node {
-        Arc::clone(&self.columns[column.0 as usize - 1])
+        self.columns[column.0 as usize - 1].clone()
     }
 
     /// The node of `row`, minted once per row.
     fn row_node(&mut self, row: RowNumber) -> Node {
         match &self.row {
-            Some((r, node)) if *r == row => Arc::clone(node),
+            Some((r, node)) if *r == row => node.clone(),
             _ => {
-                let node: Node = Arc::new(self.iris.row(row));
-                self.row = Some((row, Arc::clone(&node)));
+                let node: Node = self.iris.row(row);
+                self.row = Some((row, node.clone()));
                 node
             },
         }
@@ -885,17 +876,14 @@ impl ViewEmitter<'_> {
             return;
         }
         let col = self.column_node(column);
-        self.out.quad(
-            col,
-            raw::SOURCE_TYPE,
-            Literal::new_simple_literal(declared),
-        );
+        self.out
+            .quad(col, raw::SOURCE_TYPE, Literal::string(declared));
     }
 
     pub fn column(&mut self, number: ColumnNumber, header: Option<&str>) {
         debug_assert_eq!(number.0, self.column_count() + 1);
-        let col: Node = Arc::new(self.iris.column(number));
-        self.columns.push(Arc::clone(&col));
+        let col: Node = self.iris.column(number);
+        self.columns.push(col.clone());
         let out = &mut *self.out;
         out.quad(col.clone(), rdf::TYPE, raw::COLUMN);
         out.quad(col.clone(), raw::IS_COLUMN_IN_VIEW, &self.view);
@@ -906,7 +894,7 @@ impl ViewEmitter<'_> {
             Literal::from(i64::from(number.0)),
         );
         if let Some(h) = header.filter(|h| !h.is_empty()) {
-            out.quad(col, rdfs::LABEL, Literal::new_simple_literal(h));
+            out.quad(col, rdfs::LABEL, Literal::string(h));
             if let Some(profiles) = &mut self.profiles {
                 profiles.label(number, h);
             }
@@ -940,17 +928,17 @@ impl ViewEmitter<'_> {
     ) {
         let mut urn = UrnText::default();
         let iri = self.iris.value(row, column, &mut urn);
-        let value: Node = Arc::new(iri.into_owned());
+        let value: Node = iri.into();
         let out = &mut *self.out;
         out.quad(
             value.clone(),
             raw::FORMULA,
-            Literal::new_simple_literal(formula.as_str()),
+            Literal::string(formula.as_str()),
         );
         out.quad(
             value,
             raw::FORMULA_R1C1,
-            Literal::new_simple_literal(r1c1.as_str()),
+            Literal::string(r1c1.as_str()),
         );
     }
 
@@ -964,7 +952,7 @@ impl ViewEmitter<'_> {
         self.out.quad(
             col,
             raw::FORMULA_R1C1,
-            Literal::new_simple_literal(r1c1.as_str()),
+            Literal::string(r1c1.as_str()),
         );
     }
 
@@ -1044,16 +1032,20 @@ impl ViewEmitter<'_> {
         let out = &mut *self.out;
         match s {
             Suggestion::Boolean(s) => {
-                out.quad(col.clone(), raw::SUGGESTED_DATATYPE, xsd::BOOLEAN);
+                out.quad(
+                    col.clone(),
+                    raw::SUGGESTED_DATATYPE,
+                    Datatype::Boolean,
+                );
                 out.quad(
                     col.clone(),
                     raw::SUGGESTED_TRUE_TEXT,
-                    Literal::new_simple_literal(&s.true_text),
+                    Literal::string(&s.true_text),
                 );
                 out.quad(
                     col,
                     raw::SUGGESTED_FALSE_TEXT,
-                    Literal::new_simple_literal(&s.false_text),
+                    Literal::string(&s.false_text),
                 );
             },
             Suggestion::Typed(s) => {
@@ -1065,8 +1057,7 @@ impl ViewEmitter<'_> {
     fn emit_profile(&mut self, column: ColumnNumber, p: ColumnProfile) {
         let col = self.column_node(column);
         let out = &mut *self.out;
-        let int =
-            |n: u64| Literal::new_typed_literal(n.to_string(), xsd::INTEGER);
+        let int = |n: u64| Literal::typed(n.to_string(), Datatype::Integer);
         out.quad(col.clone(), raw::COUNT, int(p.count));
         out.quad(col.clone(), raw::NULL_COUNT, int(p.null_count));
         if let Some(n) = p.unique {
@@ -1147,13 +1138,13 @@ impl ViewEmitter<'_> {
         };
         let row = match &keyed {
             Some((_, node)) => {
-                self.row = Some((number, Arc::clone(node)));
-                Arc::clone(node)
+                self.row = Some((number, node.clone()));
+                node.clone()
             },
             None => self.row_node(number),
         };
         let out = &mut *self.out;
-        let node = row.as_ref().as_ref();
+        let node = row.as_ref();
         let mut emit = |p, o: ObjectRef<'_>| {
             out.emit(TripleRef::new(node, p, o));
         };
@@ -1161,7 +1152,7 @@ impl ViewEmitter<'_> {
         emit(raw::IS_ROW_IN_VIEW, (&self.view).into());
         let mut digits = itoa::Buffer::new();
         let number = digits.format(number.0);
-        let number = LiteralRef::new_typed_literal(number, xsd::INTEGER);
+        let number = LiteralRef::typed(number, Datatype::Integer);
         emit(raw::VIEW_ROW_NUMBER, number.into());
         if let Some(part) = &self.part {
             emit(raw::FROM_PART, part.into());
@@ -1170,7 +1161,7 @@ impl ViewEmitter<'_> {
         let digest = self.digester.digest(cells).literal(&mut hex);
         emit(raw::ROW_DIGEST, digest.into());
         if let Some((key, _)) = keyed {
-            let key = LiteralRef::new_simple_literal(key.as_str());
+            let key = LiteralRef::string(key.as_str());
             emit(raw::ROW_KEY, key.into());
         }
         Ok(())
@@ -1209,13 +1200,13 @@ impl ViewEmitter<'_> {
             emit(raw::LITERAL_VALUE, literal.into());
         }
         if let CellValue::Null { source_text: Some(t) } = cell {
-            let text = LiteralRef::new_simple_literal(t);
+            let text = LiteralRef::string(t);
             emit(raw::SOURCE_TEXT, text.into());
         }
         if !cell.is_composite() && self.mapping.is_none() {
             return Ok(());
         }
-        let value: Node = Arc::new(iri.into_owned());
+        let value: Node = iri.into();
         if cell.is_composite() {
             let name = self.iris.value_name(row, column);
             cell.emit_members(
@@ -1252,17 +1243,17 @@ impl ViewEmitter<'_> {
             out.quad(
                 value.clone(),
                 raw::NORMALIZED_VALUE,
-                Literal::new_simple_literal(n),
+                Literal::string(n),
             );
         }
         let Some(mapped) = mapping.mapped(column) else {
             return
         };
-        let predicate = Arc::clone(&mapped.predicate);
+        let predicate = mapped.predicate.clone();
         let scope = mapped.resource.clone();
         if self.derived.insert(column) {
             out.mapped_quad(
-                Arc::clone(&predicate),
+                predicate.clone(),
                 prov::WAS_DERIVED_FROM,
                 column_node,
             );
@@ -1279,17 +1270,13 @@ impl ViewEmitter<'_> {
                     out.mapped_quad(
                         resource.clone(),
                         rdfs::LABEL,
-                        Literal::new_simple_literal(text),
+                        Literal::string(text),
                     );
                 }
                 out.mapped_quad(resource, prov::WAS_DERIVED_FROM, value);
             },
             (_, Some(text)) => {
-                out.mapped_quad(
-                    row,
-                    &predicate,
-                    Literal::new_simple_literal(text),
-                );
+                out.mapped_quad(row, &predicate, Literal::string(text));
             },
             (_, None) => {
                 if let Some(literal) = cell.literal() {
@@ -1307,8 +1294,8 @@ mod tests {
     #[test]
     fn text_cell_stays_a_string() {
         let lit = CellValue::Text("00123".into()).literal().unwrap();
-        assert_eq!(lit.value(), "00123");
-        assert_eq!(lit.datatype(), xsd::STRING);
+        assert_eq!(lit.lexical(), "00123");
+        assert_eq!(lit.datatype(), Datatype::String);
     }
 
     #[test]
@@ -1325,14 +1312,19 @@ mod tests {
         })
         .unwrap();
         src.out().flush_blocking().unwrap();
-        let quads: Vec<Quad> =
-            rx.try_recv().unwrap().into_quads(true).collect();
-        assert!(quads.iter().any(|q| q.predicate == raw::SOURCE_TEXT));
-        assert!(!quads.iter().any(|q| q.predicate == raw::LITERAL_VALUE));
+        let quads: Vec<_> = rx.try_recv().unwrap().into_quads(true).collect();
         assert!(
             quads
                 .iter()
-                .any(|q| q.object == raw::NULL_VALUE.into_owned().into())
+                .any(|q| *q.triple().predicate() == raw::SOURCE_TEXT)
         );
+        assert!(
+            !quads
+                .iter()
+                .any(|q| *q.triple().predicate() == raw::LITERAL_VALUE)
+        );
+        assert!(quads.iter().any(|q| {
+            *q.triple().object() == ObjectRef::from(raw::NULL_VALUE).into()
+        }));
     }
 }

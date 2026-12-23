@@ -7,12 +7,11 @@ mod remote;
 pub use remote::GitRemote;
 use {
     crate::{
-        emit::Node,
         path_record::PathPolicy,
+        term::{Literal, Node},
         vocab::{dcat, prov, raw},
     },
     async_fs_io::{BlockingFs, with_blocking_fs},
-    oxrdf::Literal,
     std::{fmt, path::PathBuf, str::FromStr},
     tracing::debug,
 };
@@ -107,7 +106,7 @@ impl GitOrigin {
         if !network && !paths.records_full_paths() {
             return;
         }
-        let lit = Literal::new_simple_literal;
+        let lit = Literal::string;
         if let Some(remote) = &self.remote {
             let disclosures = paths.disclosures();
             disclosures.note(

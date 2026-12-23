@@ -6,12 +6,8 @@ mod support;
 use {
     oxrdf::{Dataset, Literal, NamedNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
-    triplify::{
-        Triplify,
-        checksum::ChecksumMode,
-        vocab::{raw, rdf, rdfs},
-        writer::Output,
-    },
+    support::vocab::{raw, rdf, rdfs},
+    triplify::{Triplify, checksum::ChecksumMode, writer::Output},
 };
 
 /// Capture one file; `None` when the source failed.

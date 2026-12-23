@@ -401,23 +401,21 @@ mod tests {
     use {
         super::*,
         crate::{
-            emit::{Node, Object, QuadBatch, Triple},
+            emit::{Object, QuadBatch, Triple},
             encode::Encoding,
-            vocab::{raw, xsd},
+            term::{Datatype, Literal, Node},
+            vocab::raw,
         },
         oxrdf::{
             Dataset,
-            Literal,
-            NamedNode,
             graph::{CanonicalizationAlgorithm, CanonicalizationHashAlgorithm},
         },
-        std::sync::Arc,
     };
 
     const SMALL: SortMemory =
         SortMemory { mebibytes: NonZeroU16::new(16).unwrap() };
 
-    fn node(s: String) -> Node { Arc::new(NamedNode::new(s).unwrap()) }
+    fn node(s: String) -> Node { Node::parse(&s).unwrap() }
 
     /// Every escaped character and its neighbours, every literal shape, and
     /// triples repeated within a graph and across graphs.
@@ -437,20 +435,14 @@ mod tests {
             .collect();
         let mut objects: Vec<Object> = characters
             .chars()
-            .map(|c| Literal::new_simple_literal(c).into())
+            .map(|c| Literal::string(c).into())
             .collect();
         objects.extend([
-            Literal::new_simple_literal(&characters).into(),
-            Literal::new_simple_literal("").into(),
-            Literal::new_typed_literal("a", xsd::STRING).into(),
-            Literal::new_simple_literal("a").into(),
-            Literal::new_typed_literal("1", xsd::INTEGER).into(),
-            Literal::new_language_tagged_literal("a", "en")
-                .unwrap()
-                .into(),
-            Literal::new_language_tagged_literal("a", "en-US")
-                .unwrap()
-                .into(),
+            Literal::string(&characters).into(),
+            Literal::string("").into(),
+            Literal::typed("a", Datatype::String).into(),
+            Literal::string("a").into(),
+            Literal::typed("1", Datatype::Integer).into(),
             Object::Static(raw::VALUE),
             Object::Node(node("http://example.org/é".into())),
         ]);
@@ -462,7 +454,7 @@ mod tests {
                         let subject = node(format!("urn:s:{}", (rows - r) / 2));
                         objects.iter().map(move |o| {
                             Triple {
-                                subject:   Arc::clone(&subject),
+                                subject:   subject.clone(),
                                 predicate: raw::LITERAL_VALUE.into(),
                                 object:    o.clone(),
                             }
@@ -481,12 +473,10 @@ mod tests {
     ) -> String {
         let mut dataset = Dataset::new();
         for (graph, triples) in batches {
-            let batch = QuadBatch {
-                graph:   Arc::clone(graph),
-                triples: triples.clone(),
-            };
-            for quad in batch.into_quads(encoding == Encoding::NQuads) {
-                dataset.insert(&quad);
+            let batch =
+                QuadBatch { graph: graph.clone(), triples: triples.clone() };
+            for quad in batch.to_oxrdf(encoding == Encoding::NQuads) {
+                dataset.insert(quad);
             }
         }
         dataset.canonicalize(CanonicalizationAlgorithm::Rdfc10 {
@@ -510,7 +500,7 @@ mod tests {
         for (graph, triples) in parts {
             let mut lines = EncodedLines::new(encoding);
             for t in triples {
-                lines.push(graph.as_ref().as_ref(), t.as_ref()).unwrap();
+                lines.push(graph.as_ref(), t.as_ref()).unwrap();
             }
             sorter.push(&lines).await.unwrap();
         }
@@ -581,7 +571,7 @@ mod tests {
         let triple = Triple {
             subject:   node("urn:s".into()),
             predicate: raw::VALUE.into(),
-            object:    Literal::new_typed_literal(text, xsd::STRING).into(),
+            object:    Literal::typed(text, Datatype::String).into(),
         };
         fill(
             &mut sorter,
@@ -687,13 +677,11 @@ mod tests {
         let triple = Triple {
             subject:   node("urn:s".into()),
             predicate: raw::VALUE.into(),
-            object:    Literal::new_simple_literal("x".repeat(16 * MIB)).into(),
+            object:    Literal::string("x".repeat(16 * MIB)).into(),
         };
         let mut lines = EncodedLines::new(Encoding::NTriples);
         let graph = node("urn:g".into());
-        lines
-            .push(graph.as_ref().as_ref(), triple.as_ref())
-            .unwrap();
+        lines.push(graph.as_ref(), triple.as_ref()).unwrap();
         sorter.push(&lines).await.unwrap();
         let error = sorter.write_to(&mut tokio::io::sink()).await.unwrap_err();
         assert!(

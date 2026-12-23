@@ -6,12 +6,8 @@ use {
     oxrdf::{Dataset, Literal, NamedNode, NamedNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
     std::collections::HashMap,
-    triplify::{
-        Triplify,
-        checksum::ChecksumMode,
-        vocab::{raw, rdfs, xsd},
-        writer::Output,
-    },
+    support::vocab::{raw, rdfs, xsd},
+    triplify::{Triplify, checksum::ChecksumMode, writer::Output},
 };
 
 async fn capture(csv: &str) -> Dataset {

@@ -6,7 +6,8 @@ mod support;
 use {
     oxrdf::Dataset,
     oxrdfio::{RdfFormat, RdfParser},
-    triplify::{Triplify, checksum::ChecksumMode, vocab::raw, writer::Output},
+    support::vocab::raw,
+    triplify::{Triplify, checksum::ChecksumMode, writer::Output},
 };
 
 #[tokio::test]

@@ -6,12 +6,8 @@ use {
     oxrdf::{Dataset, Literal, NamedNode, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
     std::path::Path,
-    triplify::{
-        Triplify,
-        checksum::ChecksumMode,
-        vocab::{raw, rdfs, xsd},
-        writer::Output,
-    },
+    support::vocab::{raw, rdfs, xsd},
+    triplify::{Triplify, checksum::ChecksumMode, writer::Output},
 };
 
 async fn capture(input: &Path) -> Dataset {

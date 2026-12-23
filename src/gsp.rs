@@ -18,14 +18,13 @@
 //! cut off, never one that looks complete. Dropping a commit does the same.
 
 use {
-    crate::writer::Sink,
+    crate::{term::Node, writer::Sink},
     anyhow::Context as _,
     async_fs_io::AsyncFile,
     bytes::Bytes,
     futures::{StreamExt, TryStreamExt},
     http_body_util::{BodyExt, StreamBody, combinators::UnsyncBoxBody},
     hyper::body::Frame,
-    oxrdf::NamedNode,
     std::{
         fmt,
         io::SeekFrom,
@@ -67,9 +66,10 @@ impl GspEndpoint {
         lower.starts_with("http://") || lower.starts_with("https://")
     }
 
-    /// The endpoint, as described in the run graph (`dcat:accessURL`).
-    pub fn access_url(&self) -> NamedNode {
-        NamedNode::new_unchecked(self.url.as_str())
+    /// The endpoint, as described in the run graph (`dcat:accessURL`). A URL
+    /// may hold characters, such as `|`, that no IRI can.
+    pub fn access_url(&self) -> Option<Node> {
+        Node::parse(self.url.as_str()).ok()
     }
 
     fn request_url(&self, graph: Option<&GspGraph>) -> url::Url {
@@ -204,14 +204,12 @@ impl BearerToken {
 
 /// The named graph that receives all triples (`--gsp-graph`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GspGraph(NamedNode);
+pub struct GspGraph(Node);
 
 impl FromStr for GspGraph {
-    type Err = oxrdf::IriParseError;
+    type Err = iri_rfc3987::IriParseError;
 
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        NamedNode::new(s).map(Self)
-    }
+    fn from_str(s: &str) -> Result<Self, Self::Err> { Node::parse(s).map(Self) }
 }
 
 /// When the output is posted.

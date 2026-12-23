@@ -5,8 +5,11 @@
 
 macro_rules! terms {
     ($ns:literal; $($name:ident = $local:literal),* $(,)?) => {
-        $(pub const $name: ::oxrdf::NamedNodeRef<'static> =
-            ::oxrdf::NamedNodeRef::new_unchecked(concat!($ns, $local));)*
+        $(pub const $name: super::super::term::NodeRef<'static> =
+            super::super::term::NodeRef::new_unchecked(concat!($ns, $local));)*
+
+        #[cfg(test)]
+        pub(crate) const ALL: &[super::super::term::NodeRef<'static>] = &[$($name),*];
     };
 }
 

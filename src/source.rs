@@ -2,14 +2,14 @@
 
 use {
     crate::{
-        emit::{GraphEmitter, Node},
+        emit::GraphEmitter,
         iri::{ContentDigest, FileIris},
         temporal::XsdLexical,
-        vocab::{dcat, dcterms, prov, raw, rdf, spdx, xsd},
+        term::{Datatype, Literal, Node, NodeRef},
+        vocab::{dcat, dcterms, prov, raw, rdf, spdx},
     },
-    oxrdf::{Literal, NamedNode},
     sha1::Digest as _,
-    std::{path::Path, sync::Arc},
+    std::path::Path,
     tokio::io::{AsyncRead, AsyncReadExt},
 };
 #[cfg(feature = "standalone")]
@@ -21,7 +21,6 @@ use {
         s3::{S3ObjectMeta, S3Store, S3Url},
     },
     anyhow::Context,
-    oxrdf::NamedNodeRef,
     std::path::PathBuf,
 };
 
@@ -130,7 +129,7 @@ impl SourceKind {
         }
     }
 
-    fn class(self) -> oxrdf::NamedNodeRef<'static> {
+    fn class(self) -> NodeRef<'static> {
         match self {
             Self::Csv => raw::CSV_FILE,
             Self::Tsv => raw::TSV_FILE,
@@ -466,13 +465,13 @@ impl Source {
             Origin::S3 { url, meta } => {
                 (
                     Some(url.file_name().to_owned()),
-                    NamedNode::new(url.iri()).ok(),
+                    Node::parse(&url.iri()).ok(),
                     meta.last_modified,
                 )
             },
             Origin::Member { .. } => unreachable!("described above"),
         };
-        let s: Node = Arc::new(iris.file());
+        let s: Node = iris.file();
         FileDescription {
             kind: self.kind,
             size: self.size,
@@ -511,7 +510,7 @@ impl Source {
         paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) {
-        let s: Node = Arc::new(iris.file());
+        let s: Node = iris.file();
         FileDescription {
             kind:        self.kind,
             size:        self.size,
@@ -534,7 +533,7 @@ pub(crate) struct FileDescription<'a> {
     pub(crate) kind:        SourceKind,
     pub(crate) size:        u64,
     pub(crate) digest:      ContentDigest,
-    pub(crate) location:    Option<&'a NamedNode>,
+    pub(crate) location:    Option<&'a Node>,
     pub(crate) name:        Option<&'a str>,
     /// The `dcterms:title`, when it is not the file name.
     pub(crate) title:       Option<&'a str>,
@@ -556,72 +555,53 @@ impl FileDescription<'_> {
             out.quad(s.clone(), rdf::TYPE, class);
         }
         if let Some(name) = self.name {
-            out.quad(
-                s.clone(),
-                raw::FILE_NAME,
-                Literal::new_simple_literal(name),
-            );
+            out.quad(s.clone(), raw::FILE_NAME, Literal::string(name));
         }
         if let Some(title) = self.title.or(self.name) {
-            out.quad(
-                s.clone(),
-                dcterms::TITLE,
-                Literal::new_simple_literal(title),
-            );
+            out.quad(s.clone(), dcterms::TITLE, Literal::string(title));
         }
         if let Some(iri) = self.location {
-            let iri = Arc::new(iri.clone());
-            out.quad(s.clone(), dcat::DOWNLOAD_URL, &iri);
+            out.quad(s.clone(), dcat::DOWNLOAD_URL, iri);
             out.quad(s.clone(), prov::AT_LOCATION, iri);
         }
         out.quad(
             s.clone(),
             dcat::MEDIA_TYPE,
-            NamedNode::new_unchecked(format!(
-                "https://www.iana.org/assignments/media-types/{}",
-                self.kind.media_type()
-            )),
+            Node::media_type(self.kind.media_type()),
         );
         if let Some(c) = self.compression {
             out.quad(
                 s.clone(),
                 dcat::COMPRESS_FORMAT,
-                NamedNode::new_unchecked(format!(
-                    "https://www.iana.org/assignments/media-types/{}",
-                    c.media_type()
-                )),
+                Node::media_type(c.media_type()),
             );
         }
         out.quad(
             s.clone(),
             dcat::BYTE_SIZE,
-            Literal::new_typed_literal(
+            Literal::typed(
                 self.size.to_string(),
-                xsd::NON_NEGATIVE_INTEGER,
+                Datatype::NonNegativeInteger,
             ),
         );
         if let Some(m) = self.modified {
             out.quad(
                 s.clone(),
                 dcterms::MODIFIED,
-                Literal::new_typed_literal(m.xsd_lexical(), xsd::DATE_TIME),
+                Literal::typed(m.xsd_lexical(), Datatype::DateTime),
             );
         }
-        let ck: Node = Arc::new(iris.checksum());
+        let ck: Node = iris.checksum();
         out.quad(s.clone(), spdx::CHECKSUM, &ck);
         out.quad(ck.clone(), rdf::TYPE, spdx::CHECKSUM_CLASS);
         out.quad(ck.clone(), spdx::ALGORITHM, spdx::SHA256);
         out.quad(
             ck,
             spdx::CHECKSUM_VALUE,
-            Literal::new_typed_literal(self.digest.hex(), xsd::HEX_BINARY),
+            Literal::typed(self.digest.hex(), Datatype::HexBinary),
         );
         if let Some(blob) = self.git_blob {
-            out.quad(
-                s.clone(),
-                raw::GIT_BLOB,
-                Literal::new_simple_literal(blob),
-            );
+            out.quad(s.clone(), raw::GIT_BLOB, Literal::string(blob));
         }
     }
 }
@@ -640,9 +620,9 @@ pub(crate) fn describe_s3(
     if let Some(git) = &m.git {
         git.describe(s, None, paths, out);
     }
-    let mut text = |p: NamedNodeRef<'static>, v: Option<&str>| {
+    let mut text = |p: NodeRef<'static>, v: Option<&str>| {
         if let Some(v) = v {
-            out.quad(s.clone(), p, Literal::new_simple_literal(v));
+            out.quad(s.clone(), p, Literal::string(v));
         }
     };
     text(raw::S3_BUCKET, Some(url.bucket()));
@@ -713,14 +693,14 @@ pub(crate) fn describe_s3(
         out.quad(
             s.clone(),
             raw::S3_PARTS_COUNT,
-            Literal::new_typed_literal(n.to_string(), xsd::INTEGER),
+            Literal::typed(n.to_string(), Datatype::Integer),
         );
     }
     if let Some(t) = m.object_lock_retain_until {
         out.quad(
             s.clone(),
             raw::S3_OBJECT_LOCK_RETAIN_UNTIL,
-            Literal::new_typed_literal(t.xsd_lexical(), xsd::DATE_TIME),
+            Literal::typed(t.xsd_lexical(), Datatype::DateTime),
         );
     }
     let entries = [
@@ -734,19 +714,11 @@ pub(crate) fn describe_s3(
     ];
     for (kind, link, class, pairs) in entries {
         for (key, value) in pairs {
-            let e: Node = Arc::new(iris.s3_entry(kind, key));
+            let e: Node = iris.s3_entry(kind, key);
             out.quad(s.clone(), link, &e);
             out.quad(e.clone(), rdf::TYPE, class);
-            out.quad(
-                e.clone(),
-                raw::S3_ENTRY_KEY,
-                Literal::new_simple_literal(key),
-            );
-            out.quad(
-                e,
-                raw::S3_ENTRY_VALUE,
-                Literal::new_simple_literal(value),
-            );
+            out.quad(e.clone(), raw::S3_ENTRY_KEY, Literal::string(key));
+            out.quad(e, raw::S3_ENTRY_VALUE, Literal::string(value));
         }
     }
 }

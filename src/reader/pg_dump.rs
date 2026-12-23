@@ -528,7 +528,7 @@ mod tests {
     fn lexical(declared: &str, text: &str) -> Option<String> {
         match PgKind::of(declared).cell(text.into()) {
             CellValue::Text(_) => None,
-            c => Some(c.literal().unwrap().value().to_owned()),
+            c => Some(c.literal().unwrap().lexical().to_owned()),
         }
     }
 

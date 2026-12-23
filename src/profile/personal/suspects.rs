@@ -3,8 +3,8 @@
 use {
     super::{PersonalFinding, PersonalKind},
     crate::{
-        emit::Node,
         iri::{ColumnNumber, ViewNumber},
+        term::Node,
     },
     std::{
         fmt,

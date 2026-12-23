@@ -13,16 +13,15 @@ use {
     crate::{
         emit::{ObjectRef, TripleRef},
         iri::UrnText,
+        term::{Datatype, LiteralRef, NodeRef},
     },
     futures::FutureExt as _,
     iri_namespace::PrefixLabel,
     iri_rfc3987::{Iri, IriParseError},
-    oxrdf::{LiteralRef, NamedNodeRef},
     rdf_structural_model::ModelError,
     rdf_turtle_codec::{
         GraphView,
         IriView,
-        LanguageView,
         LiteralView,
         ObjectView,
         QuadView,
@@ -97,10 +96,7 @@ impl CheckedIris {
         (hash >> (u64::BITS - RECENT_IRIS.ilog2())) as usize
     }
 
-    fn iri<'a>(
-        &mut self,
-        node: NamedNodeRef<'a>,
-    ) -> Result<IriView<'a>, TrigError> {
+    fn iri<'a>(&mut self, node: NodeRef<'a>) -> Result<IriView<'a>, TrigError> {
         let text = node.as_str();
         if UrnText::is(text) {
             return Ok(IriView::new_unchecked(text));
@@ -122,18 +118,10 @@ impl CheckedIris {
         &mut self,
         literal: LiteralRef<'a>,
     ) -> Result<LiteralView<'a>, TrigError> {
-        Ok(match literal.language() {
-            Some(tag) => {
-                LiteralView::language_tagged(
-                    literal.value(),
-                    LanguageView::parse(tag)?,
-                )
-            },
-            None => {
-                LiteralView::typed(
-                    literal.value(),
-                    self.iri(literal.datatype())?,
-                )?
+        Ok(match literal.datatype() {
+            Datatype::String => LiteralView::string(literal.lexical()),
+            other => {
+                LiteralView::typed(literal.lexical(), self.iri(other.iri())?)?
             },
         })
     }
@@ -265,7 +253,7 @@ impl TrigBlocks {
 
     /// The quads as a document of their own, without prefixes.
     pub(crate) fn document<'a>(
-        graph: NamedNodeRef<'a>,
+        graph: NodeRef<'a>,
         triples: impl IntoIterator<Item = TripleRef<'a>>,
     ) -> Result<Vec<u8>, TrigError> {
         let mut blocks = Self {
@@ -295,7 +283,7 @@ impl TrigBlocks {
 
     pub(crate) fn push(
         &mut self,
-        graph: NamedNodeRef<'_>,
+        graph: NodeRef<'_>,
         triple: TripleRef<'_>,
     ) -> Result<(), TrigError> {
         let graph = GraphView::Iri(self.iris.iri(graph)?);
@@ -328,18 +316,17 @@ mod tests {
     use {
         super::*,
         crate::{
-            emit::{Node, Object, Triple},
-            vocab::{raw, rdf, xsd},
+            emit::{Object, Triple},
+            term::{Literal, Node},
+            vocab::{raw, rdf},
         },
-        oxrdf::{Literal, NamedNode},
-        std::sync::Arc,
     };
 
-    fn node(s: &str) -> Node { Arc::new(NamedNode::new_unchecked(s)) }
+    fn node(s: &str) -> Node { NodeRef::new_unchecked(s).into() }
 
     fn triple(subject: &Node, object: impl Into<Object>) -> Triple {
         Triple {
-            subject:   Arc::clone(subject),
+            subject:   subject.clone(),
             predicate: raw::LITERAL_VALUE.into(),
             object:    object.into(),
         }
@@ -348,7 +335,7 @@ mod tests {
     fn trig(graph: &str, triples: &[Triple]) -> Result<String, TrigError> {
         let graph = node(graph);
         let text = TrigBlocks::document(
-            graph.as_ref().as_ref(),
+            graph.as_ref(),
             triples.iter().map(Triple::as_ref),
         )?;
         Ok(String::from_utf8(text).unwrap())
@@ -364,14 +351,11 @@ mod tests {
             predicate: (&bad).into(),
             object:    raw::ROW.into(),
         };
-        let datatype =
-            Literal::new_typed_literal("1", NamedNode::new_unchecked(BAD));
         for (graph, last) in [
             (BAD, triple(&good, raw::ROW)),
             ("urn:x:g", triple(&bad, raw::ROW)),
             ("urn:x:g", predicate),
             ("urn:x:g", triple(&good, &bad)),
-            ("urn:x:g", triple(&good, datatype)),
         ] {
             let error =
                 trig(graph, &[triple(&good, raw::ROW), last]).unwrap_err();
@@ -409,10 +393,10 @@ mod tests {
             .iter()
             .map(|&(s, o)| {
                 oxrdf::Quad::new(
-                    nodes[s].as_ref().clone(),
-                    rdf::TYPE,
-                    nodes[o].as_ref().clone(),
-                    node("urn:x:g").as_ref().clone(),
+                    oxrdf::NamedNodeRef::from(nodes[s].as_ref()),
+                    oxrdf::NamedNodeRef::from(rdf::TYPE),
+                    oxrdf::NamedNodeRef::from(nodes[o].as_ref()),
+                    oxrdf::NamedNodeRef::from(node("urn:x:g").as_ref()),
                 )
             })
             .collect();
@@ -423,21 +407,15 @@ mod tests {
     }
 
     #[test]
-    fn literals_keep_their_text_datatype_and_language() {
+    fn literals_keep_their_text_and_datatype() {
         let s = node("urn:x:s");
-        let tagged =
-            Literal::new_language_tagged_literal("chat", "fr-ca").unwrap();
         let text = trig("urn:x:g", &[
-            triple(
-                &s,
-                Literal::new_typed_literal("007", xsd::HEX_BINARY),
-            ),
-            triple(&s, tagged),
-            triple(&s, Literal::new_simple_literal("007")),
+            triple(&s, Literal::typed("007", Datatype::HexBinary)),
+            triple(&s, Literal::string("007")),
         ])
         .unwrap();
-        let hex = format!("\"007\"^^<{}>", xsd::HEX_BINARY.as_str());
-        for part in [hex.as_str(), "\"chat\"@fr-ca", ", \"007\""] {
+        let hex = format!("\"007\"^^{}", Datatype::HexBinary.iri());
+        for part in [hex.as_str(), ", \"007\""] {
             assert!(text.contains(part), "{part} in {text}");
         }
     }
@@ -452,9 +430,9 @@ mod tests {
         for i in 0..20 {
             let t = triple(&node(&format!("urn:x:{}", i / 6)), raw::ROW);
             for (graph, blocks) in graphs.iter().zip(&mut blocks) {
-                blocks.push(graph.as_ref().as_ref(), t.as_ref()).unwrap();
-                let t = triple(&node("urn:x:s"), Literal::from(i));
-                blocks.push(graph.as_ref().as_ref(), t.as_ref()).unwrap();
+                blocks.push(graph.as_ref(), t.as_ref()).unwrap();
+                let t = triple(&node("urn:x:s"), Literal::from(i64::from(i)));
+                blocks.push(graph.as_ref(), t.as_ref()).unwrap();
                 assert!(blocks.len() > 0);
                 if i % 3 == 0 {
                     text.extend(blocks.take().unwrap());

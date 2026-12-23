@@ -8,11 +8,8 @@ mod support;
 use {
     oxrdf::{Dataset, NamedNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
-    triplify::{
-        Triplify,
-        vocab::{raw, rdf, rdfs, xsd},
-        writer::Output,
-    },
+    support::vocab::{raw, rdf, rdfs, xsd},
+    triplify::{Triplify, writer::Output},
 };
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/arrow/orders.orc");

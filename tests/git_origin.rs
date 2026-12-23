@@ -7,8 +7,10 @@ mod support;
 
 use {
     std::path::{Path, PathBuf},
-    support::cli::{FORMATS, Run, git, head, private_texts},
-    triplify::vocab::{dcat, prov, raw},
+    support::{
+        cli::{FORMATS, Run, git, head, private_texts},
+        vocab::{dcat, prov, raw},
+    },
 };
 
 const FILE: &str = "data/a b/é.csv";

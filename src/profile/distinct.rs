@@ -6,10 +6,10 @@ mod encoded;
 
 use {
     super::budget::{Meter, ProfileBudget},
+    crate::term::{Literal, LiteralRef},
     arena::{Arena, Span},
     encoded::Codec,
     hashbrown::{DefaultHashBuilder, HashTable},
-    oxrdf::{Literal, LiteralRef},
     std::{fmt::Write as _, hash::BuildHasher},
 };
 
@@ -172,7 +172,7 @@ impl Counter {
     }
 
     fn literal(&self, e: Entry) -> LiteralRef<'_> {
-        self.codec.decode(self.arena.get(e.span))
+        Codec::decode(self.arena.get(e.span))
     }
 
     /// `e`'s literal in N-Triples, into `out`.
@@ -186,7 +186,7 @@ impl Counter {
 mod tests {
     use {
         super::{super::memory::ProfileMemory, *},
-        crate::vocab::xsd,
+        crate::term::Datatype,
         std::num::NonZeroU64,
     };
 
@@ -201,14 +201,14 @@ mod tests {
         let b = budget(1 << 30);
         let mut d = DistinctValues::new(&b);
         for v in ["b", "a", "b", "a"] {
-            d.observe(LiteralRef::new_simple_literal(v));
+            d.observe(LiteralRef::string(v));
         }
-        d.observe(LiteralRef::new_typed_literal("a", xsd::INTEGER));
+        d.observe(LiteralRef::typed("a", Datatype::Integer));
         let (unique, top) = d.finish().unwrap();
         assert_eq!(unique, 3);
         let (top, freq) = top.unwrap();
-        assert_eq!((top.value(), freq), ("a", 2));
-        assert_eq!(top.datatype(), xsd::STRING);
+        assert_eq!((top.lexical(), freq), ("a", 2));
+        assert_eq!(top.datatype(), Datatype::String);
         assert_eq!(b.used(), 0);
     }
 
@@ -228,14 +228,14 @@ mod tests {
             let b = budget(1 << 30);
             let mut d = DistinctValues::new(&b);
             for v in *values {
-                d.observe(LiteralRef::new_simple_literal(v));
+                d.observe(LiteralRef::string(v));
             }
             let (_, top) = d.finish().unwrap();
             let expected = values
                 .iter()
-                .min_by_key(|v| LiteralRef::new_simple_literal(v).to_string())
+                .min_by_key(|v| LiteralRef::string(v).to_string())
                 .unwrap();
-            assert_eq!(top.unwrap().0.value(), *expected, "{values:?}");
+            assert_eq!(top.unwrap().0.lexical(), *expected, "{values:?}");
         }
     }
 
@@ -244,7 +244,7 @@ mod tests {
         let b = budget(super::super::budget::CHUNK);
         let mut d = DistinctValues::new(&b);
         for i in 0..10_000 {
-            d.observe(LiteralRef::new_simple_literal(&i.to_string()));
+            d.observe(LiteralRef::string(&i.to_string()));
         }
         assert!(matches!(d, DistinctValues::Dropped));
         assert_eq!(b.used(), 0);

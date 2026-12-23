@@ -17,8 +17,7 @@
 //! markers) contribute nothing; the header row is not data.
 
 use {
-    crate::{emit::CellValue, iri::ColumnNumber},
-    oxrdf::LiteralRef,
+    crate::{emit::CellValue, iri::ColumnNumber, term::LiteralRef},
     sha2::{Digest as _, Sha256},
     std::fmt,
 };
@@ -35,7 +34,7 @@ impl RowDigest {
     pub fn literal<'a>(&self, hex: &'a mut [u8; 64]) -> LiteralRef<'a> {
         hex::encode_to_slice(self.0, hex).expect("two digits for each byte");
         let text = std::str::from_utf8(hex).expect("digits are ASCII");
-        LiteralRef::new_simple_literal(text)
+        LiteralRef::string(text)
     }
 }
 
@@ -112,14 +111,8 @@ impl CanonicalLine {
 }
 
 fn write_literal(out: &mut Vec<u8>, literal: LiteralRef<'_>) {
-    write_quoted(out, literal.value());
-    match literal.language() {
-        Some(lang) => {
-            out.push(b'@');
-            out.extend_from_slice(lang.as_bytes());
-        },
-        None => write_datatype(out, literal.datatype().as_str()),
-    }
+    write_quoted(out, literal.lexical());
+    write_datatype(out, literal.datatype().iri().as_str());
 }
 
 fn write_datatype(out: &mut Vec<u8>, iri: &str) {

@@ -10,11 +10,8 @@ use {
     oxrdfio::{RdfFormat, RdfParser},
     sha2::Digest as _,
     std::{io::Write as _, path::Path},
-    triplify::{
-        Triplify,
-        vocab::{dcat, dcterms, prov, raw, spdx},
-        writer::Output,
-    },
+    support::vocab::{dcat, dcterms, prov, raw, spdx},
+    triplify::{Triplify, writer::Output},
 };
 
 const PEOPLE: &[u8] = b"id,name\n1,Alice\n2,Bob\n";

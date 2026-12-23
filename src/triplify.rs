@@ -27,13 +27,13 @@ use {
         scratch::Scratch,
         source::{Input, Source},
         temporal::XsdLexical,
+        term::{Datatype, Literal, Node},
         text::TextSender,
-        vocab::{dcat, dpv, dqv, prov, rdf, xsd},
+        vocab::{dcat, dpv, dqv, prov, rdf},
         walk::{Candidate, Walker},
         writer::{Cancelled, Output},
     },
     futures::StreamExt,
-    oxrdf::{Literal, NamedNode},
     std::{
         collections::HashSet,
         sync::{
@@ -97,8 +97,8 @@ impl Produced {
     fn describe(
         self,
         out: &mut GraphEmitter,
-        activity: &NamedNode,
-        output: &NamedNode,
+        activity: &Node,
+        output: &Node,
         personal: PersonalDataCheck,
         distributions: &Distributions,
     ) {
@@ -133,7 +133,7 @@ impl Produced {
     /// State that the dataset contains personal data, if it is known to.
     fn declare_personal(
         out: &mut GraphEmitter,
-        graph: NamedNode,
+        graph: Node,
         personal: PersonalDataCheck,
     ) {
         if personal == PersonalDataCheck::Known {
@@ -143,15 +143,11 @@ impl Produced {
 
     fn describe_dataset(
         out: &mut GraphEmitter,
-        graph: &NamedNode,
-        derived_from: NamedNode,
-        activity: &NamedNode,
+        graph: &Node,
+        derived_from: Node,
+        activity: &Node,
     ) {
-        out.quad(
-            graph.clone(),
-            rdf::TYPE,
-            dcat::DATASET.into_owned(),
-        );
+        out.quad(graph.clone(), rdf::TYPE, dcat::DATASET);
         out.quad(
             graph.clone(),
             prov::WAS_DERIVED_FROM,
@@ -655,11 +651,7 @@ impl Triplify {
             [one] => one.iris(&self.distributions).source(),
             many => {
                 let inputs = run.inputs();
-                out.quad(
-                    inputs.clone(),
-                    rdf::TYPE,
-                    dcat::DATASET.into_owned(),
-                );
+                out.quad(inputs.clone(), rdf::TYPE, dcat::DATASET);
                 for p in many {
                     out.quad(
                         inputs.clone(),
@@ -671,11 +663,7 @@ impl Triplify {
                 inputs
             },
         };
-        out.quad(
-            graph.clone(),
-            rdf::TYPE,
-            dqv::QUALITY_METADATA.into_owned(),
-        );
+        out.quad(graph.clone(), rdf::TYPE, dqv::QUALITY_METADATA);
         out.quad(data, dqv::HAS_QUALITY_METADATA, graph);
         Ok(())
     }
@@ -692,9 +680,9 @@ impl Triplify {
         let a = run.node().clone();
         let agent = RunIri::agent();
         let time = |t: jiff::Timestamp| {
-            Literal::new_typed_literal(t.xsd_lexical(), xsd::DATE_TIME)
+            Literal::typed(t.xsd_lexical(), Datatype::DateTime)
         };
-        out.quad(a.clone(), rdf::TYPE, prov::ACTIVITY.into_owned());
+        out.quad(a.clone(), rdf::TYPE, prov::ACTIVITY);
         // The caller's activity has its own start and end, which are not
         // triplify's: an activity has at most one of each.
         if self.activity.is_none() {
@@ -710,43 +698,29 @@ impl Triplify {
             prov::WAS_ASSOCIATED_WITH,
             agent.clone(),
         );
-        out.quad(
-            agent,
-            rdf::TYPE,
-            prov::SOFTWARE_AGENT.into_owned(),
-        );
+        out.quad(agent, rdf::TYPE, prov::SOFTWARE_AGENT);
         // The output file: a distribution of every dataset produced here.
         // Its checksum can only follow the data, in the writer's trailer.
         let output = run.output().clone();
-        out.quad(
-            output.clone(),
-            rdf::TYPE,
-            dcat::DISTRIBUTION.into_owned(),
-        );
+        out.quad(output.clone(), rdf::TYPE, dcat::DISTRIBUTION);
         out.quad(output.clone(), prov::WAS_GENERATED_BY, a.clone());
-        let media = |t: &str| {
-            NamedNode::new_unchecked(format!(
-                "https://www.iana.org/assignments/media-types/{t}"
-            ))
-        };
         out.quad(
             output.clone(),
             dcat::MEDIA_TYPE,
-            media(self.output.media_type()),
+            Node::media_type(self.output.media_type()),
         );
         if self.output.is_gzip() {
             out.quad(
                 output.clone(),
                 dcat::COMPRESS_FORMAT,
-                media("application/gzip"),
+                Node::media_type("application/gzip"),
             );
         }
         if let Some(url) = self.output.download_url() {
             out.quad(output.clone(), dcat::DOWNLOAD_URL, url);
         }
         if let Some(path) = self.output.local_path().await? {
-            self.paths
-                .describe(&Arc::new(output.clone()), &path, &mut out);
+            self.paths.describe(&output, &path, &mut out);
         }
         self.paths
             .disclosures()

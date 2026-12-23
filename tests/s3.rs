@@ -28,13 +28,8 @@ use {
     oxrdf::{Dataset, NamedNodeRef, Quad, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
     std::{io::Read, sync::Arc},
-    triplify::{
-        Triplify,
-        location::Location,
-        s3::S3Url,
-        vocab::{raw, rdf},
-        writer::Output,
-    },
+    support::vocab::{raw, rdf},
+    triplify::{Triplify, location::Location, s3::S3Url, writer::Output},
 };
 
 fn enabled() -> bool {

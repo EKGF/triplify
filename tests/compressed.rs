@@ -8,12 +8,8 @@ use {
     oxrdfio::{RdfFormat, RdfParser},
     sha2::Digest as _,
     std::{io::Write, path::Path},
-    triplify::{
-        Triplify,
-        checksum::ChecksumMode,
-        vocab::{dcat, raw, spdx},
-        writer::Output,
-    },
+    support::vocab::{dcat, raw, spdx},
+    triplify::{Triplify, checksum::ChecksumMode, writer::Output},
 };
 
 fn gzip(data: &[u8]) -> Vec<u8> {

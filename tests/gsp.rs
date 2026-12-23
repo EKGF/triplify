@@ -15,11 +15,11 @@ use {
         path::Path,
         sync::{Arc, Mutex},
     },
+    support::vocab::{dcat, spdx},
     triplify::{
         Triplify,
         checksum::ChecksumMode,
         gsp::{BearerToken, GspDelivery, GspGraph, GspTarget, StoreRejected},
-        vocab::{dcat, spdx},
         writer::Output,
     },
 };

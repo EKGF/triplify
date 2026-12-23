@@ -22,7 +22,7 @@
 
 use {
     crate::{
-        emit::{GraphEmitter, Node},
+        emit::GraphEmitter,
         iri::{
             ContentDigest,
             FileIris as _,
@@ -34,14 +34,14 @@ use {
         path_record::{LocalPath, PathPolicy},
         s3::{S3Store, S3Url},
         source::{Source, SourceKind},
+        term::{Literal, Node},
         vocab::{dcterms, prov, raw, rdf},
     },
     anyhow::{Context as _, bail, ensure},
     async_fs_io::{BlockingFs, DirectoryEntryKind},
     futures::{StreamExt as _, TryStreamExt as _},
-    oxrdf::{Literal, NamedNode},
     sha2::{Digest as _, Sha256},
-    std::{collections::BTreeSet, fmt, path::Path, sync::Arc},
+    std::{collections::BTreeSet, fmt, path::Path},
 };
 
 /// How many parts of one dataset are fingerprinted at once.
@@ -458,7 +458,7 @@ impl Part {
     ) {
         let iris = iris.part(self.number);
         self.source.describe(&iris, paths, out);
-        let part: Node = Arc::new(iris.file());
+        let part: Node = iris.file();
         out.quad(dataset.clone(), raw::HAS_PART, &part);
         out.quad(
             part.clone(),
@@ -468,21 +468,21 @@ impl Part {
         out.quad(
             part.clone(),
             raw::PART_PATH,
-            Literal::new_simple_literal(self.path.as_str()),
+            Literal::string(self.path.as_str()),
         );
         for p in &self.partitions {
-            let node: Node = Arc::new(iris.partition(p.level()));
+            let node: Node = iris.partition(p.level());
             out.quad(part.clone(), raw::HIVE_PARTITION, &node);
             out.quad(node.clone(), rdf::TYPE, raw::HIVE_PARTITION_CLASS);
             out.quad(
                 node.clone(),
                 raw::PARTITION_KEY,
-                Literal::new_simple_literal(p.key().as_str()),
+                Literal::string(p.key().as_str()),
             );
             out.quad(
                 node,
                 raw::PARTITION_VALUE,
-                Literal::new_simple_literal(p.value().as_str()),
+                Literal::string(p.value().as_str()),
             );
         }
     }
@@ -566,7 +566,7 @@ impl PartitionedDataset {
         paths: &PathPolicy,
         out: &mut GraphEmitter,
     ) {
-        let s: Node = Arc::new(iris.source());
+        let s: Node = iris.source();
         for class in [raw::PARTITIONED_DATASET, raw::SOURCE, prov::ENTITY] {
             out.quad(s.clone(), rdf::TYPE, class);
         }
@@ -577,17 +577,13 @@ impl PartitionedDataset {
                 }
             },
             Location::S3(url) => {
-                if let Ok(iri) = NamedNode::new(url.iri()) {
+                if let Ok(iri) = Node::parse(&url.iri()) {
                     out.quad(s.clone(), prov::AT_LOCATION, iri);
                 }
             },
         }
         if let Some(name) = self.name() {
-            out.quad(
-                s.clone(),
-                dcterms::TITLE,
-                Literal::new_simple_literal(name),
-            );
+            out.quad(s.clone(), dcterms::TITLE, Literal::string(name));
         }
         for part in &self.parts {
             part.describe(&s, iris, paths, out);

@@ -8,8 +8,10 @@ mod support;
 use {
     oxrdf::{NamedNodeRef, TermRef},
     std::process::Command,
-    support::cli::{Run, private_texts},
-    triplify::vocab::{dcat, dqv, raw, rdf},
+    support::{
+        cli::{Run, private_texts},
+        vocab::{dcat, dqv, raw, rdf},
+    },
 };
 
 const IRI: &str = "https://data.example/distribution/orders";

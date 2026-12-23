@@ -255,7 +255,7 @@ mod tests {
     fn lexical(cell: CellValue) -> Option<String> {
         match cell {
             CellValue::Text(_) => None,
-            c => Some(c.literal().unwrap().value().to_owned()),
+            c => Some(c.literal().unwrap().lexical().to_owned()),
         }
     }
 

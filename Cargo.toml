@@ -38,7 +38,6 @@ standalone = [
     "dep:hyper-util",
     "dep:ignore",
     "dep:iri-namespace",
-    "dep:iri-rfc3987",
     "dep:memchr",
     "dep:orc-rust",
     "dep:orc-arrow",
@@ -47,7 +46,6 @@ standalone = [
     "dep:percent-encoding",
     "dep:quick-xml",
     "dep:rdf-line-codec",
-    "dep:rdf-structural-model",
     "dep:rdf-turtle-codec",
     "dep:sort-governor",
     "dep:tar",
@@ -115,7 +113,7 @@ hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"
 ignore = { version = "0.4.34", optional = true }
 iri-namespace = { version = "0.2.35", optional = true }
 iban_validate = "5.0.1"
-iri-rfc3987 = { version = "0.3.25", optional = true }
+iri-rfc3987 = "0.3.25"
 itoa = "1.0.18"
 jiff = { version = "1.1", default-features = false, features = ["std"] }
 # orc-rust 0.9 is built on arrow 59; its batches cross to arrow 60 through
@@ -123,13 +121,12 @@ jiff = { version = "1.1", default-features = false, features = ["std"] }
 orc-arrow = { package = "arrow", version = "59", default-features = false, features = ["ffi"], optional = true }
 orc-rust = { version = "0.9", default-features = false, optional = true }
 memchr = { version = "2", optional = true }
-oxrdf = "0.3.2"
 parquet = { version = "60.2", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "flate2-rust_backend", "brotli"], optional = true }
 percent-encoding = { version = "2.3", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 sha1 = "0.11"
 rdf-line-codec = { version = "0.0.22", optional = true }
-rdf-structural-model = { version = "0.7.36", optional = true }
+rdf-structural-model = "0.7.36"
 rdf-turtle-codec = { version = "0.0.14", optional = true }
 sha2 = "0.11"
 sort-governor = { version = "0.4.19", optional = true }
@@ -165,7 +162,8 @@ zip = { version = "9.6", default-features = false, features = ["deflate"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 arrow-array = "60.1"
 parquet = { version = "60.2", default-features = false, features = ["arrow"] }
-# Canonicalization, to compare canonical output with.
+# Reads the output and canonicalizes it, independently of the codecs that
+# wrote it. Never a dependency of the crate itself.
 oxrdf = { version = "0.3.2", features = ["rdfc-10"] }
 oxrdfio = "0.2.7"
 rust_xlsxwriter = { version = "0.102.0", features = ["constant_memory"] }

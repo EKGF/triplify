@@ -14,12 +14,8 @@ use {
     oxrdfio::{RdfFormat, RdfParser},
     parquet::arrow::ArrowWriter,
     std::sync::Arc,
-    triplify::{
-        Triplify,
-        checksum::ChecksumMode,
-        vocab::{raw, rdf},
-        writer::Output,
-    },
+    support::vocab::{raw, rdf},
+    triplify::{Triplify, checksum::ChecksumMode, writer::Output},
 };
 
 async fn write(path: &std::path::Path) {

@@ -12,9 +12,10 @@
 use {
     super::TableBuilder,
     crate::{
-        emit::{CellValue, Header, Node, SourceEmitter},
+        emit::{CellValue, Header, SourceEmitter},
         iri::ViewNumber,
         temporal::{SinceEpoch, UtcDateTime},
+        term::Node,
     },
     anyhow::Context,
     arrow_array::{
@@ -449,7 +450,7 @@ mod tests {
     fn lexical(array: ArrayRef) -> Option<String> {
         let field = Field::new("c", array.data_type().clone(), true);
         let cell = Column::new(&array, &field).unwrap().cell(0).ok()?;
-        Some(cell.literal().unwrap().value().to_owned())
+        Some(cell.literal().unwrap().lexical().to_owned())
     }
 
     fn some(s: &str) -> Option<String> { Some(s.to_owned()) }

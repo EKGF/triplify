@@ -6,11 +6,10 @@ use {
         emit::{GraphEmitter, QuadSender, SourceEmitter},
         iri::{ColumnNumber, FileIris as _, SourceIris, ViewNumber},
         source::{FileDescription, Fingerprint, SourceKind},
+        term::Node,
     },
     anyhow::{Context as _, ensure},
     csv_async::{AsyncReaderBuilder, ByteRecord},
-    oxrdf::NamedNode,
-    std::sync::Arc,
     tokio::io::{AsyncRead, AsyncReadExt},
 };
 
@@ -72,7 +71,7 @@ impl DelimitedFormat {
 #[derive(Debug)]
 pub struct DelimitedSource {
     format:   DelimitedFormat,
-    location: NamedNode,
+    location: Node,
     name:     String,
     size:     u64,
     csv:      CsvOptions,
@@ -84,13 +83,13 @@ impl DelimitedSource {
     /// An immutable repository URL can locate the exact revision and path.
     pub fn new(
         format: DelimitedFormat,
-        location: NamedNode,
+        location: impl Into<Node>,
         name: String,
         size: u64,
     ) -> Self {
         Self {
             format,
-            location,
+            location: location.into(),
             name,
             size,
             csv: CsvOptions::default(),
@@ -114,7 +113,7 @@ impl DelimitedSource {
     pub async fn capture(
         &self,
         input: impl AsyncRead + Unpin,
-        graph: NamedNode,
+        graph: impl Into<Node>,
         sender: QuadSender,
     ) -> anyhow::Result<()> {
         let limit = self
@@ -141,8 +140,8 @@ impl DelimitedSource {
         );
 
         let iris = SourceIris::new(digest);
-        let source = Arc::new(iris.source());
-        let mut out = GraphEmitter::new(graph, sender);
+        let source = iris.source();
+        let mut out = GraphEmitter::new(graph.into(), sender);
         FileDescription {
             kind: self.format.kind(),
             size: self.size,

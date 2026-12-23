@@ -10,12 +10,8 @@ use {
     oxrdfio::{RdfFormat, RdfParser},
     parquet::arrow::ArrowWriter,
     std::{path::Path, sync::Arc},
-    triplify::{
-        Summary,
-        Triplify,
-        vocab::{raw, rdf, spdx},
-        writer::Output,
-    },
+    support::vocab::{raw, rdf, spdx},
+    triplify::{Summary, Triplify, writer::Output},
 };
 
 async fn write_parquet(path: &Path, ids: &[i64], names: &[&str]) {

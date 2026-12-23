@@ -49,6 +49,7 @@ pub mod spill;
 pub mod structural;
 pub mod suggest;
 pub mod temporal;
+pub mod term;
 #[cfg(feature = "standalone")]
 mod text;
 #[cfg(feature = "standalone")]

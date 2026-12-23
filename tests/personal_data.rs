@@ -8,11 +8,11 @@ mod support;
 use {
     oxrdf::{NamedNodeRef, TermRef},
     std::path::Path,
-    support::cli::{Run, git},
-    triplify::{
-        personal_data::UNDECLARED_PERSONAL_DATA,
+    support::{
+        cli::{Run, git},
         vocab::{prov, raw, rdf, sh},
     },
+    triplify::personal_data::UNDECLARED_PERSONAL_DATA,
 };
 
 const EMAIL: &str = "ada@example.org";
@@ -33,7 +33,7 @@ fn warnings<'a>(run: &'a Run, path: NamedNodeRef<'_>) -> Vec<&'a str> {
             );
             assert_eq!(
                 run.iri_of(q.subject, sh::SOURCE_CONSTRAINT_COMPONENT),
-                Some(UNDECLARED_PERSONAL_DATA)
+                Some(UNDECLARED_PERSONAL_DATA.as_str())
             );
             assert!(run.object(q.subject, sh::VALUE).is_none());
             run.text_of(q.subject, sh::RESULT_MESSAGE).unwrap()

@@ -17,16 +17,16 @@ mod xml;
 use {
     crate::{
         dialect::CsvOptions,
-        emit::{CellValue, Header, Node, SourceEmitter, ViewEmitter},
+        emit::{CellValue, Header, SourceEmitter, ViewEmitter},
         formula::{Formula, R1C1},
         iri::{ColumnNumber, ContentDigest, FileIris, RowNumber},
         s3::{S3Store, S3Url},
         source::{Input, Origin, Source, SourceKind},
         temporal::XsdLexical as _,
+        term::Node,
     },
     anyhow::Context as _,
     async_fs_io::{AsyncFile, BlockingFs},
-    oxrdf::NamedNode,
     std::{
         collections::{BTreeMap, BTreeSet},
         sync::Arc,
@@ -135,7 +135,7 @@ pub async fn read(
                 .iter()
                 .map(|p| {
                     let iris = emitter.iris().part(p.number());
-                    let node = Arc::new(iris.file());
+                    let node = iris.file();
                     PartInput::new(p.source().clone(), Some(node), &iris)
                 })
                 .collect::<Vec<_>>();
@@ -283,8 +283,8 @@ pub(crate) struct PartInput {
     /// The part's node in a partitioned dataset; none for a single file.
     node:    Option<Node>,
     /// The file's own node and its dialect's.
-    file:    NamedNode,
-    dialect: NamedNode,
+    file:    Node,
+    dialect: Node,
 }
 
 impl PartInput {
@@ -297,9 +297,9 @@ impl PartInput {
         }
     }
 
-    fn file(&self) -> &NamedNode { &self.file }
+    fn file(&self) -> &Node { &self.file }
 
-    fn dialect(&self) -> &NamedNode { &self.dialect }
+    fn dialect(&self) -> &Node { &self.dialect }
 
     fn source(&self) -> &Source { &self.source }
 

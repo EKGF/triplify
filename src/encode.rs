@@ -6,12 +6,13 @@
 //! output only has to sort them.
 
 use {
-    crate::emit::{ObjectRef, TripleRef},
-    oxrdf::{LiteralRef, NamedNodeRef},
+    crate::{
+        emit::{ObjectRef, TripleRef},
+        term::{Datatype, LiteralRef, NodeRef},
+    },
     rdf_line_codec::{
         GraphView,
         IriView,
-        LanguageView,
         LineEncoder,
         LiteralView,
         ObjectView,
@@ -71,7 +72,7 @@ impl EncodedLines {
     #[inline]
     pub(crate) fn push(
         &mut self,
-        graph: NamedNodeRef<'_>,
+        graph: NodeRef<'_>,
         triple: TripleRef<'_>,
     ) -> Result<(), EncodeError> {
         let graph = match self.encoding {
@@ -112,9 +113,8 @@ pub enum Encoding {
     NTriples,
 }
 
-// IRIs and language tags are written as emitted: triplify mints or parses
-// each one before it reaches a batch, and N-Quads has never checked again.
-impl<'a> GroundTerm<'a> for NamedNodeRef<'a> {
+// An IRI is written as it is: a `NodeRef` is only made of a valid one.
+impl<'a> GroundTerm<'a> for NodeRef<'a> {
     type View = IriView<'a>;
 
     #[inline]
@@ -128,14 +128,9 @@ impl<'a> GroundTerm<'a> for LiteralRef<'a> {
 
     #[inline]
     fn view(self) -> Result<LiteralView<'a>, EncodeError> {
-        Ok(match self.language() {
-            Some(tag) => {
-                LiteralView::language_tagged(
-                    self.value(),
-                    LanguageView::new_unchecked(tag),
-                )
-            },
-            None => LiteralView::typed(self.value(), self.datatype().view()?)?,
+        Ok(match self.datatype() {
+            Datatype::String => LiteralView::string(self.lexical()),
+            other => LiteralView::typed(self.lexical(), other.iri().view()?)?,
         })
     }
 }
@@ -170,14 +165,11 @@ mod tests {
     use {
         super::*,
         crate::{
-            emit::{Node, Object},
-            vocab::{raw, xsd},
+            emit::Object,
+            term::{Literal, Node},
+            vocab::raw,
         },
-        oxrdf::{Literal, NamedNode, QuadRef},
-        std::sync::Arc,
     };
-
-    fn node(s: &str) -> Node { Arc::new(NamedNode::new_unchecked(s)) }
 
     /// Every literal shape and every escaped character encodes exactly as
     /// oxrdf's `Display`.
@@ -186,14 +178,14 @@ mod tests {
         let tricky = "plain é ü 中文 \u{8}\t\n\u{C}\r\"\\ \
                       \0\u{1}\u{1F}\u{7F}\u{FFFE}\u{FFFF}\u{FFFD} end";
         let literals = [
-            Literal::new_simple_literal("00123"),
-            Literal::new_simple_literal(tricky),
-            Literal::new_simple_literal(""),
-            Literal::new_language_tagged_literal_unchecked(tricky, "fr"),
-            Literal::new_typed_literal("12.50", xsd::DECIMAL),
+            Literal::string("00123"),
+            Literal::string(tricky),
+            Literal::string(""),
+            Literal::typed("12.50", Datatype::Decimal),
             Literal::from(1.5_f64),
             Literal::from(true),
         ];
+        let node = |s| Node::parse(s).unwrap();
         let graph = node("urn:uuid:00000000-0000-8000-8000-000000000000");
         let s = node("urn:uuid:11111111-1111-8111-8111-111111111111");
         let objects = literals
@@ -202,60 +194,25 @@ mod tests {
             .chain([Object::Static(raw::VALUE), Object::Node(node("urn:x:y"))]);
         for object in objects {
             let t = TripleRef {
-                subject:   s.as_ref().as_ref(),
+                subject:   s.as_ref(),
                 predicate: raw::LITERAL_VALUE,
                 object:    object.as_ref(),
             };
-            for (encoding, g) in
-                [(Encoding::NQuads, Some(&graph)), (Encoding::NTriples, None)]
-            {
+            let oxrdf = oxrdf::TripleRef::from(t);
+            for (encoding, g) in [
+                (Encoding::NQuads, graph.as_ref().into()),
+                (
+                    Encoding::NTriples,
+                    oxrdf::GraphNameRef::DefaultGraph,
+                ),
+            ] {
                 let mut ours = EncodedLines::new(encoding);
-                ours.push(graph.as_ref().as_ref(), t).unwrap();
-                let theirs = format!(
-                    "{} .\n",
-                    QuadRef::new(
-                        t.subject,
-                        t.predicate,
-                        match t.object {
-                            ObjectRef::Iri(n) => oxrdf::TermRef::from(n),
-                            ObjectRef::Literal(l) => oxrdf::TermRef::from(l),
-                        },
-                        g.map_or(oxrdf::GraphNameRef::DefaultGraph, |g| {
-                            g.as_ref().as_ref().into()
-                        }),
-                    )
-                );
+                ours.push(graph.as_ref(), t).unwrap();
                 assert_eq!(
                     String::from_utf8(ours.into_bytes()).unwrap(),
-                    theirs
+                    format!("{} .\n", oxrdf.in_graph(g))
                 );
             }
         }
-    }
-
-    /// A triple that cannot be expressed is reported and leaves no part of
-    /// a line behind.
-    #[test]
-    fn an_invalid_literal_is_an_error() {
-        let (s, g) = (node("urn:x:s"), node("urn:x:g"));
-        let mut lines = EncodedLines::new(Encoding::NQuads);
-        let mut push = |object: Literal| {
-            let object = Object::from(object);
-            lines.push(g.as_ref().as_ref(), TripleRef {
-                subject:   s.as_ref().as_ref(),
-                predicate: raw::LITERAL_VALUE,
-                object:    object.as_ref(),
-            })
-        };
-        push(Literal::from(true)).unwrap();
-        let untagged =
-            Literal::new_typed_literal("chat", oxrdf::vocab::rdf::LANG_STRING);
-        assert!(matches!(
-            push(untagged),
-            Err(EncodeError::Literal(_))
-        ));
-        let bytes = lines.into_bytes();
-        assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 1);
-        assert!(bytes.ends_with(b" .\n"));
     }
 }

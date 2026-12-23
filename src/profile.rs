@@ -44,10 +44,13 @@ mod tests;
 mod worker;
 
 use {
-    crate::{emit::CellValue, temporal::XsdLexical, vocab::xsd},
+    crate::{
+        emit::CellValue,
+        temporal::XsdLexical,
+        term::{Datatype, Literal, LiteralRef},
+    },
     distinct::DistinctValues,
     jiff::civil::{Date, DateTime},
-    oxrdf::{Literal, LiteralRef, NamedNodeRef},
     personal::PersonalTally,
     reading::{Candidate, Reading},
     samples::{NumericKind, Sample, Samples},
@@ -102,7 +105,7 @@ pub struct ColumnProfile {
     pub null_count:  u64,
     pub unique:      Option<u64>,
     pub top:         Option<(Literal, u64)>,
-    pub datatype:    Option<(NamedNodeRef<'static>, u64)>,
+    pub datatype:    Option<(Datatype, u64)>,
     pub extremes:    Option<(Literal, Literal)>,
     pub mean:        Option<f64>,
     pub std:         Option<f64>,
@@ -212,22 +215,19 @@ impl ColumnProfiler {
                 Candidate::Boolean => self.boolean.literals(Literal::from),
                 Candidate::Integer => {
                     self.integer.literals(|i| {
-                        Literal::new_typed_literal(i.to_string(), xsd::INTEGER)
+                        Literal::typed(i.to_string(), Datatype::Integer)
                     })
                 },
                 Candidate::Decimal => self.decimal.literals(),
                 Candidate::Double => self.double.literals(Literal::from),
                 Candidate::Date => {
                     self.date.literals(|d| {
-                        Literal::new_typed_literal(d.xsd_lexical(), xsd::DATE)
+                        Literal::typed(d.xsd_lexical(), Datatype::Date)
                     })
                 },
                 Candidate::DateTime => {
                     self.date_time.literals(|dt| {
-                        Literal::new_typed_literal(
-                            dt.xsd_lexical(),
-                            xsd::DATE_TIME,
-                        )
+                        Literal::typed(dt.xsd_lexical(), Datatype::DateTime)
                     })
                 },
             }
