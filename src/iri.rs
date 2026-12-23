@@ -224,15 +224,30 @@ pub struct RowNumber(pub u64);
 /// Mints the IRIs of one source and everything inside it.
 #[derive(Debug, Clone)]
 pub struct SourceIris {
-    name: ResourceName,
+    name:  ResourceName,
+    /// The user's IRI for the source (`--distribution`), which replaces the
+    /// one minted from its checksum. Everything else is still named after
+    /// the checksum.
+    named: Option<NamedNode>,
 }
 
 impl SourceIris {
     pub fn new(digest: ContentDigest) -> Self {
-        Self { name: ResourceName(format!("source/{digest}")) }
+        Self {
+            name:  ResourceName(format!("source/{digest}")),
+            named: None,
+        }
     }
 
-    pub fn source(&self) -> NamedNode { self.name.iri() }
+    /// Name the source itself `iri`.
+    pub fn named(mut self, iri: Option<NamedNode>) -> Self {
+        self.named = iri;
+        self
+    }
+
+    pub fn source(&self) -> NamedNode {
+        self.named.clone().unwrap_or_else(|| self.name.iri())
+    }
 
     /// Named graph holding everything triplified from this source.
     pub fn graph(&self) -> NamedNode { self.name.child("graph").iri() }
@@ -282,6 +297,8 @@ pub trait FileIris {
 
 impl FileIris for SourceIris {
     fn file_name(&self) -> &ResourceName { &self.name }
+
+    fn file(&self) -> NamedNode { self.source() }
 }
 
 /// Mints the IRIs of a recorded local path (`--record-paths`), from the
@@ -496,6 +513,10 @@ impl RunIri {
 
     /// The `sh:ValidationReport` on personal data in the run's output.
     pub fn report(&self) -> NamedNode { urn(uuid_v8_sha256(self.id, "report")) }
+
+    /// The dataset of all inputs of a run with more than one, which the
+    /// quality metadata is about.
+    pub fn inputs(&self) -> NamedNode { urn(uuid_v8_sha256(self.id, "input")) }
 
     /// Result `n` of the report, from 1.
     pub fn result(&self, n: usize) -> NamedNode {

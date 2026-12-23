@@ -8,6 +8,7 @@ use {
     crate::{
         checksum::TrailerIris,
         dialect::CsvOptions,
+        distribution::{DistributionIndex, Distributions},
         emit::{GraphEmitter, Header, SourceEmitter},
         git::GitMetadataKeys,
         iri::{ActivityIri, ContentDigest, RunIri, SourceIris},
@@ -27,7 +28,7 @@ use {
         source::{Input, Source},
         temporal::XsdLexical,
         text::TextSender,
-        vocab::{dcat, dpv, prov, rdf, xsd},
+        vocab::{dcat, dpv, dqv, prov, rdf, xsd},
         walk::{Candidate, Walker},
         writer::{Cancelled, Output},
     },
@@ -61,22 +62,23 @@ pub struct Summary {
 
 #[derive(Debug, Clone)]
 pub struct Triplify {
-    roots:       Vec<Location>,
-    output:      Output,
-    store:       Arc<S3Store>,
-    concurrency: usize,
-    profile:     Profiling,
+    roots:         Vec<Location>,
+    output:        Output,
+    store:         Arc<S3Store>,
+    concurrency:   usize,
+    profile:       Profiling,
     /// The budget [`Self::profile`] resolves to when the run starts.
-    budget:      Option<ProfileBudget>,
-    personal:    PersonalDataCheck,
-    header:      Header,
-    nulls:       NullMarkers,
-    csv:         CsvOptions,
-    mapping:     Option<Mapping>,
-    known:       Arc<DigestManifest>,
-    manifest:    Option<Location>,
-    activity:    Option<ActivityIri>,
-    paths:       PathPolicy,
+    budget:        Option<ProfileBudget>,
+    personal:      PersonalDataCheck,
+    header:        Header,
+    nulls:         NullMarkers,
+    csv:           CsvOptions,
+    mapping:       Option<Mapping>,
+    known:         Arc<DigestManifest>,
+    manifest:      Option<Location>,
+    activity:      Option<ActivityIri>,
+    paths:         PathPolicy,
+    distributions: Arc<Distributions>,
 }
 
 /// The graphs triplified from one source. A run keeps one for every source
@@ -86,6 +88,8 @@ struct Produced {
     digest: ContentDigest,
     /// Whether a mapping produced triples for this source.
     mapped: bool,
+    /// The `--distribution` that names the source, if one does.
+    named:  Option<DistributionIndex>,
 }
 
 impl Produced {
@@ -96,8 +100,9 @@ impl Produced {
         activity: &NamedNode,
         output: &NamedNode,
         personal: PersonalDataCheck,
+        distributions: &Distributions,
     ) {
-        let iris = SourceIris::new(self.digest);
+        let iris = self.iris(distributions);
         let (source, graph) = (iris.source(), iris.graph());
         out.quad(
             graph.clone(),
@@ -118,6 +123,11 @@ impl Produced {
             Self::declare_personal(out, mapped, personal);
         }
         Self::declare_personal(out, graph, personal);
+    }
+
+    fn iris(self, distributions: &Distributions) -> SourceIris {
+        SourceIris::new(self.digest)
+            .named(self.named.map(|n| distributions.iri(n).clone()))
     }
 
     /// State that the dataset contains personal data, if it is known to.
@@ -269,6 +279,7 @@ impl Triplify {
             manifest: None,
             activity: None,
             paths: PathPolicy::default(),
+            distributions: Arc::default(),
         }
     }
 
@@ -331,6 +342,12 @@ impl Triplify {
     /// (`--git-metadata`).
     pub fn with_git_metadata(mut self, keys: GitMetadataKeys) -> Self {
         self.store = Arc::new(S3Store::default().with_git_metadata(keys));
+        self
+    }
+
+    /// The user's own IRIs for inputs (`--distribution`).
+    pub fn with_distributions(mut self, distributions: Distributions) -> Self {
+        self.distributions = Arc::new(distributions);
         self
     }
 
@@ -502,6 +519,7 @@ impl Triplify {
             unlisted.load(Ordering::Relaxed) + broken.load(Ordering::Relaxed);
         // The last sender: the writer ends after this.
         let Pipelines { writer, .. } = pipelines;
+        self.distributions.ensure_all_used()?;
         self.describe_run(run, started, &captured.produced, writer)
             .await?;
         // Publish (an S3 output) only if every source succeeded.
@@ -586,7 +604,12 @@ impl Triplify {
             );
             return Ok(Outcome::Duplicate);
         }
-        let iris = SourceIris::new(source.digest());
+        let named = self
+            .distributions
+            .find(&source.display(), source.local_path())
+            .await;
+        let iris = SourceIris::new(source.digest())
+            .named(named.map(|n| self.distributions.iri(n).clone()));
         let mut out = GraphEmitter::text(iris.graph(), writer);
         source.describe(&iris, &self.paths, &mut out);
         let mut emitter = SourceEmitter::new(iris.clone(), out)
@@ -613,7 +636,48 @@ impl Triplify {
         Ok(Outcome::Done(Produced {
             digest: source.digest(),
             mapped: out.used_mapped_graph().is_some(),
+            named,
         }))
+    }
+
+    /// Link the data that the quality report is about to the run's graph,
+    /// its quality metadata: the input if there is one, or else a dataset
+    /// of all inputs.
+    async fn link_quality(
+        &self,
+        run: &RunIri,
+        produced: &[Produced],
+        out: &mut GraphEmitter,
+    ) -> anyhow::Result<()> {
+        let graph = run.graph().clone();
+        let data = match produced {
+            [] => return Ok(()),
+            [one] => one.iris(&self.distributions).source(),
+            many => {
+                let inputs = run.inputs();
+                out.quad(
+                    inputs.clone(),
+                    rdf::TYPE,
+                    dcat::DATASET.into_owned(),
+                );
+                for p in many {
+                    out.quad(
+                        inputs.clone(),
+                        dcat::DISTRIBUTION_P,
+                        p.iris(&self.distributions).source(),
+                    );
+                    out.flush_if_full().await?;
+                }
+                inputs
+            },
+        };
+        out.quad(
+            graph.clone(),
+            rdf::TYPE,
+            dqv::QUALITY_METADATA.into_owned(),
+        );
+        out.quad(data, dqv::HAS_QUALITY_METADATA, graph);
+        Ok(())
     }
 
     /// PROV/DCAT for the run itself, in its own named graph.
@@ -698,9 +762,16 @@ impl Triplify {
             out.quad(output.clone(), dcat::ACCESS_URL, url);
         }
         for produced in produced {
-            produced.describe(&mut out, &a, &output, self.personal);
+            produced.describe(
+                &mut out,
+                &a,
+                &output,
+                self.personal,
+                &self.distributions,
+            );
             out.flush_if_full().await?;
         }
+        self.link_quality(run, produced, &mut out).await?;
         out.flush().await?;
         Ok(())
     }
@@ -713,6 +784,6 @@ mod tests {
     /// A run keeps this for every source until it ends.
     #[test]
     fn a_finished_source_takes_little_memory() {
-        assert_eq!(size_of::<Produced>(), 33);
+        assert_eq!(size_of::<Produced>(), 38);
     }
 }

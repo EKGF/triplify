@@ -6,6 +6,7 @@ use {
         canonical::SortMemory,
         checksum::ChecksumMode,
         dialect::{CsvOptions, Delimiter, TextEncoding},
+        distribution::{DistributionName, Distributions},
         emit::Header,
         git::{GitMetadataKeys, GitMetadataRule},
         gsp::{BearerToken, GspDelivery, GspGraph, GspTarget},
@@ -150,6 +151,13 @@ struct Cli {
     /// of minting one. Its start and end times are left to the caller.
     #[arg(long, value_name = "IRI")]
     activity: Option<ActivityIri>,
+
+    /// Give an input file an IRI of your own instead of the one from its
+    /// checksum, as <PATH>=<IRI>: the path of a file among the inputs, or an
+    /// s3:// URL as triplify lists it. Repeat for more inputs. The path is
+    /// not in the output; --record-paths still decides that.
+    #[arg(long = "distribution", value_name = "PATH=IRI")]
+    distributions: Vec<DistributionName>,
 
     /// Skip every source whose content SHA-256 is listed in this manifest
     /// (local file or s3://bucket/key): one lowercase hex SHA-256 per line;
@@ -330,7 +338,7 @@ impl Interrupted {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     if cli.canonical {
         cli.canonical_memory.unwrap_or_default().limit_allocator();
@@ -363,6 +371,8 @@ async fn main() -> anyhow::Result<()> {
         },
         None => DigestManifest::default(),
     };
+    let distributions =
+        Distributions::resolve(std::mem::take(&mut cli.distributions)).await?;
     let profiling = cli.profiling();
     let personal_data = cli.personal_data()?;
     let outcome = Triplify::new(cli.paths, output)
@@ -372,6 +382,7 @@ async fn main() -> anyhow::Result<()> {
         .with_personal_data(personal_data)
         .with_mapping(mapping)
         .with_activity(cli.activity)
+        .with_distributions(distributions)
         .with_path_policy(PathPolicy::new(
             cli.record_paths,
             Disclosures::default(),
