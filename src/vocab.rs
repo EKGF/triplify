@@ -114,6 +114,14 @@ pub mod dcat {
     }
 }
 
+/// The [Data Quality Vocabulary](https://www.w3.org/TR/vocab-dqv/).
+pub mod dqv {
+    terms! { "http://www.w3.org/ns/dqv#";
+        QUALITY_METADATA = "QualityMetadata",
+        HAS_QUALITY_METADATA = "hasQualityMetadata",
+    }
+}
+
 pub mod dcterms {
     terms! { "http://purl.org/dc/terms/";
         MODIFIED = "modified", TITLE = "title", IDENTIFIER = "identifier",

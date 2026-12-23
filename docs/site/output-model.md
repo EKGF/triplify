@@ -192,6 +192,15 @@ Each source is a `dcat:Distribution` with:
 
 A local file's path is not recorded, unless `--record-paths` asks for it.
 
+Its IRI is minted from its checksum (see [Identifiers](#identifiers)). To
+give it one of your own, pass `--distribution <PATH>=<IRI>`, with the path of
+an input file, or an `s3://` URL as triplify lists it; repeat it for more
+inputs. The IRI then names the `dcat:Distribution` everywhere, also in
+`prov:used` and `prov:wasDerivedFrom`; the source graph, views and columns
+keep their checksum IRIs. The path only finds the file and is not in the
+output. A `--distribution` that names no input that was triplified, or two
+for one file, fails the run. inference-engine has the same option.
+
 ## Local paths
 
 Output gets shared, and a path such as
@@ -585,6 +594,23 @@ That IRI then takes the place of the minted activity everywhere above, so every
 `prov:wasGeneratedBy` in the output points to it. The only difference is that
 triplify does not state `prov:startedAtTime` and `prov:endedAtTime`: an
 activity has one start and one end, and those are the job's to state.
+
+### Quality metadata
+
+The run graph is also the data's quality metadata: it holds the
+[report](#personal-data-in-the-metadata) and is a `dqv:QualityMetadata` of
+the [Data Quality Vocabulary](https://www.w3.org/TR/vocab-dqv/). The data
+links to it with `dqv:hasQualityMetadata`: the input distribution when the run
+had one input, otherwise a `dcat:Dataset` of all inputs, minted for the run,
+whose `dcat:distribution` is each input. inference-engine links its report the
+same way.
+
+```turtle
+GRAPH <run-graph> {
+  <run-graph> a dqv:QualityMetadata .
+  <https://data.example/distribution/orders> dqv:hasQualityMetadata <run-graph> .
+}
+```
 
 ## Column profiles
 

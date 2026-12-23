@@ -222,6 +222,16 @@ impl Input {
         }
     }
 
+    /// The local file, if it is one.
+    pub fn local_path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::File(Source {
+                origin: Origin::Local { path, .. }, ..
+            }) => Some(path),
+            _ => None,
+        }
+    }
+
     /// For logs.
     pub fn display(&self) -> String {
         match self {

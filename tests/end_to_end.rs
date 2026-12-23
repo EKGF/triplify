@@ -88,7 +88,8 @@ async fn csv_and_xlsx_to_gzipped_nquads() {
 
     assert_eq!(count(&ds, rdf::TYPE, raw::CSV_FILE), 1);
     assert_eq!(count(&ds, rdf::TYPE, raw::XLSX_FILE), 1);
-    assert_eq!(count(&ds, rdf::TYPE, dcat::DATASET), 2);
+    // Two source graphs, and the dataset of both inputs.
+    assert_eq!(count(&ds, rdf::TYPE, dcat::DATASET), 3);
     assert_eq!(count(&ds, rdf::TYPE, raw::VIEW), 4);
     // CSV: 3 header columns + 1 ragged; Orders: 3; Calc: 3.
     assert_eq!(count(&ds, rdf::TYPE, raw::COLUMN), 10);
@@ -187,9 +188,25 @@ async fn canonical_ntriples_is_sorted_and_deterministic() {
             .and_then(|l| l.split_whitespace().nth(2))
             .unwrap()
             .to_owned();
+        // The dataset of all inputs, which the quality metadata is about.
+        let inputs = text
+            .lines()
+            .find(|l| {
+                l.contains("<http://www.w3.org/ns/dqv#hasQualityMetadata>")
+            })
+            .and_then(|l| l.split_whitespace().next())
+            .unwrap()
+            .to_owned();
+        // The run's graph, the quality metadata.
+        let graph = text
+            .lines()
+            .find(|l| l.contains("<http://www.w3.org/ns/dqv#QualityMetadata>"))
+            .and_then(|l| l.split_whitespace().next())
+            .unwrap()
+            .to_owned();
         text.lines()
             .filter(|l| {
-                ![&run, &output, &checksum]
+                ![&run, &output, &checksum, &inputs, &graph]
                     .iter()
                     .any(|id| l.contains(id.as_str()))
             })
@@ -446,7 +463,8 @@ async fn output_is_a_distribution_of_every_dataset() {
                 q.object == output.as_ref().into()
         })
         .count();
-    assert_eq!(linked, count(&ds, rdf::TYPE, dcat::DATASET));
+    // Every source graph; not the dataset of all inputs.
+    assert_eq!(linked, count(&ds, rdf::TYPE, dcat::DATASET) - 1);
 }
 
 /// Every quad that does not mention the run or its output, whose IRIs and

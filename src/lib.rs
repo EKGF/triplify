@@ -8,6 +8,8 @@ pub mod canonical;
 pub mod checksum;
 pub mod compression;
 pub mod dialect;
+#[cfg(feature = "standalone")]
+pub mod distribution;
 pub mod emit;
 #[cfg(feature = "standalone")]
 pub mod encode;
