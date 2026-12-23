@@ -20,11 +20,8 @@ use {
     oxrdfio::{RdfFormat, RdfParser},
     parquet::arrow::ArrowWriter,
     std::sync::Arc,
-    triplify::{
-        Triplify,
-        vocab::{raw, rdf, rdfs, xsd},
-        writer::Output,
-    },
+    support::vocab::{raw, rdf, rdfs, xsd},
+    triplify::{Triplify, writer::Output},
 };
 
 async fn write_fixture(path: &std::path::Path) {

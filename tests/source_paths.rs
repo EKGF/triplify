@@ -6,8 +6,10 @@ mod support;
 
 use {
     std::path::PathBuf,
-    support::cli::{FORMATS, Run, private_texts},
-    triplify::vocab::{dcat, dcterms, prov, raw, spdx},
+    support::{
+        cli::{FORMATS, Run, private_texts},
+        vocab::{dcat, dcterms, prov, raw, spdx},
+    },
 };
 
 /// A CSV file in a directory whose name has a space and non-ASCII text.
@@ -51,8 +53,10 @@ mod recorded {
         super::{input, support},
         sha2::{Digest as _, Sha256},
         std::path::Path,
-        support::cli::{FORMATS, Run, private_texts},
-        triplify::vocab::{dcat, prov, raw, rdf, spdx},
+        support::{
+            cli::{FORMATS, Run, private_texts},
+            vocab::{dcat, prov, raw, rdf, spdx},
+        },
     };
 
     fn sha256_hex(bytes: &[u8]) -> String { hex::encode(Sha256::digest(bytes)) }

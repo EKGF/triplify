@@ -7,12 +7,8 @@ mod support;
 use {
     oxrdf::{Dataset, Literal, NamedNodeRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
-    triplify::{
-        Triplify,
-        checksum::ChecksumMode,
-        vocab::{raw, rdf, rdfs},
-        writer::Output,
-    },
+    support::vocab::{raw, rdf, rdfs},
+    triplify::{Triplify, checksum::ChecksumMode, writer::Output},
 };
 
 /// Capture one file; `None` when the source failed.
@@ -232,7 +228,7 @@ async fn gzip_compressed_json_lines_are_read_as_stored() {
     let ds = capture("orders.jsonl.gz", &gz.finish().unwrap())
         .await
         .expect("captured");
-    let values = objects(&ds, triplify::vocab::raw::LITERAL_VALUE);
+    let values = objects(&ds, support::vocab::raw::LITERAL_VALUE);
     for v in ["1^^integer", "2^^integer", "Acme^^string"] {
         assert!(
             values.contains(&v.to_owned()),
@@ -240,7 +236,7 @@ async fn gzip_compressed_json_lines_are_read_as_stored() {
         );
     }
     assert!(
-        objects(&ds, triplify::vocab::dcat::COMPRESS_FORMAT)
+        objects(&ds, support::vocab::dcat::COMPRESS_FORMAT)
             .iter()
             .any(|f| f.contains("application/gzip")),
         "recorded as gzip-compressed"

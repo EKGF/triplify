@@ -10,14 +10,14 @@
 
 use {
     crate::{
-        emit::{Node, Object, QuadBatch, Triple},
+        emit::{Object, QuadBatch, Triple},
         encode::EncodedLines,
         structural::TrigBlocks,
+        term::{Datatype, Literal, Node, NodeRef},
         text::UnwritableQuad,
-        vocab::{raw, rdf, spdx, xsd},
+        vocab::{raw, rdf, spdx},
         writer::Syntax,
     },
-    oxrdf::{Literal, NamedNode, NamedNodeRef},
     sha2::{Digest as _, Sha256},
     std::{
         io::Write,
@@ -48,17 +48,13 @@ impl ChecksumMode {
 /// and the run's provenance graph that holds them.
 #[derive(Debug, Clone)]
 pub struct TrailerIris {
-    output:   NamedNode,
-    checksum: NamedNode,
-    graph:    NamedNode,
+    output:   Node,
+    checksum: Node,
+    graph:    Node,
 }
 
 impl TrailerIris {
-    pub fn new(
-        output: NamedNode,
-        checksum: NamedNode,
-        graph: NamedNode,
-    ) -> Self {
+    pub fn new(output: Node, checksum: Node, graph: Node) -> Self {
         Self { output, checksum, graph }
     }
 }
@@ -104,17 +100,17 @@ impl Trailer {
 
     /// The trailer's quads, in the run's provenance graph.
     fn batch(&self) -> QuadBatch {
-        let output: Node = Arc::new(self.iris.output.clone());
-        let ck: Node = Arc::new(self.iris.checksum.clone());
-        let triple = |s: &Node, p: NamedNodeRef<'static>, o: Object| {
+        let output: Node = self.iris.output.clone();
+        let ck: Node = self.iris.checksum.clone();
+        let triple = |s: &Node, p: NodeRef<'static>, o: Object| {
             Triple {
-                subject:   Arc::clone(s),
+                subject:   s.clone(),
                 predicate: p.into(),
                 object:    o,
             }
         };
         QuadBatch {
-            graph:   Arc::new(self.iris.graph.clone()),
+            graph:   self.iris.graph.clone(),
             triples: vec![
                 triple(&output, spdx::CHECKSUM, (&ck).into()),
                 triple(&ck, rdf::TYPE, spdx::CHECKSUM_CLASS.into()),
@@ -122,18 +118,15 @@ impl Trailer {
                 triple(
                     &ck,
                     spdx::CHECKSUM_VALUE,
-                    Literal::new_typed_literal(
-                        &self.covered.hex,
-                        xsd::HEX_BINARY,
-                    )
-                    .into(),
+                    Literal::typed(&self.covered.hex, Datatype::HexBinary)
+                        .into(),
                 ),
                 triple(
                     &ck,
                     raw::CHECKSUM_BYTE_COUNT,
-                    Literal::new_typed_literal(
+                    Literal::typed(
                         self.covered.bytes.to_string(),
-                        xsd::NON_NEGATIVE_INTEGER,
+                        Datatype::NonNegativeInteger,
                     )
                     .into(),
                 ),
@@ -143,7 +136,7 @@ impl Trailer {
 
     fn text(&self, syntax: Syntax) -> Result<(Vec<u8>, u64), UnwritableQuad> {
         let batch = self.batch();
-        let graph = batch.graph.as_ref().as_ref();
+        let graph = batch.graph.as_ref();
         let triples = batch.triples.iter().map(Triple::as_ref);
         let text = match syntax.encoding() {
             Some(encoding) => {
@@ -298,9 +291,9 @@ mod tests {
 
     fn iris() -> TrailerIris {
         TrailerIris::new(
-            NamedNode::new_unchecked("urn:out"),
-            NamedNode::new_unchecked("urn:ck"),
-            NamedNode::new_unchecked("urn:g"),
+            Node::parse("urn:out").unwrap(),
+            Node::parse("urn:ck").unwrap(),
+            Node::parse("urn:g").unwrap(),
         )
     }
 

@@ -6,11 +6,11 @@ use {
     oxrdf::Dataset,
     oxrdfio::{RdfFormat, RdfParser},
     std::{collections::BTreeSet, path::Path},
+    support::vocab::raw,
     triplify::{
         Triplify,
         checksum::ChecksumMode,
         null::NullMarkers,
-        vocab::raw,
         writer::Output,
     },
 };

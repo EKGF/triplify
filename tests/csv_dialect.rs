@@ -7,11 +7,11 @@ use {
     oxrdf::{Dataset, Literal, NamedNodeRef},
     oxrdfio::{RdfFormat, RdfParser},
     std::path::Path,
+    support::vocab::{csvw, raw, rdfs},
     triplify::{
         Triplify,
         checksum::ChecksumMode,
         dialect::{CsvOptions, TextEncoding},
-        vocab::{csvw, raw, rdfs},
         writer::Output,
     },
 };

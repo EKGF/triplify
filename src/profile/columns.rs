@@ -9,8 +9,9 @@ use {
         personal::{ColumnName, Suspect, Suspects},
     },
     crate::{
-        emit::{CellValue, Node},
+        emit::CellValue,
         iri::{ColumnNumber, ViewNumber},
+        term::Node,
     },
     std::{collections::BTreeMap, sync::Arc},
 };

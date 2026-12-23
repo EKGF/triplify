@@ -1,22 +1,36 @@
 //! Capture metadata from caller-selected delimited sources.
 
 use {
-    oxrdf::{Dataset, NamedNode, TermRef},
+    rdf_structural_model::{GraphName, Quad, Term},
     triplify::{
         metadata::{DelimitedFormat, DelimitedSource},
+        term::{Node, NodeRef},
         vocab::{dcat, raw, rdf, rdfs, spdx},
     },
 };
 
+/// Whether a quad states `object` with `predicate`.
+fn states(quad: &Quad, predicate: NodeRef<'_>, object: NodeRef<'_>) -> bool {
+    *quad.triple().predicate() == predicate &&
+        is(quad.triple().object(), object)
+}
+
+fn is(term: &Term, node: NodeRef<'_>) -> bool {
+    matches!(term, Term::Iri(iri) if *iri == node)
+}
+
+fn is_text(term: &Term, text: &str) -> bool {
+    matches!(term, Term::Literal(l) if l.lexical() == text)
+}
+
 #[tokio::test]
 async fn capture_preserves_columns_and_source_locations_without_values() {
     let bytes = b"\xEF\xBB\xBFid,\"quoted, header\",\n1,private value,3\n";
-    let mut dataset = Dataset::new();
     for name in ["one", "two"] {
         let location =
-            NamedNode::new(format!("https://example.org/{name}/data.csv"))
+            Node::parse(&format!("https://example.org/{name}/data.csv"))
                 .unwrap();
-        let graph = NamedNode::new(format!("urn:example:{name}")).unwrap();
+        let graph = Node::parse(&format!("urn:example:{name}")).unwrap();
         let (send, receive) = flume::bounded(2);
         DelimitedSource::new(
             DelimitedFormat::Csv,
@@ -31,51 +45,47 @@ async fn capture_preserves_columns_and_source_locations_without_values() {
             .into_iter()
             .flat_map(|batch| batch.into_quads(true))
             .collect();
-        assert!(quads.iter().all(|q| q.graph_name == graph.as_ref().into()));
-        let local: Dataset = quads.into_iter().collect();
-        assert!(local.iter().any(|q| {
-            q.predicate == dcat::DOWNLOAD_URL &&
-                q.object == location.as_ref().into()
-        }));
-        assert!(local.iter().any(|q| q.predicate == spdx::CHECKSUM_VALUE));
-        assert_eq!(
-            local
-                .iter()
-                .filter(|q| {
-                    q.predicate == rdf::TYPE && q.object == raw::COLUMN.into()
-                })
-                .count(),
-            3
-        );
-        assert!(local.iter().any(|q| {
-            q.predicate == rdfs::LABEL
-                && matches!(q.object, TermRef::Literal(v) if v.value() == "quoted, header")
-        }));
-        assert!(local.iter().all(|q| {
-            q.predicate != raw::LITERAL_VALUE
-                && q.object != raw::ROW.into()
-                && q.object != raw::VALUE.into()
-                && !matches!(q.object, TermRef::Literal(v) if v.value() == "private value")
-        }));
-        dataset.extend(local.iter());
-    }
-    assert_eq!(
-        dataset
+        assert!(quads.iter().all(
+            |q| matches!(q.graph(), GraphName::Iri(g) if *g == graph.as_ref())
+        ));
+        let downloads: Vec<_> = quads
             .iter()
-            .filter(|q| q.predicate == dcat::DOWNLOAD_URL)
-            .count(),
-        2
-    );
+            .filter(|q| *q.triple().predicate() == dcat::DOWNLOAD_URL)
+            .collect();
+        assert!(matches!(
+            downloads[..],
+            [q] if is(q.triple().object(), location.as_ref())
+        ));
+        assert!(
+            quads
+                .iter()
+                .any(|q| *q.triple().predicate() == spdx::CHECKSUM_VALUE)
+        );
+        let columns =
+            quads.iter().filter(|q| states(q, rdf::TYPE, raw::COLUMN));
+        assert_eq!(columns.count(), 3);
+        assert!(quads.iter().any(|q| {
+            *q.triple().predicate() == rdfs::LABEL &&
+                is_text(q.triple().object(), "quoted, header")
+        }));
+        assert!(quads.iter().all(|q| {
+            let object = q.triple().object();
+            *q.triple().predicate() != raw::LITERAL_VALUE &&
+                !is(object, raw::ROW) &&
+                !is(object, raw::VALUE) &&
+                !is_text(object, "private value")
+        }));
+    }
 }
 
 #[tokio::test]
 async fn a_truncated_source_emits_nothing() {
     let bytes = b"id\n1\n";
-    let graph = NamedNode::new("urn:example:graph").unwrap();
+    let graph = Node::parse("urn:example:graph").unwrap();
     let (send, receive) = flume::bounded(1);
     let err = DelimitedSource::new(
         DelimitedFormat::Csv,
-        NamedNode::new("https://example.org/data.csv").unwrap(),
+        Node::parse("https://example.org/data.csv").unwrap(),
         "data.csv".into(),
         bytes.len() as u64 + 1,
     )
@@ -89,11 +99,11 @@ async fn a_truncated_source_emits_nothing() {
 #[tokio::test]
 async fn an_oversize_header_emits_nothing() {
     let bytes = vec![b'x'; 2 * 1024 * 1024];
-    let graph = NamedNode::new("urn:example:graph").unwrap();
+    let graph = Node::parse("urn:example:graph").unwrap();
     let (send, receive) = flume::bounded(1);
     let err = DelimitedSource::new(
         DelimitedFormat::Tsv,
-        NamedNode::new("https://example.org/data.tsv").unwrap(),
+        Node::parse("https://example.org/data.tsv").unwrap(),
         "data.tsv".into(),
         bytes.len() as u64,
     )

@@ -3,7 +3,7 @@
 //! not in the output.
 
 use {
-    oxrdf::NamedNode,
+    crate::term::Node,
     std::{
         fmt,
         path::{Path, PathBuf},
@@ -16,13 +16,13 @@ use {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DistributionName {
     path: PathBuf,
-    iri:  NamedNode,
+    iri:  Node,
 }
 
 impl DistributionName {
     pub fn path(&self) -> &Path { &self.path }
 
-    pub fn iri(&self) -> &NamedNode { &self.iri }
+    pub fn iri(&self) -> &Node { &self.iri }
 }
 
 impl FromStr for DistributionName {
@@ -33,7 +33,7 @@ impl FromStr for DistributionName {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         for (at, _) in text.match_indices('=') {
             let (path, iri) = (&text[..at], &text[at + 1..]);
-            if let Ok(iri) = NamedNode::new(iri) {
+            if let Ok(iri) = Node::parse(iri) {
                 if path.is_empty() {
                     return Err(format!("{text:?} names no input before ="));
                 }
@@ -124,7 +124,7 @@ impl Distributions {
         Some(DistributionIndex(u16::try_from(at).ok()?))
     }
 
-    pub fn iri(&self, index: DistributionIndex) -> &NamedNode {
+    pub fn iri(&self, index: DistributionIndex) -> &Node {
         self.named[usize::from(index.0)].name.iri()
     }
 

@@ -1,8 +1,8 @@
 //! Validated names used in a mapping file.
 
 use {
-    crate::iri::ColumnNumber,
-    oxrdf::NamedNode,
+    crate::{iri::ColumnNumber, term::Node},
+    iri_rfc3987::Iri,
     serde::Deserialize,
     std::{collections::HashSet, fmt},
 };
@@ -114,20 +114,21 @@ impl fmt::Display for ColumnSelector {
 /// The IRI namespace of mapped predicates; ends with `/` or `#`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
-pub struct Namespace(Box<str>);
+pub struct Namespace(Iri<String>);
 
 impl TryFrom<String> for Namespace {
     type Error = String;
 
     fn try_from(s: String) -> Result<Self, Self::Error> {
-        NamedNode::new(s.as_str())
-            .map_err(|e| format!("namespace {s:?} is not an IRI: {e}"))?;
-        if !(s.ends_with('/') || s.ends_with('#')) {
+        let iri = Iri::parse_owned(s)
+            .map_err(|(e, s)| format!("namespace {s:?} is not an IRI: {e}"))?;
+        if !iri.as_str().ends_with(['/', '#']) {
             return Err(format!(
-                "namespace {s:?} must end with '/' or '#'"
+                "namespace {:?} must end with '/' or '#'",
+                iri.as_str()
             ));
         }
-        Ok(Self(s.into_boxed_str()))
+        Ok(Self(iri))
     }
 }
 
@@ -140,8 +141,11 @@ impl std::str::FromStr for Namespace {
 }
 
 impl Namespace {
-    pub fn predicate(&self, local: &PredicateName) -> NamedNode {
-        NamedNode::new_unchecked(format!("{}{}", self.0, local.0))
+    pub fn predicate(&self, local: &PredicateName) -> Node {
+        self.0
+            .with_suffix(&local.0)
+            .expect("ASCII letters, digits, '_' and '-' fit after '/' or '#'")
+            .into()
     }
 }
 

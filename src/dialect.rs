@@ -142,22 +142,22 @@ impl CsvDialect {
     /// character and whether the first record is a header.
     pub fn describe(
         &self,
-        file: &oxrdf::NamedNode,
-        node: &oxrdf::NamedNode,
+        file: &crate::term::Node,
+        node: &crate::term::Node,
         header: bool,
         out: &mut crate::emit::GraphEmitter,
     ) {
-        use {
-            crate::vocab::{csvw, rdf},
-            oxrdf::Literal,
+        use crate::{
+            term::Literal,
+            vocab::{csvw, rdf},
         };
-        let text = |b: u8| Literal::new_simple_literal((b as char).to_string());
+        let text = |b: u8| Literal::string((b as char).to_string());
         out.quad(file.clone(), csvw::DIALECT, node.clone());
         out.quad(node.clone(), rdf::TYPE, csvw::DIALECT_CLASS);
         out.quad(
             node.clone(),
             csvw::ENCODING,
-            Literal::new_simple_literal(self.encoding.name()),
+            Literal::string(self.encoding.name()),
         );
         out.quad(
             node.clone(),

@@ -5,6 +5,15 @@
 
 pub mod cli;
 
+/// What `vocab` is made of here: oxrdf's terms, as oxrdf reads the output.
+pub mod term {
+    pub use oxrdf::NamedNodeRef as NodeRef;
+}
+
+/// Triplify's vocabulary.
+#[path = "../../src/vocab.rs"]
+pub mod vocab;
+
 use std::path::Path;
 
 /// More than any file these tests read.

@@ -802,7 +802,7 @@ mod tests {
     fn lexical(declared: &str, text: &str, utc: bool) -> Option<String> {
         match MyKind::of(declared).cell(SqlValue::Bare(text.into()), utc) {
             CellValue::Text(_) => None,
-            c => Some(c.literal().unwrap().value().to_owned()),
+            c => Some(c.literal().unwrap().lexical().to_owned()),
         }
     }
 

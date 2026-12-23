@@ -2,8 +2,8 @@
 //! without credentials, and told apart from a remote that is a local path.
 
 use {
+    crate::term::Node,
     gix::{bstr::ByteSlice as _, url::Scheme},
-    oxrdf::NamedNode,
     std::fmt,
 };
 
@@ -68,18 +68,18 @@ impl GitRemote {
 
     /// The remote as an IRI, when it is one (scp-style `git@host:path` is
     /// not).
-    pub fn iri(&self) -> Option<NamedNode> {
+    pub fn iri(&self) -> Option<Node> {
         if self.url().serialize_alternative_form {
             return None;
         }
         let text = self.to_string();
         url::Url::parse(&text).ok()?;
-        NamedNode::new(text).ok()
+        Node::parse(&text).ok()
     }
 
     /// A URL that downloads `path` exactly as `commit` holds it, for a
     /// repository on a known forge.
-    pub fn download_url(&self, commit: &str, path: &str) -> Option<NamedNode> {
+    pub fn download_url(&self, commit: &str, path: &str) -> Option<Node> {
         let Self::Network(url) = self else {
             return None
         };
@@ -122,12 +122,7 @@ impl Forge {
 
     /// `repo` is the repository's path segments: owner and name on most
     /// forges, a group path and name on GitLab.
-    fn raw_url(
-        self,
-        repo: &[&str],
-        commit: &str,
-        path: &str,
-    ) -> Option<NamedNode> {
+    fn raw_url(self, repo: &[&str], commit: &str, path: &str) -> Option<Node> {
         let (base, after): (&str, &[&str]) = match self {
             Self::GitHub => ("https://raw.githubusercontent.com/", &[]),
             Self::GitLab => ("https://gitlab.com/", &["-", "raw"]),
@@ -145,7 +140,7 @@ impl Forge {
             .extend(after)
             .push(commit)
             .extend(path.split('/'));
-        NamedNode::new(String::from(url)).ok()
+        Node::parse(url.as_str()).ok()
     }
 }
 
@@ -196,7 +191,7 @@ mod tests {
         let url = |r: &str| {
             remote(r)
                 .download_url(COMMIT, "data/a b/é.csv")
-                .map(|u| u.into_string())
+                .map(|u| u.as_str().to_owned())
         };
         let file = "data/a%20b/%C3%A9.csv";
         assert_eq!(

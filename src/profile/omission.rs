@@ -1,6 +1,9 @@
 //! Measures a profile leaves out, and why.
 
-use {crate::vocab::raw, oxrdf::NamedNodeRef, std::fmt};
+use {
+    crate::{term::NodeRef, vocab::raw},
+    std::fmt,
+};
 
 /// An expensive measure, which a profile omits rather than approximates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -15,7 +18,7 @@ pub enum Measure {
 
 impl Measure {
     /// The properties that state this measure.
-    pub fn properties(self) -> &'static [NamedNodeRef<'static>] {
+    pub fn properties(self) -> &'static [NodeRef<'static>] {
         match self {
             Self::Unique => &[raw::UNIQUE],
             Self::Top => &[raw::TOP, raw::FREQ],
@@ -44,7 +47,7 @@ pub enum OmissionReason {
 
 impl OmissionReason {
     /// The `raw:OmissionReason` individual that states this reason.
-    pub fn term(self) -> NamedNodeRef<'static> {
+    pub fn term(self) -> NodeRef<'static> {
         match self {
             Self::MemoryBudget => raw::MEMORY_BUDGET_REACHED,
         }
@@ -87,7 +90,7 @@ impl Omitted {
     }
 
     /// The properties of every omitted measure.
-    pub fn properties(self) -> impl Iterator<Item = NamedNodeRef<'static>> {
+    pub fn properties(self) -> impl Iterator<Item = NodeRef<'static>> {
         self.measures().flat_map(|m| m.properties().iter().copied())
     }
 

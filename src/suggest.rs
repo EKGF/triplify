@@ -17,8 +17,12 @@ pub mod spool;
 mod typed;
 
 use {
-    crate::{emit::CellValue, iri::RowNumber, spill::SpillError},
-    oxrdf::Literal,
+    crate::{
+        emit::CellValue,
+        iri::RowNumber,
+        spill::SpillError,
+        term::Literal,
+    },
     spool::{Spool, ValueLog, ValueReader},
 };
 pub use {

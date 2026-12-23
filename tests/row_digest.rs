@@ -6,11 +6,11 @@ use {
     oxrdf::{Dataset, GraphName, NamedOrBlankNode, Term},
     oxrdfio::{RdfFormat, RdfParser},
     std::{collections::HashMap, path::Path},
+    support::vocab::raw,
     triplify::{
         Triplify,
         checksum::ChecksumMode,
         mapping::Mapping,
-        vocab::raw,
         writer::Output,
     },
 };

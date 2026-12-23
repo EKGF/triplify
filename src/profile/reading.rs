@@ -5,10 +5,9 @@ use {
         emit::CellValue,
         lexical::{decimal_lexical, double_lexical, parse_date_time},
         temporal::Written,
-        vocab::xsd,
+        term::Datatype,
     },
     jiff::civil::{Date, DateTime, Time},
-    oxrdf::NamedNodeRef,
     std::fmt::Write as _,
 };
 
@@ -33,14 +32,14 @@ impl Candidate {
         Self::DateTime,
     ];
 
-    pub(super) fn datatype(self) -> NamedNodeRef<'static> {
+    pub(super) fn datatype(self) -> Datatype {
         match self {
-            Self::Boolean => xsd::BOOLEAN,
-            Self::Integer => xsd::INTEGER,
-            Self::Decimal => xsd::DECIMAL,
-            Self::Double => xsd::DOUBLE,
-            Self::Date => xsd::DATE,
-            Self::DateTime => xsd::DATE_TIME,
+            Self::Boolean => Datatype::Boolean,
+            Self::Integer => Datatype::Integer,
+            Self::Decimal => Datatype::Decimal,
+            Self::Double => Datatype::Double,
+            Self::Date => Datatype::Date,
+            Self::DateTime => Datatype::DateTime,
         }
     }
 

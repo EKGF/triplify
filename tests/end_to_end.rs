@@ -8,12 +8,8 @@ use {
     oxrdf::{Dataset, NamedNodeRef, QuadRef},
     oxrdfio::{RdfFormat, RdfParser},
     std::{io::Read, path::Path},
-    triplify::{
-        Triplify,
-        checksum::ChecksumMode,
-        vocab::{dcat, prov, raw, rdf, rdfs, spdx, xsd},
-        writer::Output,
-    },
+    support::vocab::{dcat, prov, raw, rdf, rdfs, spdx, xsd},
+    triplify::{Triplify, checksum::ChecksumMode, writer::Output},
 };
 
 async fn fixtures(dir: &Path) {

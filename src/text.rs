@@ -14,9 +14,9 @@ use {
         emit::{TripleRef, WriterGone},
         encode::{EncodeError, EncodedLines},
         structural::{TrigBlocks, TrigError},
+        term::NodeRef,
         writer::Syntax,
     },
-    oxrdf::NamedNodeRef,
     std::sync::{Arc, Mutex, MutexGuard, PoisonError},
     tokio::sync::mpsc,
 };
@@ -224,18 +224,14 @@ impl TextStream {
 
     /// Add a statement of the file's own graph.
     #[inline]
-    pub(crate) fn push(
-        &mut self,
-        graph: NamedNodeRef<'_>,
-        triple: TripleRef<'_>,
-    ) {
+    pub(crate) fn push(&mut self, graph: NodeRef<'_>, triple: TripleRef<'_>) {
         self.push_into(graph, triple, |t| &mut t.main);
     }
 
     /// Add a statement of the file's mapped graph.
     pub(crate) fn push_mapped(
         &mut self,
-        graph: NamedNodeRef<'_>,
+        graph: NodeRef<'_>,
         triple: TripleRef<'_>,
     ) {
         self.push_into(graph, triple, |t| &mut t.mapped);
@@ -244,7 +240,7 @@ impl TextStream {
     #[inline]
     fn push_into(
         &mut self,
-        graph: NamedNodeRef<'_>,
+        graph: NodeRef<'_>,
         triple: TripleRef<'_>,
         blocks: impl FnOnce(&mut TrigText) -> &mut TrigBlocks,
     ) {
@@ -358,6 +354,7 @@ mod tests {
                 SourceIris,
                 ViewNumber,
             },
+            term,
         },
         futures::poll,
         std::cell::Cell,
@@ -455,9 +452,9 @@ mod tests {
     #[tokio::test]
     async fn an_unwritable_quad_is_for_the_writer() {
         let (sender, mut texts) = TextSender::new(Syntax::TriG, 1);
-        let bad = oxrdf::NamedNode::new_unchecked("urn:x:a b");
+        let bad = NodeRef::new_unchecked("urn:x:a b").into();
         let mut out = GraphEmitter::text(bad, sender);
-        let node = oxrdf::NamedNode::new_unchecked("urn:x:s");
+        let node = term::Node::parse("urn:x:s").unwrap();
         out.quad(
             node,
             crate::vocab::rdf::TYPE,

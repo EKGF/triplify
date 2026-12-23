@@ -22,11 +22,11 @@ use {
         path::Path,
         sync::Arc,
     },
+    support::vocab::raw,
     triplify::{
         Triplify,
         checksum::ChecksumMode,
         mapping::Mapping,
-        vocab::raw,
         writer::{Cancelled, Output},
     },
 };

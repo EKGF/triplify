@@ -21,9 +21,8 @@ use {
             parse_date_time,
         },
         spill::SpillError,
-        vocab::xsd,
+        term::{Datatype, Literal},
     },
-    oxrdf::{Literal, NamedNodeRef},
 };
 
 /// Above this many bytes of text a column still gets its suggested
@@ -53,14 +52,14 @@ impl Kind {
 
     fn bit(self) -> u8 { 1 << self as u8 }
 
-    fn datatype(self) -> NamedNodeRef<'static> {
+    fn datatype(self) -> Datatype {
         match self {
-            Self::Integer => xsd::INTEGER,
-            Self::Decimal => xsd::DECIMAL,
-            Self::Double => xsd::DOUBLE,
-            Self::Date => xsd::DATE,
-            Self::Time => xsd::TIME,
-            Self::DateTime => xsd::DATE_TIME,
+            Self::Integer => Datatype::Integer,
+            Self::Decimal => Datatype::Decimal,
+            Self::Double => Datatype::Double,
+            Self::Date => Datatype::Date,
+            Self::Time => Datatype::Time,
+            Self::DateTime => Datatype::DateTime,
         }
     }
 
@@ -100,7 +99,7 @@ impl Kind {
             Self::Date | Self::Time => s.to_owned(),
             Self::DateTime => date_time_lexical(s),
         };
-        Literal::new_typed_literal(lexical, self.datatype())
+        Literal::typed(lexical, self.datatype())
     }
 }
 
@@ -136,7 +135,7 @@ pub struct TypedSuggestion {
 }
 
 impl TypedSuggestion {
-    pub fn datatype(&self) -> NamedNodeRef<'static> { self.kind.datatype() }
+    pub fn datatype(&self) -> Datatype { self.kind.datatype() }
 
     /// The values: none when the column's text exceeded [`MAX_TEXT_BYTES`].
     pub(super) fn values(&self) -> Option<&ValueReader> { self.values.as_ref() }
@@ -233,10 +232,16 @@ mod tests {
                 break;
             };
             assert_eq!(row.0, values.len() as u64);
-            values.push(literal.value().to_owned());
+            values.push(literal.lexical().to_owned());
         }
         Some((
-            s.datatype().as_str().rsplit('#').next().unwrap().to_owned(),
+            s.datatype()
+                .iri()
+                .as_str()
+                .rsplit('#')
+                .next()
+                .unwrap()
+                .to_owned(),
             values,
         ))
     }

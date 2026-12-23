@@ -7,11 +7,11 @@ use {
     oxrdf::{Dataset, NamedNode, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
     std::{collections::BTreeMap, path::Path, process::Command},
+    support::vocab::{dcat, prov, raw, rdf},
     triplify::{
         Triplify,
         checksum::ChecksumMode,
         mapping::Mapping,
-        vocab::{dcat, prov, raw, rdf},
         writer::Output,
     },
 };

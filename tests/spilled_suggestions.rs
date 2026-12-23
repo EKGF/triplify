@@ -6,7 +6,8 @@ mod support;
 
 use {
     std::{collections::HashMap, fmt::Write as _},
-    triplify::{Triplify, checksum::ChecksumMode, vocab::raw, writer::Output},
+    support::vocab::raw,
+    triplify::{Triplify, checksum::ChecksumMode, writer::Output},
 };
 
 const ROWS: usize = 60_000;

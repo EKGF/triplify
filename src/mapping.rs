@@ -36,9 +36,10 @@ mod prefix;
 
 use {
     crate::{
-        emit::{CellValue, Node},
+        emit::CellValue,
         iri::{ColumnNumber, MappingIris, RowNumber, ViewNumber},
         spill::SpillError,
+        term::Node,
     },
     std::{
         collections::{BTreeMap, HashMap, HashSet},
@@ -432,7 +433,7 @@ impl ViewMapping {
                 .as_ref()
                 .expect("validated: columns require a namespace");
             let previous = mapped.insert(c, MappedColumn {
-                predicate: Arc::new(ns.predicate(&name)),
+                predicate: ns.predicate(&name),
                 resource:  col
                     .resource
                     .as_ref()
@@ -468,7 +469,7 @@ impl ViewMapping {
             .as_mut()
             .expect("resolve() runs before predicate()");
         if let Some(mapped) = columns.mapped.get(&column) {
-            return Some(Arc::clone(&mapped.predicate));
+            return Some(mapped.predicate.clone());
         }
         let ns = self.every.as_ref()?;
         let name = header
@@ -477,10 +478,10 @@ impl ViewMapping {
             .unwrap_or_else(|| {
                 PredicateName::of_position(column, &columns.taken)
             });
-        let predicate: Node = Arc::new(ns.predicate(&name));
+        let predicate: Node = ns.predicate(&name);
         columns.taken.insert(name);
         columns.mapped.insert(column, MappedColumn {
-            predicate: Arc::clone(&predicate),
+            predicate: predicate.clone(),
             resource:  None,
         });
         Some(predicate)
@@ -539,7 +540,7 @@ impl ViewMapping {
             other => {
                 other
                     .literal()
-                    .map(|l| l.value().to_owned())
+                    .map(|l| l.lexical().to_owned())
                     .unwrap_or_default()
             },
         };
@@ -551,11 +552,11 @@ impl ViewMapping {
         if let Err(dup) = self.ledger.insert(&text, row) {
             anyhow::bail!("{}", self.duplicate(&dup));
         }
-        let node = Arc::new(self.keyed_row(&text));
+        let node = self.keyed_row(&text);
         Ok(Some((RowKey(text), node)))
     }
 
-    fn keyed_row(&self, key: &str) -> oxrdf::NamedNode {
+    fn keyed_row(&self, key: &str) -> Node {
         let view = match &self.scope {
             ViewScope::Sheet(s) => ("sheet", s.to_string()),
             ViewScope::Number(n) => ("view", n.0.to_string()),
@@ -587,11 +588,11 @@ impl ViewMapping {
         scope: &ResourceScope,
         text: &str,
     ) -> (Node, bool) {
-        let node: Node = Arc::new(self.iris.resource(scope.as_str(), text));
+        let node: Node = self.iris.resource(scope.as_str(), text);
         if self.labelled.len() >= LABELLED {
             self.labelled.clear();
         }
-        let new = self.labelled.insert(Arc::clone(&node));
+        let new = self.labelled.insert(node.clone());
         (node, new)
     }
 

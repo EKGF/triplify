@@ -6,12 +6,12 @@ use {
     oxrdf::{Dataset, Literal, NamedNode, NamedNodeRef, QuadRef, TermRef},
     oxrdfio::{RdfFormat, RdfParser},
     std::path::Path,
+    support::vocab::{prov, raw, rdfs},
     triplify::{
         Summary,
         Triplify,
         checksum::ChecksumMode,
         mapping::Mapping,
-        vocab::{prov, raw, rdfs},
         writer::Output,
     },
 };

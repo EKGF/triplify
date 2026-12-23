@@ -4,24 +4,25 @@
 use {
     super::{HostName, PersonalData, PersonalDataDetector, PersonalDataKind},
     crate::{
-        emit::{GraphEmitter, Node},
+        emit::GraphEmitter,
         profile::{PersonalDataCheck, Suspect, Suspects},
+        term::{Literal, Node, NodeRef},
         vocab::{dcterms, rdf, sh},
     },
-    oxrdf::{Literal, NamedNode, NamedNodeRef},
     std::sync::{Arc, Mutex},
 };
 
 /// The kind of issue that a finding reports, a term of the EKGF Data Quality
 /// Ontology.
-pub const UNDECLARED_PERSONAL_DATA: &str =
-    "https://ekgf.org/ontology/data-quality#UndeclaredPersonalData";
+pub const UNDECLARED_PERSONAL_DATA: NodeRef<'static> = NodeRef::new_unchecked(
+    "https://ekgf.org/ontology/data-quality#UndeclaredPersonalData",
+);
 
 /// Personal data found in one written value.
 #[derive(Debug, Clone)]
 struct Disclosure {
     focus: Node,
-    path:  NamedNodeRef<'static>,
+    path:  NodeRef<'static>,
     kinds: PersonalData,
 }
 
@@ -44,9 +45,9 @@ impl Disclosure {
 #[derive(Debug)]
 struct Warning {
     focus:   Node,
-    path:    Option<NamedNodeRef<'static>>,
+    path:    Option<NodeRef<'static>>,
     /// The kind, as a category of the Data Privacy Vocabulary.
-    subject: Option<NamedNodeRef<'static>>,
+    subject: Option<NodeRef<'static>>,
     message: String,
 }
 
@@ -78,12 +79,12 @@ impl Warning {
         out.quad(
             result.clone(),
             sh::SOURCE_CONSTRAINT_COMPONENT,
-            NamedNode::new_unchecked(UNDECLARED_PERSONAL_DATA),
+            UNDECLARED_PERSONAL_DATA,
         );
         out.quad(
             result,
             sh::RESULT_MESSAGE,
-            Literal::new_simple_literal(self.message),
+            Literal::string(self.message),
         );
     }
 }
@@ -123,7 +124,7 @@ impl Disclosures {
     pub fn note(
         &self,
         focus: &Node,
-        path: NamedNodeRef<'static>,
+        path: NodeRef<'static>,
         kinds: PersonalData,
     ) {
         if kinds.is_empty() {
@@ -145,8 +146,8 @@ impl Disclosures {
     pub async fn describe(
         &self,
         check: PersonalDataCheck,
-        report: &NamedNode,
-        result: impl Fn(usize) -> NamedNode,
+        report: &Node,
+        result: impl Fn(usize) -> Node,
         out: &mut GraphEmitter,
     ) -> anyhow::Result<()> {
         let found = match self.found.lock() {
@@ -175,11 +176,11 @@ impl Disclosures {
         if warnings.is_empty() {
             return Ok(());
         }
-        let report: Node = Arc::new(report.clone());
+        let report: Node = report.clone();
         out.quad(report.clone(), rdf::TYPE, sh::VALIDATION_REPORT);
         out.quad(report.clone(), sh::CONFORMS, Literal::from(false));
         for (n, warning) in warnings.into_iter().enumerate() {
-            let r: Node = Arc::new(result(n + 1));
+            let r: Node = result(n + 1);
             out.quad(report.clone(), sh::RESULT, &r);
             warning.describe(r, out);
             out.flush_if_full().await?;

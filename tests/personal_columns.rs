@@ -17,11 +17,11 @@ use {
         process::{Command, Output, Stdio},
         sync::Arc,
     },
-    support::cli::Run,
-    triplify::{
-        personal_data::UNDECLARED_PERSONAL_DATA,
+    support::{
+        cli::Run,
         vocab::{dcat, dcterms, dpv, dpv_pd, raw, rdf, rdfs, sh},
     },
+    triplify::personal_data::UNDECLARED_PERSONAL_DATA,
 };
 
 const HEADER: [&str; 5] = ["id", "email", "iban", "card", "ssn"];
@@ -207,7 +207,7 @@ fn findings(run: &Run) -> BTreeMap<String, String> {
             );
             assert_eq!(
                 run.iri_of(r, sh::SOURCE_CONSTRAINT_COMPONENT),
-                Some(UNDECLARED_PERSONAL_DATA)
+                Some(UNDECLARED_PERSONAL_DATA.as_str())
             );
             assert!(run.object(r, sh::VALUE).is_none());
             let message = run.text_of(r, sh::RESULT_MESSAGE).unwrap();

@@ -15,17 +15,16 @@
 
 use {
     crate::{
-        emit::{GraphEmitter, Node},
+        emit::GraphEmitter,
         iri::{ContentDigest, LocationIris},
         personal_data::Disclosures,
-        vocab::{prov, rdf, spdx, xsd},
+        term::{Datatype, Literal, Node},
+        vocab::{prov, rdf, spdx},
     },
-    oxrdf::{Literal, NamedNode},
     sha2::{Digest as _, Sha256},
     std::{
         fmt,
         path::{Path, PathBuf},
-        sync::Arc,
     },
 };
 
@@ -96,7 +95,7 @@ impl PathPolicy {
         &self,
         subject: &Node,
         path: &LocalPath,
-        url: Option<NamedNode>,
+        url: Option<Node>,
         out: &mut GraphEmitter,
     ) {
         let Some(record) = self.record else { return };
@@ -110,21 +109,19 @@ impl PathPolicy {
         let digest = path.digest();
         let iris = digest.iris();
         let location: Node = match (record, url) {
-            (PathRecord::Full, Some(url)) => Arc::new(url),
-            (PathRecord::Full, None) | (PathRecord::Hash, _) => {
-                Arc::new(iris.location())
-            },
+            (PathRecord::Full, Some(url)) => url,
+            (PathRecord::Full, None) | (PathRecord::Hash, _) => iris.location(),
         };
         out.quad(subject.clone(), prov::AT_LOCATION, &location);
         out.quad(location.clone(), rdf::TYPE, prov::LOCATION);
-        let ck: Node = Arc::new(iris.checksum());
+        let ck: Node = iris.checksum();
         out.quad(location, spdx::CHECKSUM, &ck);
         out.quad(ck.clone(), rdf::TYPE, spdx::CHECKSUM_CLASS);
         out.quad(ck.clone(), spdx::ALGORITHM, spdx::SHA256);
         out.quad(
             ck,
             spdx::CHECKSUM_VALUE,
-            Literal::new_typed_literal(digest.hex(), xsd::HEX_BINARY),
+            Literal::typed(digest.hex(), Datatype::HexBinary),
         );
     }
 }
@@ -144,15 +141,15 @@ impl LocalPath {
 
     /// Its `file:` IRI (`file:///a%20b/c.csv`), for a directory with a
     /// trailing `/`.
-    pub fn file_url(&self) -> Option<NamedNode> {
+    pub fn file_url(&self) -> Option<Node> {
         let url = url::Url::from_file_path(&self.0).ok()?;
-        NamedNode::new(String::from(url)).ok()
+        Node::parse(url.as_str()).ok()
     }
 
     /// The same, as a directory.
-    pub fn directory_url(&self) -> Option<NamedNode> {
+    pub fn directory_url(&self) -> Option<Node> {
         let url = url::Url::from_directory_path(&self.0).ok()?;
-        NamedNode::new(String::from(url)).ok()
+        Node::parse(url.as_str()).ok()
     }
 
     /// The SHA-256 of the path's bytes.
