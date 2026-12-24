@@ -12,7 +12,7 @@ pub enum Measure {
     Unique,
     /// `raw:top` and `raw:freq`.
     Top,
-    /// `raw:25pct`, `raw:50pct` and `raw:75pct`.
+    /// `raw:percentile25`, `raw:percentile50` and `raw:percentile75`.
     Quartiles,
 }
 

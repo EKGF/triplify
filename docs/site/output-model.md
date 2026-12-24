@@ -624,7 +624,7 @@ Every column also carries exact measures computed over its values, unless
 | `raw:inferredDatatype`, `raw:conformingCount` | a datatype and how many values conform to it |
 | `raw:min`, `raw:max` | extremes, typed in the inferred datatype |
 | `raw:mean`, `raw:std` | mean and sample standard deviation, numeric datatypes only |
-| `raw:25pct`, `raw:50pct`, `raw:75pct` | percentiles by linear interpolation (Hyndman and Fan type 7) |
+| `raw:percentile25`, `raw:percentile50`, `raw:percentile75` | percentiles by linear interpolation (Hyndman and Fan type 7) |
 
 The inferred datatype describes the column. The values keep their source
 literals. A CSV column with 98 ISO dates and two `unknown` entries gets
