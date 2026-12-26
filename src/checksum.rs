@@ -12,7 +12,7 @@ use {
     crate::{
         emit::{Object, QuadBatch, Triple},
         encode::EncodedLines,
-        structural::TrigBlocks,
+        structural::TurtleBlocks,
         term::{Datatype, Literal, Node, NodeRef},
         text::UnwritableQuad,
         vocab::{raw, rdf, spdx},
@@ -138,15 +138,18 @@ impl Trailer {
         let batch = self.batch();
         let graph = batch.graph.as_ref();
         let triples = batch.triples.iter().map(Triple::as_ref);
-        let text = match syntax.encoding() {
-            Some(encoding) => {
+        let text = match (syntax.graphs(), syntax.encoding()) {
+            (Some(graphs), _) => {
+                TurtleBlocks::document(graphs, graph, triples)?
+            },
+            (None, Some(encoding)) => {
                 let mut lines = EncodedLines::new(encoding);
                 for triple in triples {
                     lines.push(graph, triple)?;
                 }
                 lines.into_bytes()
             },
-            None => TrigBlocks::document(graph, triples)?,
+            (None, None) => unreachable!("lines or groups"),
         };
         Ok((text, batch.quad_count()))
     }

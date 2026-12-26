@@ -1,4 +1,8 @@
-//! Emitted quads as TriG text.
+//! Emitted quads as TriG text, or as N3.
+//!
+//! N3 has no names for graphs, so it gets the union of all graphs, as
+//! N-Triples does. What triplify writes needs nothing that N3 has and Turtle
+//! lacks, so the text is Turtle, which N3 includes.
 //!
 //! The pipeline of a file writes its own graph blocks. A block is closed
 //! whenever its text goes to the output, so that the blocks of several files
@@ -16,7 +20,7 @@ use {
         term::{Datatype, LiteralRef, NodeRef},
     },
     futures::FutureExt as _,
-    iri_namespace::PrefixLabel,
+    iri_namespace::{PrefixLabel, PrefixSyntax},
     iri_rfc3987::{Iri, IriParseError},
     rdf_structural_model::ModelError,
     rdf_turtle_codec::{
@@ -44,7 +48,7 @@ use {
     tokio::io::AsyncWrite,
 };
 
-/// The prefixes every TriG output declares.
+/// The prefixes every TriG and N3 output declares.
 const PREFIXES: &[(&str, &str)] = &[
     ("raw", crate::vocab::raw::NS),
     ("rdfs", "http://www.w3.org/2000/01/rdf-schema#"),
@@ -55,20 +59,20 @@ const PREFIXES: &[(&str, &str)] = &[
     ("spdx", "http://spdx.org/rdf/terms#"),
 ];
 
-/// Why a quad could not be written as TriG.
+/// Why a quad could not be written as TriG or N3.
 #[derive(Debug, thiserror::Error)]
-pub enum TrigError {
+pub enum TurtleError {
     #[error("{iri:?} is not an IRI: {source}")]
     Iri { iri: String, source: IriParseError },
     #[error("invalid literal: {0}")]
     Literal(#[from] ModelError),
     #[error(transparent)]
     Write(#[from] WriteError),
-    #[error("cannot declare the TriG prefixes: {0}")]
+    #[error("cannot declare the prefixes: {0}")]
     Prefix(#[from] iri_namespace::PrefixLabelError),
 }
 
-impl TrigError {
+impl TurtleError {
     fn iri(iri: &str) -> Result<Iri<String>, Self> {
         let parsed = Iri::parse(iri)
             .map_err(|source| Self::Iri { iri: iri.to_owned(), source })?;
@@ -96,7 +100,10 @@ impl CheckedIris {
         (hash >> (u64::BITS - RECENT_IRIS.ilog2())) as usize
     }
 
-    fn iri<'a>(&mut self, node: NodeRef<'a>) -> Result<IriView<'a>, TrigError> {
+    fn iri<'a>(
+        &mut self,
+        node: NodeRef<'a>,
+    ) -> Result<IriView<'a>, TurtleError> {
         let text = node.as_str();
         if UrnText::is(text) {
             return Ok(IriView::new_unchecked(text));
@@ -107,7 +114,7 @@ impl CheckedIris {
             return Ok(IriView::new_unchecked(text));
         }
         let iri = IriView::parse(text).map_err(|source| {
-            TrigError::Iri { iri: text.to_owned(), source }
+            TurtleError::Iri { iri: text.to_owned(), source }
         })?;
         recent.clear();
         recent.push_str(text);
@@ -117,7 +124,7 @@ impl CheckedIris {
     fn literal<'a>(
         &mut self,
         literal: LiteralRef<'a>,
-    ) -> Result<LiteralView<'a>, TrigError> {
+    ) -> Result<LiteralView<'a>, TurtleError> {
         Ok(match literal.datatype() {
             Datatype::String => LiteralView::string(literal.lexical()),
             other => {
@@ -129,7 +136,7 @@ impl CheckedIris {
     fn triple<'a>(
         &mut self,
         t: TripleRef<'a>,
-    ) -> Result<TripleView<'a>, TrigError> {
+    ) -> Result<TripleView<'a>, TurtleError> {
         Ok(TripleView::new(
             SubjectView::Iri(self.iri(t.subject)?),
             self.iri(t.predicate)?,
@@ -173,18 +180,27 @@ impl AsyncWrite for Memory {
     }
 }
 
-/// Writes TriG into memory, which never waits.
+/// Whether the statements are in blocks with the name of their graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Graphs {
+    /// TriG.
+    Named,
+    /// The union of all graphs: N3.
+    Merged,
+}
+
+/// Writes TriG or N3 into memory, which never waits.
 struct MemoryWriter {
     writer: TurtleWriter<Memory>,
     len:    Arc<AtomicUsize>,
 }
 
 impl MemoryWriter {
-    /// An RDF 1.1 TriG writer. Cells have no maximum size, so neither do
-    /// the statements that hold them.
-    fn new(bytes: Vec<u8>) -> Result<Self, TrigError> {
+    /// An RDF 1.1 TriG writer, for N3 too. Cells have no maximum size, so
+    /// neither do the statements that hold them.
+    fn new(bytes: Vec<u8>) -> Result<Self, TurtleError> {
         // Triplify mints IRIs only; the scope would name blank nodes.
-        let scope = TrigError::iri("urn:triplify:document")?;
+        let scope = TurtleError::iri("urn:triplify:document")?;
         let len = Arc::new(AtomicUsize::new(bytes.len()));
         let memory = Memory { bytes, len: Arc::clone(&len) };
         let limits = WriterLimits {
@@ -196,11 +212,11 @@ impl MemoryWriter {
         Ok(Self { writer, len })
     }
 
-    fn with_prefixes(bytes: Vec<u8>) -> Result<Self, TrigError> {
+    fn with_prefixes(bytes: Vec<u8>) -> Result<Self, TurtleError> {
         let mut this = Self::new(bytes)?;
         for (prefix, namespace) in PREFIXES {
             let label = PrefixLabel::try_new(*prefix)?;
-            let namespace = TrigError::iri(namespace)?;
+            let namespace = TurtleError::iri(namespace)?;
             Self::ready(this.writer.write_prefix(&label, &namespace))?;
         }
         Ok(this)
@@ -208,26 +224,28 @@ impl MemoryWriter {
 
     fn len(&self) -> usize { self.len.load(Ordering::Relaxed) }
 
-    fn write(&mut self, quad: QuadView<'_>) -> Result<(), TrigError> {
+    fn write(&mut self, quad: QuadView<'_>) -> Result<(), TurtleError> {
         Self::ready(self.writer.write_dataset_item(quad))
     }
 
     /// End the open graph block and return the text.
-    fn finish(self) -> Result<Vec<u8>, TrigError> {
+    fn finish(self) -> Result<Vec<u8>, TurtleError> {
         Ok(Self::ready(self.writer.finish())?.bytes)
     }
 
     fn ready<T>(
         write: impl Future<Output = Result<T, WriteError>>,
-    ) -> Result<T, TrigError> {
+    ) -> Result<T, TurtleError> {
         Ok(write
             .now_or_never()
             .expect("writing into memory never waits")?)
     }
 }
 
-/// Complete graph blocks that use the prefixes of [`Self::prologue`].
-pub(crate) struct TrigBlocks {
+/// Complete graph blocks, or statements if the graphs are merged, that use
+/// the prefixes of [`Self::prologue`].
+pub(crate) struct TurtleBlocks {
+    graphs: Graphs,
     iris:   CheckedIris,
     /// The blocks, after the prefix declarations they need to be written.
     writer: Option<MemoryWriter>,
@@ -236,29 +254,41 @@ pub(crate) struct TrigBlocks {
     memory: Vec<u8>,
 }
 
-impl TrigBlocks {
-    pub(crate) fn new() -> Self {
+impl TurtleBlocks {
+    pub(crate) fn new(graphs: Graphs) -> Self {
         Self {
-            iris:   CheckedIris::new(),
+            graphs,
+            iris: CheckedIris::new(),
             writer: None,
-            start:  0,
+            start: 0,
             memory: Vec::new(),
         }
     }
 
-    /// What the output starts with: the prefix declarations.
-    pub(crate) fn prologue() -> Result<Vec<u8>, TrigError> {
-        MemoryWriter::with_prefixes(Vec::new())?.finish()
+    /// What the output starts with: the prefix declarations. Not every N3
+    /// reader knows `PREFIX`, so N3 gets `@prefix`.
+    pub(crate) fn prologue(graphs: Graphs) -> Result<Vec<u8>, TurtleError> {
+        match graphs {
+            Graphs::Named => MemoryWriter::with_prefixes(Vec::new())?.finish(),
+            Graphs::Merged => {
+                let declare = |(prefix, namespace): &(&str, &str)| {
+                    PrefixSyntax::Turtle.format_declaration(prefix, namespace) +
+                        "\n"
+                };
+                Ok(PREFIXES.iter().map(declare).collect::<String>().into())
+            },
+        }
     }
 
     /// The quads as a document of their own, without prefixes.
     pub(crate) fn document<'a>(
+        graphs: Graphs,
         graph: NodeRef<'a>,
         triples: impl IntoIterator<Item = TripleRef<'a>>,
-    ) -> Result<Vec<u8>, TrigError> {
+    ) -> Result<Vec<u8>, TurtleError> {
         let mut blocks = Self {
             writer: Some(MemoryWriter::new(Vec::new())?),
-            ..Self::new()
+            ..Self::new(graphs)
         };
         for triple in triples {
             blocks.push(graph, triple)?;
@@ -285,8 +315,11 @@ impl TrigBlocks {
         &mut self,
         graph: NodeRef<'_>,
         triple: TripleRef<'_>,
-    ) -> Result<(), TrigError> {
-        let graph = GraphView::Iri(self.iris.iri(graph)?);
+    ) -> Result<(), TurtleError> {
+        let graph = match self.graphs {
+            Graphs::Named => GraphView::Iri(self.iris.iri(graph)?),
+            Graphs::Merged => GraphView::Default,
+        };
         let quad = QuadView::new(self.iris.triple(triple)?, graph);
         let writer = match &mut self.writer {
             Some(writer) => writer,
@@ -301,7 +334,7 @@ impl TrigBlocks {
     }
 
     /// The text of the blocks since the last call, the last one closed.
-    pub(crate) fn take(&mut self) -> Result<Vec<u8>, TrigError> {
+    pub(crate) fn take(&mut self) -> Result<Vec<u8>, TurtleError> {
         let Some(writer) = self.writer.take() else {
             return Ok(Vec::new());
         };
@@ -332,9 +365,10 @@ mod tests {
         }
     }
 
-    fn trig(graph: &str, triples: &[Triple]) -> Result<String, TrigError> {
+    fn trig(graph: &str, triples: &[Triple]) -> Result<String, TurtleError> {
         let graph = node(graph);
-        let text = TrigBlocks::document(
+        let text = TurtleBlocks::document(
+            Graphs::Named,
             graph.as_ref(),
             triples.iter().map(Triple::as_ref),
         )?;
@@ -360,7 +394,7 @@ mod tests {
             let error =
                 trig(graph, &[triple(&good, raw::ROW), last]).unwrap_err();
             assert!(
-                matches!(&error, TrigError::Iri { iri, .. } if iri == BAD),
+                matches!(&error, TurtleError::Iri { iri, .. } if iri == BAD),
                 "{error}"
             );
         }
@@ -425,8 +459,8 @@ mod tests {
     #[test]
     fn blocks_are_whole_wherever_they_are_taken() {
         let graphs = [node("urn:x:g1"), node("urn:x:g2")];
-        let mut blocks = [TrigBlocks::new(), TrigBlocks::new()];
-        let mut text = TrigBlocks::prologue().unwrap();
+        let mut blocks = [Graphs::Named; 2].map(TurtleBlocks::new);
+        let mut text = TurtleBlocks::prologue(Graphs::Named).unwrap();
         for i in 0..20 {
             let t = triple(&node(&format!("urn:x:{}", i / 6)), raw::ROW);
             for (graph, blocks) in graphs.iter().zip(&mut blocks) {

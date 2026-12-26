@@ -24,7 +24,7 @@ Arguments:
   [PATHS]...  Files, directories (walked, honouring .gitignore), S3 objects (s3://bucket/key) or S3 prefixes (s3://bucket/prefix/) [default: .]
 
 Options:
-  -o, --output <OUTPUT>              Output file or S3 object: .nq, .nt (graphs merged) or .trig, optionally .gz. Defaults to N-Quads on stdout. An http:// or https:// URL is an RDF store's dataset endpoint: the output is POSTed to it as N-Quads (Graph Store Protocol) once the run succeeded. Credentials: user:password@ in the URL, or a bearer token in TRIPLIFY_GSP_TOKEN
+  -o, --output <OUTPUT>              Output file or S3 object: .nq, .trig, or with the graphs merged .nt or .n3, optionally .gz. Defaults to N-Quads on stdout. An http:// or https:// URL is an RDF store's dataset endpoint: the output is POSTed to it as N-Quads (Graph Store Protocol) once the run succeeded. Credentials: user:password@ in the URL, or a bearer token in TRIPLIFY_GSP_TOKEN
       --gsp-graph <IRI>              With a store output: POST N-Triples into this one named graph (?graph=IRI, graphs merged) instead of N-Quads
       --gsp-stream                   With a store output: POST while the run writes (no temporary file). A failed run then aborts the request, and a store that does not load a request atomically may keep part of it
       --canonical                    Emit RDFC-1.0 canonical N-Quads/N-Triples: sorted, without duplicates. Output that outgrows --canonical-memory is sorted in the system's temporary directory
@@ -112,6 +112,7 @@ The output file name selects the syntax. Add `.gz` to compress it with gzip.
 | `*.nq`, `*.nq.gz` | N-Quads, one named graph per source plus one for the run |
 | `*.nt`, `*.nt.gz` | N-Triples, the union of all graphs |
 | `*.trig`, `*.trig.gz` | TriG |
+| `*.n3`, `*.n3.gz` | Notation3 (N3), the union of all graphs, with prefixes |
 
 Any other extension is an error. Output always streams, except with
 [`--canonical`](#canonical-output), which is sorted first.
@@ -281,7 +282,7 @@ triplify ./dumps/2026-12-18 -o raw-2026-12-18.nq.gz \
 N-Quads or N-Triples: every statement once, in code point order, so that the
 source graphs of two runs over the same input can be compared byte for byte.
 The run's provenance graph differs between runs. This mode does not support
-TriG.
+TriG or N3.
 
 ```sh
 triplify ./dumps --canonical -o raw.nq

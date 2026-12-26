@@ -517,3 +517,70 @@ async fn trig_holds_the_quads_of_nquads_with_prefixes() {
     ));
     assert!(text.contains(" a raw:Value ;\n"));
 }
+
+/// N3 has no names for graphs, so the statements of all graphs are together.
+#[tokio::test]
+async fn n3_holds_the_statements_of_all_graphs_with_prefixes() {
+    let input = tempfile::tempdir().unwrap();
+    fixtures(input.path()).await;
+    support::write(
+        input.path().join("tricky.csv"),
+        "name,note\n\"a \"\"b\"\" \\ c\",\"{ ?x => two\nlines\tand \
+         \u{7f}\u{85}\u{fffe}é中\"\n",
+    )
+    .await;
+    let out_dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| out_dir.path().join(name);
+    for name in ["raw.nq", "raw.nt", "raw.n3", "raw.n3.gz"] {
+        run(input.path(), &path(name), false).await;
+    }
+    let triples = |ds: &Dataset| {
+        ds.iter()
+            .map(|q| format!("{} {} {}", q.subject, q.predicate, q.object))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let quads = load(
+        &support::read(&path("raw.nq")).await,
+        RdfFormat::NQuads,
+    );
+    let sources: std::collections::HashSet<_> = quads
+        .iter()
+        .filter(|q| q.predicate == rdf::TYPE && q.object == raw::VIEW.into())
+        .map(|q| q.graph_name)
+        .collect();
+    let captured: Dataset = quads
+        .iter()
+        .filter(|q| sources.contains(&q.graph_name))
+        .collect();
+    let captured = triples(&captured);
+    assert!(!captured.is_empty());
+    let lines = load(
+        &support::read(&path("raw.nt")).await,
+        RdfFormat::NTriples,
+    );
+
+    let text = support::read(&path("raw.n3")).await;
+    let mut unzipped = Vec::new();
+    flate2::read::MultiGzDecoder::new(
+        &support::read(&path("raw.n3.gz")).await[..],
+    )
+    .read_to_end(&mut unzipped)
+    .unwrap();
+    // A compressed output also states how it is compressed.
+    for (text, compressed) in [(&text, 0), (&unzipped, 1)] {
+        let read = load(text, RdfFormat::N3);
+        assert!(read.iter().all(|q| q.graph_name.is_default_graph()));
+        let read = triples(&read);
+        assert!(captured.is_subset(&read));
+        // The statements about the run differ, but not in number.
+        assert_eq!(read.len(), triples(&lines).len() + compressed);
+    }
+    let (covered, hash) = trailer(&load(&text, RdfFormat::N3));
+    assert_eq!(sha256_hex(&text[..covered]), hash);
+    let text = String::from_utf8(text).unwrap();
+    // Not every N3 reader knows `PREFIX`.
+    assert!(text.starts_with(
+        "@prefix raw: <https://ekgf.org/ontology/raw#> .\n@prefix rdfs: "
+    ));
+    assert!(text.contains(" a raw:Value ;\n") && !text.contains("GRAPH"));
+}

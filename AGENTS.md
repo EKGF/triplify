@@ -15,7 +15,7 @@ file, and the predicates `--all-columns` names after the headers, added beside t
 the git blob, plus `git` origin) → `reader::{csv, spreadsheet}` → `reader::TableBuilder`
 → `emit` (the only place that knows the raw ontology) → `text` (encodes every
 statement as it is emitted, into a small buffer) → `writer` (a single task:
-N-Quads, N-Triples or TriG, optional gzip, optional RDFC-1.0).
+N-Quads, N-Triples, TriG or N3, optional gzip, optional RDFC-1.0).
 
 Every source is one pipeline up to the writer. It has a few buffers of fixed
 size and waits while the writer holds them all; `--concurrency` bounds the

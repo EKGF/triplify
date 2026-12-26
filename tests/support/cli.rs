@@ -10,7 +10,7 @@ use {
 };
 
 /// The output formats `-o` selects by extension.
-pub const FORMATS: [&str; 3] = ["nq", "nt", "trig"];
+pub const FORMATS: [&str; 4] = ["nq", "nt", "trig", "n3"];
 
 /// The output of one run, as text and as a dataset.
 pub struct Run {
