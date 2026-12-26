@@ -127,7 +127,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 sha1 = "0.11"
 rdf-line-codec = { version = "0.0.22", optional = true }
 rdf-structural-model = "0.7.36"
-rdf-turtle-codec = { version = "0.0.14", optional = true }
+rdf-turtle-codec = { version = "0.0.42", optional = true }
 sha2 = "0.11"
 sort-governor = { version = "0.4.19", optional = true }
 tar = { version = "0.4.44", optional = true }
