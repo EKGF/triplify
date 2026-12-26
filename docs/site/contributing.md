@@ -124,4 +124,4 @@ with `cargo publish`.
 
 This website is built by [GraphArch](https://github.com/EKGF/grapharch) from
 the Markdown pages in `docs/site/` and the RDF definitions in
-`docs/grapharch.ttl`, and is published to GitHub Pages on every push to `main`.
+`docs/site/grapharch.ttl`, and is published to GitHub Pages on every push to `main`.
