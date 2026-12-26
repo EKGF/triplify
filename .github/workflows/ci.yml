@@ -24,9 +24,11 @@ jobs:
     name: test ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # GitHub has few macOS machines, and releases need one too: a pull
+        # request asks for one only after these passed, in test-macos.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@v7
       - name: Check that all file I/O goes through async-fs-io
         if: runner.os == 'Linux'
@@ -39,6 +41,13 @@ jobs:
       - run: cargo clippy --locked --tests -- -D warnings
       - run: cargo test --locked --lib
       - run: cargo test --locked --tests
+
+  test-macos:
+    name: test macos-latest on a pull request
+    if: github.event_name == 'pull_request'
+    needs: test
+    runs-on: macos-latest
+    steps: *test-steps
 
   packaging:
     runs-on: ubuntu-latest
