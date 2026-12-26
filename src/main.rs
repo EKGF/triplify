@@ -33,8 +33,8 @@ struct Cli {
     #[arg(default_value = ".")]
     paths: Vec<Location>,
 
-    /// Output file or S3 object: .nq, .nt (graphs merged) or .trig,
-    /// optionally .gz. Defaults to N-Quads on stdout. An http:// or
+    /// Output file or S3 object: .nq, .trig, or with the graphs merged .nt or
+    /// .n3, optionally .gz. Defaults to N-Quads on stdout. An http:// or
     /// https:// URL is an RDF store's dataset endpoint: the output is
     /// POSTed to it as N-Quads (Graph Store Protocol) once the run
     /// succeeded. Credentials: user:password@ in the URL, or a bearer token

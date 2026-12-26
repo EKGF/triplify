@@ -17,7 +17,7 @@ and conforms to its SHACL shapes.
 
 Every source file gets its own named graph, with its structure and its
 metadata. One more graph describes the run. N-Quads and TriG keep these
-graphs; N-Triples writes their union.
+graphs; N-Triples and N3 write their union.
 
 ## Source structure
 

@@ -13,7 +13,7 @@ use {
     crate::{
         emit::{TripleRef, WriterGone},
         encode::{EncodeError, EncodedLines},
-        structural::{TrigBlocks, TrigError},
+        structural::{TurtleBlocks, TurtleError},
         term::NodeRef,
         writer::Syntax,
     },
@@ -40,14 +40,14 @@ pub enum UnwritableQuad {
     #[error(transparent)]
     Line(#[from] EncodeError),
     #[error(transparent)]
-    Trig(#[from] TrigError),
+    Turtle(#[from] TurtleError),
 }
 
 /// Whole statements.
 #[derive(Debug)]
 pub(crate) enum Statements {
     Lines(EncodedLines),
-    Trig(Vec<u8>),
+    Turtle(Vec<u8>),
 }
 
 impl Statements {
@@ -59,14 +59,14 @@ impl Statements {
                     BUFFER_CAPACITY,
                 ))
             },
-            None => Self::Trig(Vec::with_capacity(BUFFER_CAPACITY)),
+            None => Self::Turtle(Vec::with_capacity(BUFFER_CAPACITY)),
         }
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Lines(lines) => lines.as_bytes(),
-            Self::Trig(text) => text,
+            Self::Turtle(text) => text,
         }
     }
 
@@ -74,7 +74,7 @@ impl Statements {
     fn clear(&mut self) {
         match self {
             Self::Lines(lines) => lines.clear(BUFFER_CAPACITY),
-            Self::Trig(text) => {
+            Self::Turtle(text) => {
                 text.clear();
                 text.shrink_to(BUFFER_CAPACITY);
             },
@@ -161,17 +161,17 @@ impl TextSender {
     }
 }
 
-/// The TriG text of a file: its two graphs, each in blocks of its own.
-struct TrigText {
-    main:   TrigBlocks,
-    mapped: TrigBlocks,
+/// The TriG or N3 text of a file: its two graphs, each in text of its own.
+struct TurtleText {
+    main:   TurtleBlocks,
+    mapped: TurtleBlocks,
 }
 
 /// The buffers of one file's pipeline.
 pub(crate) struct TextStream {
     filling:   Statements,
-    /// TriG statements stay open while others follow, until the text goes.
-    trig:      Option<TrigText>,
+    /// Grouped statements stay open while others follow, until the text goes.
+    grouped:   Option<TurtleText>,
     quads:     u64,
     /// The buffers not needed so far.
     unused:    usize,
@@ -196,10 +196,10 @@ impl TextStream {
         let (returns, returned) = mpsc::channel(BUFFERS - 1);
         let mut this = Self {
             filling: sender.buffer(),
-            trig: (sender.syntax == Syntax::TriG).then(|| {
-                TrigText {
-                    main:   TrigBlocks::new(),
-                    mapped: TrigBlocks::new(),
+            grouped: sender.syntax.graphs().map(|graphs| {
+                TurtleText {
+                    main:   TurtleBlocks::new(graphs),
+                    mapped: TurtleBlocks::new(graphs),
                 }
             }),
             quads: 0,
@@ -213,12 +213,12 @@ impl TextStream {
         this
     }
 
-    /// Let the TriG blocks write into the buffer to fill.
+    /// Let the grouped statements write into the buffer to fill.
     fn fill(&mut self) {
-        if let (Some(trig), Statements::Trig(empty)) =
-            (&mut self.trig, &mut self.filling)
+        if let (Some(grouped), Statements::Turtle(empty)) =
+            (&mut self.grouped, &mut self.filling)
         {
-            trig.main.reuse(std::mem::take(empty));
+            grouped.main.reuse(std::mem::take(empty));
         }
     }
 
@@ -242,18 +242,18 @@ impl TextStream {
         &mut self,
         graph: NodeRef<'_>,
         triple: TripleRef<'_>,
-        blocks: impl FnOnce(&mut TrigText) -> &mut TrigBlocks,
+        blocks: impl FnOnce(&mut TurtleText) -> &mut TurtleBlocks,
     ) {
-        let written = match (&mut self.filling, &mut self.trig) {
+        let written = match (&mut self.filling, &mut self.grouped) {
             (Statements::Lines(lines), _) => {
                 lines.push(graph, triple).map_err(UnwritableQuad::from)
             },
-            (Statements::Trig(_), Some(trig)) => {
-                blocks(trig)
+            (Statements::Turtle(_), Some(grouped)) => {
+                blocks(grouped)
                     .push(graph, triple)
                     .map_err(UnwritableQuad::from)
             },
-            (Statements::Trig(_), None) => unreachable!("TriG has its blocks"),
+            (Statements::Turtle(_), None) => unreachable!("it has its blocks"),
         };
         match written {
             Ok(()) => self.quads += 1,
@@ -264,24 +264,24 @@ impl TextStream {
     }
 
     pub(crate) fn is_full(&self) -> bool {
-        let bytes = match &self.trig {
-            Some(trig) => trig.main.len() + trig.mapped.len(),
+        let bytes = match &self.grouped {
+            Some(grouped) => grouped.main.len() + grouped.mapped.len(),
             None => self.filling.as_bytes().len(),
         };
         bytes >= BUFFER_BYTES || self.unwritten.is_some()
     }
 
-    /// Close the open TriG blocks.
+    /// Close the open statements and blocks.
     fn finish_statements(&mut self) -> Result<(), UnwritableQuad> {
         if let Some(error) = self.unwritten.take() {
             return Err(error);
         }
-        if let Some(trig) = &mut self.trig {
-            let mut text = trig.main.take()?;
-            let mut mapped = trig.mapped.take()?;
+        if let Some(grouped) = &mut self.grouped {
+            let mut text = grouped.main.take()?;
+            let mut mapped = grouped.mapped.take()?;
             text.append(&mut mapped);
-            trig.mapped.reuse(mapped);
-            self.filling = Statements::Trig(text);
+            grouped.mapped.reuse(mapped);
+            self.filling = Statements::Turtle(text);
         }
         Ok(())
     }
@@ -332,9 +332,9 @@ impl Drop for TextStream {
         while let Ok(buffer) = self.returned.try_recv() {
             self.sender.idle.put(buffer);
         }
-        let none = Statements::Trig(Vec::new());
-        let filling = match &mut self.trig {
-            Some(trig) => Statements::Trig(trig.main.unused()),
+        let none = Statements::Turtle(Vec::new());
+        let filling = match &mut self.grouped {
+            Some(grouped) => Statements::Turtle(grouped.main.unused()),
             None => std::mem::replace(&mut self.filling, none),
         };
         self.sender.idle.put(filling);
@@ -380,7 +380,9 @@ mod tests {
     /// every buffer the writer is done with lets it fill one more.
     #[tokio::test]
     async fn a_reader_waits_for_the_writer() {
-        for syntax in [Syntax::NQuads, Syntax::NTriples, Syntax::TriG] {
+        for syntax in
+            [Syntax::NQuads, Syntax::NTriples, Syntax::TriG, Syntax::N3]
+        {
             let (sender, mut texts) = TextSender::new(syntax, 4);
             let rows = Cell::new(0);
             let mut reader = Box::pin(read(sender, &rows));
@@ -408,10 +410,13 @@ mod tests {
     /// Many files one after the other take no more buffers than one.
     #[tokio::test]
     async fn ended_files_leave_their_buffers() {
-        for syntax in [Syntax::NQuads, Syntax::TriG] {
+        for syntax in [Syntax::NQuads, Syntax::TriG, Syntax::N3] {
             let (sender, mut texts) = TextSender::new(syntax, 1);
             let idle = sender.idle.clone();
             for _ in 0..20 {
+                // Polling by hand never gives Tokio its turn, and a channel
+                // of a task that had too many turns looks full.
+                tokio::task::yield_now().await;
                 let rows = Cell::new(0);
                 let mut reader = Box::pin(read(sender.clone(), &rows));
                 assert!(poll!(&mut reader).is_pending());
@@ -464,7 +469,9 @@ mod tests {
         out.flush().await.unwrap_err();
         assert!(matches!(
             texts.recv().await,
-            Some(Err(UnwritableQuad::Trig(TrigError::Iri { .. })))
+            Some(Err(UnwritableQuad::Turtle(
+                TurtleError::Iri { .. }
+            )))
         ));
     }
 }

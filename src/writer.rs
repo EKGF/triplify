@@ -5,8 +5,8 @@
 //! output sorts them all. Only the checksum trailer has a fixed place, at the
 //! end.
 //!
-//! Format follows the output file name: `.nq`, `.nt`, `.trig`, each
-//! optionally followed by `.gz`. `.nt` writes the union of all graphs.
+//! Format follows the output file name: `.nq`, `.nt`, `.trig`, `.n3`, each
+//! optionally followed by `.gz`. `.nt` and `.n3` write the union of all graphs.
 //! An `http(s)://` output is an RDF store, loaded over the Graph Store
 //! Protocol (see [`crate::gsp`]).
 //! With `canonical`, output is RDFC-1.0 canonical N-Quads/N-Triples, sorted
@@ -23,7 +23,7 @@ use {
         location::Location,
         path_record::LocalPath,
         s3::{S3Store, S3Upload, S3Url},
-        structural::TrigBlocks,
+        structural::{Graphs, TurtleBlocks},
         term::Node,
         text::{BUFFER_BYTES, Statements, TextReceiver},
     },
@@ -44,13 +44,34 @@ pub enum Syntax {
     NTriples,
     NQuads,
     TriG,
+    /// Notation3: the union of all graphs, grouped as in TriG.
+    N3,
 }
 
 impl Syntax {
+    /// What becomes of the graphs in a syntax that groups its statements.
+    pub(crate) fn graphs(self) -> Option<Graphs> {
+        match self {
+            Self::TriG => Some(Graphs::Named),
+            Self::N3 => Some(Graphs::Merged),
+            Self::NQuads | Self::NTriples => None,
+        }
+    }
+
+    /// The IANA media type.
+    fn media_type(self) -> &'static str {
+        match self {
+            Self::NQuads => "application/n-quads",
+            Self::NTriples => "application/n-triples",
+            Self::TriG => "application/trig",
+            Self::N3 => "text/n3",
+        }
+    }
+
     /// The encoding of a line-based syntax.
     pub(crate) fn encoding(self) -> Option<Encoding> {
         match self {
-            Self::TriG => None,
+            Self::TriG | Self::N3 => None,
             Self::NQuads => Some(Encoding::NQuads),
             Self::NTriples => Some(Encoding::NTriples),
         }
@@ -188,7 +209,7 @@ impl Output {
     }
 
     /// Output to a local file or an S3 object; the syntax follows from the
-    /// name (`.nq`, `.nt`, `.trig`, each optionally `.gz`).
+    /// name (`.nq`, `.nt`, `.trig`, `.n3`, each optionally `.gz`).
     pub fn to(location: Location, canonical: bool) -> anyhow::Result<Self> {
         let name = location
             .file_name()
@@ -202,16 +223,18 @@ impl Output {
             Some("nq") => Syntax::NQuads,
             Some("nt") => Syntax::NTriples,
             Some("trig") => Syntax::TriG,
+            Some("n3") => Syntax::N3,
             other => {
                 anyhow::bail!(
-                    "unsupported output extension {other:?}; use .nq, .nt or \
-                     .trig (optionally .gz)"
+                    "unsupported output extension {other:?}; use .nq, .nt, \
+                     .trig or .n3 (optionally .gz)"
                 )
             },
         };
         anyhow::ensure!(
-            !canonical || syntax != Syntax::TriG,
-            "RDFC-1.0 canonical output is N-Quads or N-Triples, not TriG"
+            !canonical || syntax.encoding().is_some(),
+            "RDFC-1.0 canonical output is N-Quads or N-Triples, not {}",
+            if syntax == Syntax::N3 { "N3" } else { "TriG" }
         );
         let target = match location {
             Location::Local(path) => Target::File(path),
@@ -318,23 +341,16 @@ impl Output {
     }
 
     /// The IANA media type of the RDF syntax, before any compression.
-    pub fn media_type(&self) -> &'static str {
-        match self.syntax {
-            Syntax::NQuads => "application/n-quads",
-            Syntax::NTriples => "application/n-triples",
-            Syntax::TriG => "application/trig",
-        }
-    }
+    pub fn media_type(&self) -> &'static str { self.syntax.media_type() }
 
     pub fn is_gzip(&self) -> bool { self.gzip }
 
     /// The Content-Type of the output object.
     fn content_type(&self) -> &'static str {
-        match (self.gzip, self.syntax) {
-            (true, _) => "application/gzip",
-            (false, Syntax::NQuads) => "application/n-quads",
-            (false, Syntax::NTriples) => "application/n-triples",
-            (false, Syntax::TriG) => "application/trig",
+        if self.gzip {
+            "application/gzip"
+        } else {
+            self.media_type()
         }
     }
 
@@ -481,8 +497,8 @@ impl Output {
         sink: &mut W,
         mut texts: TextReceiver,
     ) -> anyhow::Result<u64> {
-        if self.syntax == Syntax::TriG {
-            sink.write_all(&TrigBlocks::prologue()?).await?;
+        if let Some(graphs) = self.syntax.graphs() {
+            sink.write_all(&TurtleBlocks::prologue(graphs)?).await?;
         }
         let mut count = 0u64;
         while let Some(text) = texts.recv().await {
@@ -589,7 +605,12 @@ mod tests {
         assert_eq!((o.syntax, o.gzip), (Syntax::NTriples, true));
         let o = Output::file("out.NQ".into(), true).unwrap();
         assert_eq!((o.syntax, o.gzip), (Syntax::NQuads, false));
-        assert!(Output::file("out.trig".into(), true).is_err());
+        let o = Output::file("out.n3.gz".into(), false).unwrap();
+        assert_eq!((o.syntax, o.gzip), (Syntax::N3, true));
+        assert_eq!(o.media_type(), "text/n3");
+        for grouped in ["out.trig", "out.n3"] {
+            assert!(Output::file(grouped.into(), true).is_err());
+        }
         assert!(Output::file("out.ttl".into(), false).is_err());
     }
 }

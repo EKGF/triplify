@@ -204,6 +204,7 @@ async fn every_output_format_states_the_omitted_measures() {
         ("out.nq", RdfFormat::NQuads),
         ("out.nt", RdfFormat::NTriples),
         ("out.trig", RdfFormat::TriG),
+        ("out.n3", RdfFormat::N3),
     ] {
         let bytes = run(dir.path(), file).await;
         check_measures(&Columns::parse(&bytes, format));
