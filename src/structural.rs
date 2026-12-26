@@ -19,8 +19,12 @@ use {
         iri::UrnText,
         term::{Datatype, LiteralRef, NodeRef},
     },
-    futures::FutureExt as _,
-    iri_namespace::{PrefixLabel, PrefixSyntax},
+    iri_namespace::{
+        PrefixLabel,
+        PrefixMap,
+        PrefixSyntax,
+        RedeclarationPolicy,
+    },
     iri_rfc3987::{Iri, IriParseError},
     rdf_structural_model::ModelError,
     rdf_turtle_codec::{
@@ -32,20 +36,11 @@ use {
         RdfVersion,
         SubjectView,
         TripleView,
-        TurtleWriter,
+        TurtleEncoder,
         WriteError,
         WriterLimits,
     },
-    std::{
-        num::NonZeroUsize,
-        pin::Pin,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
-        task::{Context, Poll},
-    },
-    tokio::io::AsyncWrite,
+    std::num::NonZeroUsize,
 };
 
 /// The prefixes every TriG and N3 output declares.
@@ -70,6 +65,8 @@ pub enum TurtleError {
     Write(#[from] WriteError),
     #[error("cannot declare the prefixes: {0}")]
     Prefix(#[from] iri_namespace::PrefixLabelError),
+    #[error("cannot declare the prefixes: {0}")]
+    Namespace(#[from] iri_namespace::PrefixMapError),
 }
 
 impl TurtleError {
@@ -148,38 +145,6 @@ impl CheckedIris {
     }
 }
 
-/// Text in memory whose length can be seen from outside the writer.
-struct Memory {
-    bytes: Vec<u8>,
-    len:   Arc<AtomicUsize>,
-}
-
-impl AsyncWrite for Memory {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        text: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        self.bytes.extend_from_slice(text);
-        self.len.store(self.bytes.len(), Ordering::Relaxed);
-        Poll::Ready(Ok(text.len()))
-    }
-
-    fn poll_flush(
-        self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(
-        self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-    ) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-}
-
 /// Whether the statements are in blocks with the name of their graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Graphs {
@@ -189,69 +154,14 @@ pub(crate) enum Graphs {
     Merged,
 }
 
-/// Writes TriG or N3 into memory, which never waits.
-struct MemoryWriter {
-    writer: TurtleWriter<Memory>,
-    len:    Arc<AtomicUsize>,
-}
-
-impl MemoryWriter {
-    /// An RDF 1.1 TriG writer, for N3 too. Cells have no maximum size, so
-    /// neither do the statements that hold them.
-    fn new(bytes: Vec<u8>) -> Result<Self, TurtleError> {
-        // Triplify mints IRIs only; the scope would name blank nodes.
-        let scope = TurtleError::iri("urn:triplify:document")?;
-        let len = Arc::new(AtomicUsize::new(bytes.len()));
-        let memory = Memory { bytes, len: Arc::clone(&len) };
-        let limits = WriterLimits {
-            item_bytes: NonZeroUsize::MAX,
-            prefixes:   PREFIXES.len(),
-        };
-        let writer =
-            TurtleWriter::with_limits(memory, scope, RdfVersion::V11, limits);
-        Ok(Self { writer, len })
-    }
-
-    fn with_prefixes(bytes: Vec<u8>) -> Result<Self, TurtleError> {
-        let mut this = Self::new(bytes)?;
-        for (prefix, namespace) in PREFIXES {
-            let label = PrefixLabel::try_new(*prefix)?;
-            let namespace = TurtleError::iri(namespace)?;
-            Self::ready(this.writer.write_prefix(&label, &namespace))?;
-        }
-        Ok(this)
-    }
-
-    fn len(&self) -> usize { self.len.load(Ordering::Relaxed) }
-
-    fn write(&mut self, quad: QuadView<'_>) -> Result<(), TurtleError> {
-        Self::ready(self.writer.write_dataset_item(quad))
-    }
-
-    /// End the open graph block and return the text.
-    fn finish(self) -> Result<Vec<u8>, TurtleError> {
-        Ok(Self::ready(self.writer.finish())?.bytes)
-    }
-
-    fn ready<T>(
-        write: impl Future<Output = Result<T, WriteError>>,
-    ) -> Result<T, TurtleError> {
-        Ok(write
-            .now_or_never()
-            .expect("writing into memory never waits")?)
-    }
-}
-
 /// Complete graph blocks, or statements if the graphs are merged, that use
 /// the prefixes of [`Self::prologue`].
 pub(crate) struct TurtleBlocks {
-    graphs: Graphs,
-    iris:   CheckedIris,
-    /// The blocks, after the prefix declarations they need to be written.
-    writer: Option<MemoryWriter>,
-    start:  usize,
-    /// Empty, for the text of the next blocks.
-    memory: Vec<u8>,
+    graphs:  Graphs,
+    iris:    CheckedIris,
+    /// Made for the first quad: many files have no mapped graph.
+    encoder: Option<TurtleEncoder>,
+    text:    Vec<u8>,
 }
 
 impl TurtleBlocks {
@@ -259,25 +169,56 @@ impl TurtleBlocks {
         Self {
             graphs,
             iris: CheckedIris::new(),
-            writer: None,
-            start: 0,
-            memory: Vec::new(),
+            encoder: None,
+            text: Vec::new(),
         }
     }
 
     /// What the output starts with: the prefix declarations. Not every N3
     /// reader knows `PREFIX`, so N3 gets `@prefix`.
     pub(crate) fn prologue(graphs: Graphs) -> Result<Vec<u8>, TurtleError> {
-        match graphs {
-            Graphs::Named => MemoryWriter::with_prefixes(Vec::new())?.finish(),
-            Graphs::Merged => {
-                let declare = |(prefix, namespace): &(&str, &str)| {
-                    PrefixSyntax::Turtle.format_declaration(prefix, namespace) +
-                        "\n"
-                };
-                Ok(PREFIXES.iter().map(declare).collect::<String>().into())
-            },
+        let mut text = Vec::new();
+        let mut encoder = Self::encoder()?;
+        for (label, namespace) in PREFIXES {
+            match graphs {
+                Graphs::Named => {
+                    let label = PrefixLabel::try_new(*label)?;
+                    let namespace = TurtleError::iri(namespace)?;
+                    encoder.encode_prefix(&label, &namespace, &mut text)?;
+                },
+                Graphs::Merged => {
+                    let line = PrefixSyntax::Turtle
+                        .format_declaration(label, namespace);
+                    text.extend_from_slice(line.as_bytes());
+                    text.push(b'\n');
+                },
+            }
         }
+        Ok(text)
+    }
+
+    fn prefixes() -> Result<PrefixMap, TurtleError> {
+        let mut prefixes = PrefixMap::new(RedeclarationPolicy::Replace);
+        for (label, namespace) in PREFIXES {
+            let label = PrefixLabel::try_new((*label).to_owned())?;
+            prefixes.declare(label, TurtleError::iri(namespace)?)?;
+        }
+        Ok(prefixes)
+    }
+
+    /// An RDF 1.1 encoder. Cells have no maximum size, so neither do the
+    /// statements that hold them.
+    fn encoder() -> Result<TurtleEncoder, TurtleError> {
+        // Triplify mints IRIs only; the scope would name blank nodes.
+        let scope = TurtleError::iri("urn:triplify:document")?;
+        Ok(TurtleEncoder::new(
+            scope,
+            RdfVersion::V11,
+            WriterLimits {
+                item_bytes: NonZeroUsize::MAX,
+                prefixes:   PREFIXES.len(),
+            },
+        ))
     }
 
     /// The quads as a document of their own, without prefixes.
@@ -287,7 +228,7 @@ impl TurtleBlocks {
         triples: impl IntoIterator<Item = TripleRef<'a>>,
     ) -> Result<Vec<u8>, TurtleError> {
         let mut blocks = Self {
-            writer: Some(MemoryWriter::new(Vec::new())?),
+            encoder: Some(Self::encoder()?),
             ..Self::new(graphs)
         };
         for triple in triples {
@@ -299,48 +240,48 @@ impl TurtleBlocks {
     /// Write the next blocks into this memory.
     pub(crate) fn reuse(&mut self, mut memory: Vec<u8>) {
         memory.clear();
-        self.memory = memory;
+        self.text = memory;
     }
 
     /// The memory that no blocks were written into.
     pub(crate) fn unused(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.memory)
+        std::mem::take(&mut self.text)
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.writer.as_ref().map_or(0, |w| w.len() - self.start)
-    }
+    pub(crate) fn len(&self) -> usize { self.text.len() }
 
     pub(crate) fn push(
         &mut self,
         graph: NodeRef<'_>,
         triple: TripleRef<'_>,
     ) -> Result<(), TurtleError> {
-        let graph = match self.graphs {
-            Graphs::Named => GraphView::Iri(self.iris.iri(graph)?),
-            Graphs::Merged => GraphView::Default,
-        };
-        let quad = QuadView::new(self.iris.triple(triple)?, graph);
-        let writer = match &mut self.writer {
-            Some(writer) => writer,
+        let encoder = match &mut self.encoder {
+            Some(encoder) => encoder,
             none => {
-                let memory = std::mem::take(&mut self.memory);
-                let writer = MemoryWriter::with_prefixes(memory)?;
-                self.start = writer.len();
-                none.insert(writer)
+                let prefixes = Self::prefixes()?;
+                none.insert(Self::encoder()?.with_declared_prefixes(&prefixes))
             },
         };
-        writer.write(quad)
+        let text = &mut self.text;
+        match self.graphs {
+            Graphs::Named => {
+                let graph = GraphView::Iri(self.iris.iri(graph)?);
+                let quad = QuadView::new(self.iris.triple(triple)?, graph);
+                encoder.encode_dataset_item(quad, text)?;
+            },
+            Graphs::Merged => {
+                encoder.encode_triple(self.iris.triple(triple)?, text)?;
+            },
+        }
+        Ok(())
     }
 
     /// The text of the blocks since the last call, the last one closed.
     pub(crate) fn take(&mut self) -> Result<Vec<u8>, TurtleError> {
-        let Some(writer) = self.writer.take() else {
-            return Ok(Vec::new());
-        };
-        let mut text = writer.finish()?;
-        text.drain(..std::mem::take(&mut self.start));
-        Ok(text)
+        if let Some(encoder) = &mut self.encoder {
+            encoder.finish(&mut self.text)?;
+        }
+        Ok(std::mem::take(&mut self.text))
     }
 }
 
