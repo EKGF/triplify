@@ -11,6 +11,8 @@ manifest edits.
 Pull requests exercise all five native runners. The offline smoke test installs
 the local wrapper and platform tarballs, checks the CLI version, and captures a
 CSV while preserving its strings. It also checks the standalone ZIP executable.
+On macOS and Linux, `packaging/homebrew_smoke.py` then installs and tests the ZIP
+with Homebrew, from a formula rendered like the released one.
 Run the focused checks locally with:
 
 ```sh

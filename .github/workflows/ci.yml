@@ -155,6 +155,13 @@ jobs:
           python packaging/native_packages.py --binary "$exe" --target "${{ matrix.target }}" --output native || exit $?
       - name: Verify offline ZIP and npm installation
         run: python packaging/smoke_native.py --output native --target "${{ matrix.target }}" --main npm-main
+      - name: Set up Homebrew
+        if: runner.os != 'Windows'
+        # This action has no versions, only a main branch.
+        uses: Homebrew/actions/setup-homebrew@8cb84bb24421587dec8b6428eaff69339e71b29c
+      - name: Verify the Homebrew installation
+        if: runner.os != 'Windows'
+        run: python packaging/homebrew_smoke.py --output native --target "${{ matrix.target }}"
       - uses: actions/upload-artifact@v7
         with:
           name: binary-${{ matrix.target }}
@@ -208,6 +215,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: assets
@@ -216,48 +224,8 @@ jobs:
       - name: Render the Homebrew formula
         # EKGF/homebrew-tap copies triplify.rb from the latest release.
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
-          sha() { sha256sum "assets/triplify-$1.zip" | cut -d' ' -f1; }
-          darwin_arm=$(sha aarch64-apple-darwin) || exit $?
-          linux_arm=$(sha aarch64-unknown-linux-gnu) || exit $?
-          linux_x86=$(sha x86_64-unknown-linux-gnu) || exit $?
-          cat > assets/triplify.rb <<RUBY || exit $?
-          class Triplify < Formula
-            desc "Turn CSV, spreadsheets and Parquet into raw RDF without mapping"
-            homepage "https://ekgf.org/triplify/"
-            license "MIT"
-
-            on_macos do
-              depends_on arch: :arm64
-              on_arm do
-                url "$base/triplify-aarch64-apple-darwin.zip"
-                sha256 "$darwin_arm"
-              end
-            end
-
-            on_linux do
-              on_arm do
-                url "$base/triplify-aarch64-unknown-linux-gnu.zip"
-                sha256 "$linux_arm"
-              end
-              on_intel do
-                url "$base/triplify-x86_64-unknown-linux-gnu.zip"
-                sha256 "$linux_x86"
-              end
-            end
-
-            def install
-              bin.install "triplify"
-            end
-
-            test do
-              assert_match version.to_s, shell_output("#{bin}/triplify --version")
-            end
-          end
-          RUBY
-          sed -i 's/^          //' assets/triplify.rb || exit $?
-          printf 'rendered triplify.rb for %s\n' "$version"
+          python3 packaging/homebrew_formula.py --assets assets --output assets/triplify.rb \
+            --base "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" || exit $?
       - name: Create the release with the binaries
         env:
           GH_TOKEN: ${{ github.token }}
