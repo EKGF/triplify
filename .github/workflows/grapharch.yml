@@ -1,5 +1,5 @@
 name: GraphArch
-# Builds the GraphArch project website from docs/site/ and docs/grapharch.ttl
+# Builds the GraphArch project website from docs/site/
 # on every pull request, and deploys it to GitHub Pages from main.
 on:
   push:
@@ -30,29 +30,12 @@ jobs:
       - name: Build the website
         env:
           GRAPHARCH: ${{ steps.grapharch.outputs.binary-path }}
-          # default on main, pr-<number> for a pull request preview.
-          EDITION: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'default' }}
-        run: >-
-          "$GRAPHARCH" publication build-site
-          --source docs/site
-          --definitions docs/grapharch.ttl
-          --project urn:triplify:website:project
-          --target urn:triplify:website:website
-          --edition "$EDITION"
-          --output-root _site
+        run: '"$GRAPHARCH" build --output _site docs/site'
       - name: Verify the generated navigation
         run: python3 -B scripts/test_grapharch_navigation.py _site/site
-      - name: Package the website for GitHub Pages
-        env:
-          GRAPHARCH: ${{ steps.grapharch.outputs.binary-path }}
-        run: >-
-          "$GRAPHARCH" publication package-site
-          --config docs/hosting.yaml
-          --output-root _site/pages
-          --mount /
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: _site/pages/static
+          path: _site/site
   deploy:
     concurrency:
       group: website-deploy

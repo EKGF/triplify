@@ -44,7 +44,7 @@ personal data is not detected. See
 - [Contributing](https://ekgf.org/triplify/contributing/)
 
 The website is built by [GraphArch](https://github.com/EKGF/grapharch) from
-`docs/site/` and `docs/grapharch.ttl`.
+`docs/site/` and `docs/site/grapharch.ttl`.
 
 ## Install
 
