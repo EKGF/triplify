@@ -1,5 +1,27 @@
 version: 2
 updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: cron
+      cronjob: "58 20 * * *"
+      timezone: Etc/UTC
+    allow:
+      - dependency-type: all
+    # orc-rust needs arrow 59 (see Cargo.toml).
+    ignore:
+      - dependency-name: arrow
+        update-types: ["version-update:semver-major"]
+    groups:
+      compatible:
+        update-types: [minor, patch]
+        patterns: ['*']
+      security:
+        applies-to: security-updates
+        patterns: ['*']
+    commit-message:
+      prefix: build
+      include: scope
   - package-ecosystem: github-actions
     directory: /
     schedule:
