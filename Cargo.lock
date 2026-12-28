@@ -5196,7 +5196,7 @@ dependencies = [
 
 [[package]]
 name = "triplify"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "anyhow",
  "arrow",
