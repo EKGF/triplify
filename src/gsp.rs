@@ -310,7 +310,9 @@ impl GspTarget {
     ) -> anyhow::Result<()> {
         let request = self.request(content_type, length, body)?;
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()
+            .with_provider_and_native_roots(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            )
             .context("cannot load the system's root certificates")?
             .https_or_http()
             .enable_http1()
