@@ -8,7 +8,7 @@ mod support;
 use {
     arrow_array::{ArrayRef, Int64Array, RecordBatch, StringArray},
     oxrdf::{NamedNodeRef, TermRef},
-    oxrdfio::{RdfFormat, RdfParser},
+    oxrdfio::{JsonLdProfileSet, RdfFormat, RdfParser},
     std::{
         collections::{BTreeSet, HashMap},
         num::NonZeroU64,
@@ -205,6 +205,10 @@ async fn every_output_format_states_the_omitted_measures() {
         ("out.nt", RdfFormat::NTriples),
         ("out.trig", RdfFormat::TriG),
         ("out.n3", RdfFormat::N3),
+        ("out.rdf", RdfFormat::RdfXml),
+        ("out.jsonld", RdfFormat::JsonLd {
+            profile: JsonLdProfileSet::empty(),
+        }),
     ] {
         let bytes = run(dir.path(), file).await;
         check_measures(&Columns::parse(&bytes, format));

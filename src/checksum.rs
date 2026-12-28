@@ -6,13 +6,15 @@
 //! (`raw:checksumByteCount`). For `.gz` output the trailer is a separate,
 //! final gzip member, so the checksum covers the data member exactly as
 //! stored, and every multi-member gzip reader sees the trailer as ordinary
-//! N-Quads. Verifying means `head -c N file | sha256sum`.
+//! N-Quads. In RDF/XML and JSON-LD the trailer also holds what closes the
+//! document, and the comma before it belongs to the data. Verifying means `head
+//! -c N file | sha256sum`.
 
 use {
     crate::{
         emit::{Object, QuadBatch, Triple},
         encode::EncodedLines,
-        structural::TurtleBlocks,
+        structural::Groups,
         term::{Datatype, Literal, Node, NodeRef},
         text::UnwritableQuad,
         vocab::{raw, rdf, spdx},
@@ -138,9 +140,12 @@ impl Trailer {
         let batch = self.batch();
         let graph = batch.graph.as_ref();
         let triples = batch.triples.iter().map(Triple::as_ref);
-        let text = match (syntax.graphs(), syntax.encoding()) {
-            (Some(graphs), _) => {
-                TurtleBlocks::document(graphs, graph, triples)?
+        let text = match (syntax.grouped(), syntax.encoding()) {
+            // The trailer ends the document.
+            (Some(grouped), _) => {
+                let mut text = Groups::text_of(grouped, graph, triples)?;
+                text.extend(grouped.epilogue()?);
+                text
             },
             (None, Some(encoding)) => {
                 let mut lines = EncodedLines::new(encoding);

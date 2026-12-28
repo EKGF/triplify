@@ -163,6 +163,17 @@ impl Mapping {
         config::MappingFile::parse(text)?.validate()
     }
 
+    /// The predicates that the file names itself. Those of other columns
+    /// follow from headers.
+    pub fn predicates(&self) -> impl Iterator<Item = Node> {
+        self.tables.iter().flat_map(|table| {
+            let names =
+                table.columns.iter().filter_map(|c| c.predicate.as_ref());
+            let ns = table.ns.as_ref();
+            names.filter_map(move |name| Some(ns?.predicate(name)))
+        })
+    }
+
     /// The rules that apply to a source file named `file_name`.
     pub fn for_source(
         &self,

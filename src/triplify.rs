@@ -375,6 +375,9 @@ impl Triplify {
         stop: impl Future<Output = anyhow::Error>,
     ) -> anyhow::Result<Summary> {
         let mut this = self;
+        if let Some(mapping) = &this.mapping {
+            this.output.check_mapping(mapping)?;
+        }
         if let Some(memory) = this.profile.budget().await? {
             info!("profiling columns within {memory}");
             this.budget = Some(ProfileBudget::new(memory));

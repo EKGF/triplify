@@ -16,8 +16,8 @@ and conforms to its SHACL shapes.
 ## Named graphs
 
 Every source file gets its own named graph, with its structure and its
-metadata. One more graph describes the run. N-Quads and TriG keep these
-graphs; N-Triples and N3 write their union.
+metadata. One more graph describes the run. N-Quads, TriG and JSON-LD
+keep these graphs; N-Triples, N3 and RDF/XML write their union.
 
 ## Source structure
 
@@ -494,6 +494,12 @@ as stored. Readers that decompress every member, such as `zcat`, Python,
 Java and `oxigraph load`, see the trailer as ordinary quads. A reader that
 stops after the first member still gets all of the data. For plain output
 the trailer is the last lines, in the output's syntax.
+
+An RDF/XML or JSON-LD document has to be closed, by `</rdf:RDF>` or `]`. That
+is part of the trailer, and in JSON-LD the comma before the trailer is part of
+what the checksum covers. So for these two formats the leading bytes are not a
+complete document without the trailer, and a reader that stops after the first
+gzip member reports an error at the end.
 
 Verify a file with:
 

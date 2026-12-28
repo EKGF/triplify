@@ -63,8 +63,8 @@ walk → source → reader::{csv, spreadsheet} → reader::TableBuilder → emit
 - `emit`: the only place that knows the raw ontology.
 - `text`: encodes each statement as it is emitted into a small buffer. Every
   source has a few buffers and waits while the writer holds them all.
-- `writer`: a single task that writes N-Quads, N-Triples, TriG or N3, optionally
-  gzip-compressed, optionally RDFC-1.0 canonical.
+- `writer`: a single task that writes N-Quads, N-Triples, TriG, N3, RDF/XML or
+  JSON-LD, optionally gzip-compressed, optionally RDFC-1.0 canonical.
 - `gzip`: compresses the output in pieces on several threads.
 - `canonical`: sorts the encoded lines for RDFC-1.0, spilling to disk: `run`
   sorts and packs runs of lines, `merge` reads them back in order. This is

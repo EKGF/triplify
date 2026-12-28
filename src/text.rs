@@ -13,7 +13,7 @@ use {
     crate::{
         emit::{TripleRef, WriterGone},
         encode::{EncodeError, EncodedLines},
-        structural::{TurtleBlocks, TurtleError},
+        structural::{GroupedError, Groups},
         term::NodeRef,
         writer::Syntax,
     },
@@ -40,14 +40,14 @@ pub enum UnwritableQuad {
     #[error(transparent)]
     Line(#[from] EncodeError),
     #[error(transparent)]
-    Turtle(#[from] TurtleError),
+    Grouped(#[from] GroupedError),
 }
 
 /// Whole statements.
 #[derive(Debug)]
 pub(crate) enum Statements {
     Lines(EncodedLines),
-    Turtle(Vec<u8>),
+    Grouped(Vec<u8>),
 }
 
 impl Statements {
@@ -59,14 +59,14 @@ impl Statements {
                     BUFFER_CAPACITY,
                 ))
             },
-            None => Self::Turtle(Vec::with_capacity(BUFFER_CAPACITY)),
+            None => Self::Grouped(Vec::with_capacity(BUFFER_CAPACITY)),
         }
     }
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Lines(lines) => lines.as_bytes(),
-            Self::Turtle(text) => text,
+            Self::Grouped(text) => text,
         }
     }
 
@@ -74,7 +74,7 @@ impl Statements {
     fn clear(&mut self) {
         match self {
             Self::Lines(lines) => lines.clear(BUFFER_CAPACITY),
-            Self::Turtle(text) => {
+            Self::Grouped(text) => {
                 text.clear();
                 text.shrink_to(BUFFER_CAPACITY);
             },
@@ -161,17 +161,17 @@ impl TextSender {
     }
 }
 
-/// The TriG or N3 text of a file: its two graphs, each in text of its own.
-struct TurtleText {
-    main:   TurtleBlocks,
-    mapped: TurtleBlocks,
+/// The grouped text of a file: its two graphs, each in text of its own.
+struct GroupedText {
+    main:   Groups,
+    mapped: Groups,
 }
 
 /// The buffers of one file's pipeline.
 pub(crate) struct TextStream {
     filling:   Statements,
     /// Grouped statements stay open while others follow, until the text goes.
-    grouped:   Option<TurtleText>,
+    grouped:   Option<GroupedText>,
     quads:     u64,
     /// The buffers not needed so far.
     unused:    usize,
@@ -196,10 +196,10 @@ impl TextStream {
         let (returns, returned) = mpsc::channel(BUFFERS - 1);
         let mut this = Self {
             filling: sender.buffer(),
-            grouped: sender.syntax.graphs().map(|graphs| {
-                TurtleText {
-                    main:   TurtleBlocks::new(graphs),
-                    mapped: TurtleBlocks::new(graphs),
+            grouped: sender.syntax.grouped().map(|syntax| {
+                GroupedText {
+                    main:   Groups::new(syntax),
+                    mapped: Groups::new(syntax),
                 }
             }),
             quads: 0,
@@ -215,7 +215,7 @@ impl TextStream {
 
     /// Let the grouped statements write into the buffer to fill.
     fn fill(&mut self) {
-        if let (Some(grouped), Statements::Turtle(empty)) =
+        if let (Some(grouped), Statements::Grouped(empty)) =
             (&mut self.grouped, &mut self.filling)
         {
             grouped.main.reuse(std::mem::take(empty));
@@ -242,18 +242,18 @@ impl TextStream {
         &mut self,
         graph: NodeRef<'_>,
         triple: TripleRef<'_>,
-        blocks: impl FnOnce(&mut TurtleText) -> &mut TurtleBlocks,
+        blocks: impl FnOnce(&mut GroupedText) -> &mut Groups,
     ) {
         let written = match (&mut self.filling, &mut self.grouped) {
             (Statements::Lines(lines), _) => {
                 lines.push(graph, triple).map_err(UnwritableQuad::from)
             },
-            (Statements::Turtle(_), Some(grouped)) => {
+            (Statements::Grouped(_), Some(grouped)) => {
                 blocks(grouped)
                     .push(graph, triple)
                     .map_err(UnwritableQuad::from)
             },
-            (Statements::Turtle(_), None) => unreachable!("it has its blocks"),
+            (Statements::Grouped(_), None) => unreachable!("it has its blocks"),
         };
         match written {
             Ok(()) => self.quads += 1,
@@ -279,9 +279,12 @@ impl TextStream {
         if let Some(grouped) = &mut self.grouped {
             let mut text = grouped.main.take()?;
             let mut mapped = grouped.mapped.take()?;
+            if !text.is_empty() && !mapped.is_empty() {
+                text.extend_from_slice(grouped.main.syntax().separator());
+            }
             text.append(&mut mapped);
             grouped.mapped.reuse(mapped);
-            self.filling = Statements::Turtle(text);
+            self.filling = Statements::Grouped(text);
         }
         Ok(())
     }
@@ -332,9 +335,9 @@ impl Drop for TextStream {
         while let Ok(buffer) = self.returned.try_recv() {
             self.sender.idle.put(buffer);
         }
-        let none = Statements::Turtle(Vec::new());
+        let none = Statements::Grouped(Vec::new());
         let filling = match &mut self.grouped {
-            Some(grouped) => Statements::Turtle(grouped.main.unused()),
+            Some(grouped) => Statements::Grouped(grouped.main.unused()),
             None => std::mem::replace(&mut self.filling, none),
         };
         self.sender.idle.put(filling);
@@ -380,9 +383,14 @@ mod tests {
     /// every buffer the writer is done with lets it fill one more.
     #[tokio::test]
     async fn a_reader_waits_for_the_writer() {
-        for syntax in
-            [Syntax::NQuads, Syntax::NTriples, Syntax::TriG, Syntax::N3]
-        {
+        for syntax in [
+            Syntax::NQuads,
+            Syntax::NTriples,
+            Syntax::TriG,
+            Syntax::N3,
+            Syntax::RdfXml,
+            Syntax::JsonLd,
+        ] {
             let (sender, mut texts) = TextSender::new(syntax, 4);
             let rows = Cell::new(0);
             let mut reader = Box::pin(read(sender, &rows));
@@ -410,7 +418,13 @@ mod tests {
     /// Many files one after the other take no more buffers than one.
     #[tokio::test]
     async fn ended_files_leave_their_buffers() {
-        for syntax in [Syntax::NQuads, Syntax::TriG, Syntax::N3] {
+        for syntax in [
+            Syntax::NQuads,
+            Syntax::TriG,
+            Syntax::N3,
+            Syntax::RdfXml,
+            Syntax::JsonLd,
+        ] {
             let (sender, mut texts) = TextSender::new(syntax, 1);
             let idle = sender.idle.clone();
             for _ in 0..20 {
@@ -469,8 +483,8 @@ mod tests {
         out.flush().await.unwrap_err();
         assert!(matches!(
             texts.recv().await,
-            Some(Err(UnwritableQuad::Turtle(
-                TurtleError::Iri { .. }
+            Some(Err(UnwritableQuad::Grouped(
+                GroupedError::Iri { .. }
             )))
         ));
     }
