@@ -5166,7 +5166,7 @@ dependencies = [
  "gix",
  "globset",
  "gzp",
- "hashbrown 0.16.1",
+ "hashbrown 0.17.1",
  "hex",
  "http-body-util",
  "hyper",
