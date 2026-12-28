@@ -166,5 +166,5 @@ parquet = { version = "60.2", default-features = false, features = ["arrow"] }
 # wrote it. Never a dependency of the crate itself.
 oxrdf = { version = "0.3.2", features = ["rdfc-10"] }
 oxrdfio = "0.2.7"
-rust_xlsxwriter = { version = "0.102.0", features = ["constant_memory"] }
+rust_xlsxwriter = { version = "0.107.0", features = ["constant_memory"] }
 uuid = { version = "1.29.3", features = ["v4"] }
