@@ -30,6 +30,7 @@ jobs:
       - name: Build the website
         env:
           GRAPHARCH: ${{ steps.grapharch.outputs.binary-path }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: '"$GRAPHARCH" build --output _site docs/site'
       - name: Verify the generated navigation
         run: python3 -B scripts/test_grapharch_navigation.py _site/site
