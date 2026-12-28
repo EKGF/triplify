@@ -11,11 +11,15 @@ updates:
       default-days: 3
       exclude:
         - async-fs-io
+        - datalog-structural-model
         - 'iri-*'
         - memory-budget
+        - 'owl-*'
         - 'rdf-*'
         - rhusky
         - sort-governor
+        - xml-input
+        - xsd-datatypes
     allow:
       - dependency-type: all
     # orc-rust needs arrow 59 (see Cargo.toml).
@@ -23,6 +27,22 @@ updates:
       - dependency-name: arrow
         update-types: ["version-update:semver-major"]
     groups:
+      # Dependabot leaves 0.0.x out of `compatible`. On their own our codecs stop
+      # at the last version that fits the other crates in the lock file, so they
+      # move together with the crates that they build on.
+      own-crates:
+        applies-to: version-updates
+        patterns:
+          - async-fs-io
+          - datalog-structural-model
+          - 'iri-*'
+          - memory-budget
+          - 'owl-*'
+          - 'rdf-*'
+          - rhusky
+          - sort-governor
+          - xml-input
+          - xsd-datatypes
       compatible:
         update-types: [minor, patch]
         patterns: ['*']
