@@ -6,10 +6,15 @@ mod support;
 
 use {
     oxrdf::{Dataset, NamedNodeRef, QuadRef},
-    oxrdfio::{RdfFormat, RdfParser},
+    oxrdfio::{JsonLdProfileSet, RdfFormat, RdfParser},
     std::{io::Read, path::Path},
     support::vocab::{dcat, prov, raw, rdf, rdfs, spdx, xsd},
-    triplify::{Triplify, checksum::ChecksumMode, writer::Output},
+    triplify::{
+        Triplify,
+        checksum::ChecksumMode,
+        mapping::Mapping,
+        writer::Output,
+    },
 };
 
 async fn fixtures(dir: &Path) {
@@ -583,4 +588,125 @@ async fn n3_holds_the_statements_of_all_graphs_with_prefixes() {
         "@prefix raw: <https://ekgf.org/ontology/raw#> .\n@prefix rdfs: "
     ));
     assert!(text.contains(" a raw:Value ;\n") && !text.contains("GRAPH"));
+}
+
+/// RDF/XML has no named graphs. Both formats have to be closed, whether a
+/// trailer follows the data or not.
+#[tokio::test]
+async fn rdf_xml_and_json_ld_hold_the_quads_of_nquads() {
+    let input = tempfile::tempdir().unwrap();
+    fixtures(input.path()).await;
+    support::write(
+        input.path().join("tricky.csv"),
+        "name,note\n\"a \"\"b\"\" \\ <c> & ]]>\",\"two\nlines\r\n\tand \
+         \u{7f}\u{85}é中\"\n",
+    )
+    .await;
+    let out_dir = tempfile::tempdir().unwrap();
+    // The statements of the mapping are in a graph of their own.
+    let run = async |name: &str, checksum: ChecksumMode| {
+        let out = out_dir.path().join(name);
+        let mapping = Mapping::parse(
+            "source = \"test\"\nnamespace = \"urn:v#\"\n[[table]]\nid = \
+             \"t\"\nfile = \"*.csv\"\n[[table.column]]\ncolumn = \"name\"\n",
+        )
+        .unwrap();
+        Triplify::new(
+            vec![input.path().to_owned()],
+            Output::file(out.clone(), false)
+                .unwrap()
+                .with_checksum(checksum),
+        )
+        .with_mapping(Some(mapping))
+        .run()
+        .await
+        .unwrap();
+        let bytes = support::read(&out).await;
+        if !name.ends_with(".gz") {
+            return bytes;
+        }
+        let mut unzipped = Vec::new();
+        flate2::read::MultiGzDecoder::new(&bytes[..])
+            .read_to_end(&mut unzipped)
+            .unwrap();
+        unzipped
+    };
+    let quads = load(
+        &run("raw.nq", ChecksumMode::Trailer).await,
+        RdfFormat::NQuads,
+    );
+    let named = captured(&quads);
+    // The terms of the same statements, without their graph.
+    let merged = |ds: &Dataset, of: &std::collections::BTreeSet<String>| {
+        ds.iter()
+            .filter(|q| of.is_empty() || of.contains(&q.to_string()))
+            .map(|q| format!("{} {} {}", q.subject, q.predicate, q.object))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let none = std::collections::BTreeSet::new();
+    let mapped = NamedNodeRef::new_unchecked("urn:v#name");
+    let json = RdfFormat::JsonLd { profile: JsonLdProfileSet::empty() };
+    for checksum in [ChecksumMode::Trailer, ChecksumMode::None] {
+        for name in ["raw.jsonld", "raw.jsonld.gz"] {
+            let text = run(name, checksum).await;
+            let read = load(&text, json);
+            assert_eq!(captured(&read), named, "{name}");
+            assert!(
+                read.iter().any(|q| q.predicate == mapped),
+                "{name}"
+            );
+            assert!(text.starts_with(b"[{") && text.ends_with(b"}]"));
+        }
+        for name in ["raw.rdf", "raw.rdf.gz"] {
+            let text = run(name, checksum).await;
+            let read = load(&text, RdfFormat::RdfXml);
+            assert!(read.iter().all(|q| q.graph_name.is_default_graph()));
+            assert!(
+                read.iter().any(|q| q.predicate == mapped),
+                "{name}"
+            );
+            assert!(
+                merged(&quads, &named).is_subset(&merged(&read, &none)),
+                "{name}"
+            );
+            let text = String::from_utf8(text).unwrap();
+            assert!(text.contains("<raw:Value "), "typed elements");
+            assert_eq!(text.matches("</rdf:RDF>").count(), 1);
+        }
+    }
+    for (name, format) in [("raw.jsonld", json), ("raw.rdf", RdfFormat::RdfXml)]
+    {
+        let text = run(name, ChecksumMode::Trailer).await;
+        let (covered, hash) = trailer(&load(&text, format));
+        assert_eq!(sha256_hex(&text[..covered]), hash, "{name}");
+    }
+}
+
+/// The names of RDF/XML itself cannot be property elements. That is known
+/// before anything is read.
+#[tokio::test]
+async fn a_mapping_that_rdf_xml_cannot_write_is_refused_at_once() {
+    let out_dir = tempfile::tempdir().unwrap();
+    let mapping = Mapping::parse(
+        "source = \"test\"\n\
+         namespace = \"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"\n\
+         [[table]]\nid = \"t\"\nfile = \"*.csv\"\n\
+         [[table.column]]\ncolumn = \"name\"\npredicate = \"li\"\n",
+    )
+    .unwrap();
+    let out = out_dir.path().join("raw.rdf");
+    let error = Triplify::new(
+        vec![out_dir.path().join("no such input")],
+        Output::file(out.clone(), false).unwrap(),
+    )
+    .with_mapping(Some(mapping))
+    .run()
+    .await
+    .unwrap_err();
+    let error = format!("{error:#}");
+    assert!(
+        error.contains("22-rdf-syntax-ns#li") && error.contains(".nq"),
+        "{error}"
+    );
+    assert!(!out.exists());
 }

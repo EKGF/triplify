@@ -53,8 +53,8 @@ Each CSV row becomes about 43 quads: one `raw:Row`, plus four quads for each
 - **Typed fast paths.** XLSX is read cell by cell, and Parquet in Arrow record
   batches.
 
-In TriG and N3 output each IRI is validated, but one that repeats is not validated
-again for every statement.
+In TriG, N3, RDF/XML and JSON-LD output each IRI is validated, but one that
+repeats is not validated again for every statement.
 
 ## Column profiles
 
