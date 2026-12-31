@@ -5239,7 +5239,7 @@ dependencies = [
  "oxrdfio",
  "parquet",
  "percent-encoding",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "rdf-jsonld-codec",
  "rdf-line-codec",
  "rdf-structural-model",
