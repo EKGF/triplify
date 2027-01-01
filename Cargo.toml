@@ -132,8 +132,8 @@ sha1 = "0.11"
 rdf-jsonld-codec = { version = "0.0.66", optional = true }
 rdf-line-codec = { version = "0.0.42", optional = true }
 rdf-structural-model = "0.7.36"
-rdf-turtle-codec = { version = "0.0.71", optional = true }
-rdf-xml-codec = { version = "0.0.64", optional = true }
+rdf-turtle-codec = { version = "0.0.72", optional = true }
+rdf-xml-codec = { version = "0.0.66", optional = true }
 sha2 = "0.11"
 sort-governor = { version = "0.4.19", optional = true }
 tar = { version = "0.4.44", optional = true }
