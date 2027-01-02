@@ -27,7 +27,7 @@ jobs:
         # GitHub has few macOS machines, and releases need one too: a pull
         # request asks for one only after these passed, in test-macos.
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ startsWith(matrix.os, 'ubuntu') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","public-build"]') || matrix.os }}
     steps: &test-steps
       - uses: actions/checkout@v7
       - name: Check that all file I/O goes through async-fs-io
@@ -50,7 +50,7 @@ jobs:
     steps: *test-steps
 
   packaging:
-    runs-on: ubuntu-latest
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","public-build"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
